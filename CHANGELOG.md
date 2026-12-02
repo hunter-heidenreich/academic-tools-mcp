@@ -13,6 +13,16 @@ from git history** up to that first tag — the project carried no tags before
 then, so each earlier date marks the day that batch of work landed on `main`,
 grouped by milestone rather than per commit.
 
+## [Unreleased]
+
+### Fixed
+
+- **An HTTP 403 from arXiv's edge is now a transient rejection, like 406.** The export
+  API can answer `403 Forbidden` while `arxiv.org/pdf` keeps serving the same client;
+  the unclassified 403 stopped `download_pdf` before its PDF-host fallback. It now
+  returns `retryable: True`, is never negative-cached, and `download_pdf` falls back
+  to `arxiv.org/pdf/<id>` ([#212]).
+
 ## [2026.11.21] — 2026-11-21
 
 ### Added
@@ -2561,3 +2571,4 @@ say which.
 [#208]: https://github.com/hunter-heidenreich/academic-tools-mcp/pull/208
 [#209]: https://github.com/hunter-heidenreich/academic-tools-mcp/pull/209
 [#210]: https://github.com/hunter-heidenreich/academic-tools-mcp/pull/210
+[#212]: https://github.com/hunter-heidenreich/academic-tools-mcp/pull/212
