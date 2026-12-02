@@ -150,22 +150,24 @@ def _rejection_root(response: httpx.Response) -> ET.Element | None:
 
 
 # Not ``not_found``: this covers an id that does not exist and one the edge merely
-# refused, and only a retry separates them.
-_EDGE_REJECTION_STATUS = 406
+# refused, and only a retry separates them. 406 arrives with an empty body; 403 with a
+# bare "403 Forbidden" page, the shape an address-level block takes on one arXiv host
+# while another (the PDF host, say) keeps serving the same client.
+_EDGE_REJECTION_STATUSES = frozenset({403, 406})
 
 
 def _is_edge_rejection(response: httpx.Response) -> bool:
     """Whether arXiv's edge refused this request outright, rather than answering it."""
-    return response.status_code == _EDGE_REJECTION_STATUS
+    return response.status_code in _EDGE_REJECTION_STATUSES
 
 
-def _edge_rejection_dict() -> dict[str, Any]:
+def _edge_rejection_dict(status: int) -> dict[str, Any]:
     """Fresh transient error for an arXiv edge rejection, whose body explains nothing."""
     return {
         "error": (
-            f"{LABEL} refused the request (HTTP {_EDGE_REJECTION_STATUS}, empty body). "
-            "Either the identifier or query is one arXiv will not resolve, or the request "
-            "followed an earlier rejection too closely. Transient — wait and retry."
+            f"{LABEL} refused the request (HTTP {status}). "
+            "Either the identifier or query is one arXiv will not resolve, or the edge is "
+            "refusing this client for now. Transient — wait and retry."
         ),
         "retryable": True,
     }
@@ -192,7 +194,7 @@ async def _fetch_atom_root(
         if on_404 is not None and response.status_code == 404:
             return on_404()
         if _is_edge_rejection(response):
-            return _edge_rejection_dict()
+            return _edge_rejection_dict(response.status_code)
         root = _rejection_root(response)
         if root is None:
             response.raise_for_status()
@@ -366,7 +368,7 @@ async def _fetch_batch_chunk_uncoalesced(
             if _is_edge_rejection(response):
                 if len(chunk) > 1:
                     return await _fetch_singletons(chunk, force_refresh=force_refresh)
-                return {c: _edge_rejection_dict() for c in chunk}
+                return {c: _edge_rejection_dict(response.status_code) for c in chunk}
             # Some records always 500 with the error entry; a plain 5xx stays chunk-wide.
             if (
                 len(chunk) > 1
@@ -504,7 +506,7 @@ async def get_versions(arxiv_id: str, *, force_refresh: bool = False) -> dict[st
                 },
             )
             if _is_edge_rejection(response):
-                return _edge_rejection_dict()
+                return _edge_rejection_dict(response.status_code)
             response.raise_for_status()
             root = _safe_fromstring(response.text)
         except _PARSE_ERRORS:
@@ -576,7 +578,7 @@ async def get_html(arxiv_id: str, *, force_refresh: bool = False) -> dict[str, A
                 return err
             # Uncached: the negative entry above means "no rendering", which this is not.
             if _is_edge_rejection(response):
-                return _edge_rejection_dict()
+                return _edge_rejection_dict(response.status_code)
             response.raise_for_status()
         except http.HTTPX_ERRORS as e:
             return http.error_dict(LABEL, e)

@@ -1331,6 +1331,26 @@ class TestEdgeRejection:
         assert calls[0] == 2
 
     @pytest.mark.asyncio
+    async def test_a_403_is_an_edge_rejection_too(self, tmp_path, monkeypatch):
+        """The address-level block: a bare "403 Forbidden" page, transient, never cached."""
+        from academic_tools_mcp.store import cache
+
+        _reset_throttle(monkeypatch, tmp_path)
+        calls = _stub_text_response(
+            monkeypatch, "403 Forbidden", status_code=403, raises=_http_status_error(403)
+        )
+
+        result = await arxiv.get_paper("2301.00001")
+
+        assert result["retryable"] is True
+        assert "HTTP 403" in result["error"]
+        assert "not_found" not in result
+        canonical = arxiv.canonical_arxiv_id("2301.00001")
+        assert cache.get_negative(arxiv.NAMESPACE, "papers", canonical) is None
+        # One request: a 403 is not a status the throttle's own retry repeats.
+        assert calls[0] == 1
+
+    @pytest.mark.asyncio
     async def test_the_message_is_not_the_empty_body(self, tmp_path, monkeypatch):
         """The whole point: ``response_error_dict`` would report 0 bytes as the reason."""
         _reset_throttle(monkeypatch, tmp_path)
@@ -1554,6 +1574,31 @@ class TestDownloadPdfWithoutMetadata:
         assert metadata_calls[0] == 1
         assert [str(r.url) for r in pdf_requests] == ["https://arxiv.org/pdf/2301.00001"]
         assert arxiv.pdf_path("2301.00001").read_bytes() == self._PDF
+
+    @pytest.mark.asyncio
+    async def test_a_metadata_403_falls_back_to_the_pdf_host(self, tmp_path, monkeypatch):
+        """The export API answering 403 Forbidden to an address the PDF host still serves."""
+        metadata_calls, pdf_requests = self._install(monkeypatch, tmp_path, 403)
+
+        result = await arxiv.download_pdf("2301.00001")
+
+        assert "error" not in result, result
+        assert metadata_calls[0] == 1
+        assert [str(r.url) for r in pdf_requests] == ["https://arxiv.org/pdf/2301.00001"]
+        assert arxiv.pdf_path("2301.00001").read_bytes() == self._PDF
+
+    @pytest.mark.asyncio
+    async def test_a_403_on_both_hosts_is_not_negative_cached(self, tmp_path, monkeypatch):
+        from academic_tools_mcp.store import cache
+
+        _, pdf_requests = self._install(monkeypatch, tmp_path, 403, pdf_status=403, pdf_body=b"")
+
+        result = await arxiv.download_pdf("2301.00001")
+
+        assert "error" in result
+        assert len(pdf_requests) == 1
+        canonical = arxiv.canonical_arxiv_id("2301.00001")
+        assert cache.get_negative(arxiv.NAMESPACE, "downloads", canonical) is None
 
     @pytest.mark.asyncio
     async def test_a_metadata_timeout_falls_back_to_the_pdf_host(self, tmp_path, monkeypatch):
