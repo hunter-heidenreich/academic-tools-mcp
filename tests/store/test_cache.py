@@ -514,6 +514,18 @@ def test_gc_expired_negatives_removes_expired_and_corrupt_entries(tmp_path, monk
     assert not bool_ttl_path.exists()
 
 
+def test_get_negative_rejects_boolean_expires_at(monkeypatch):
+    """A boolean ``_expires_at`` is treated as malformed and unlinked on read,
+    matching ``gc_expired_negatives`` (even when ``now < 1``)."""
+    monkeypatch.setattr(cache.time, "time", lambda: 0.5)
+    path = cache._neg_path("biorxiv", "papers", "bool-ttl-read")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps({"error": "404", "_expires_at": True}), encoding="utf-8")
+
+    assert cache.get_negative("biorxiv", "papers", "bool-ttl-read") is None
+    assert not path.exists()
+
+
 def test_gc_expired_positives_sweeps_stale_entries_and_skips_unbounded_entities(
     tmp_path, monkeypatch
 ):

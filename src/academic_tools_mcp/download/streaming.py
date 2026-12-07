@@ -9,9 +9,6 @@ the size cap fires partway through rather than after the whole response is
 buffered in RAM. An error body is bounded the same way.
 """
 
-import contextlib
-import os
-import tempfile
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -19,6 +16,7 @@ from typing import Any
 import httpx
 
 from ..net import http, stats
+from ..store import atomic
 from ..util import config
 from . import artifact
 
@@ -42,7 +40,7 @@ async def _error_snippet(response: httpx.Response) -> str:
     return ""
 
 
-async def require_public_url(request: httpx.Request) -> None:
+async def _require_public_url(request: httpx.Request) -> None:
     """Refuse non-HTTP(S) schemes and non-public hosts before sending ``request``.
 
     Installed as an ``httpx`` request event hook so every redirect hop is checked
@@ -137,7 +135,6 @@ async def stream_to_file(
     beats an unbounded buffer.
     """
     max_bytes = resolve_max_pdf_bytes()
-    tmp_path: Path | None = None
     written = 0
 
     try:
@@ -145,8 +142,8 @@ async def stream_to_file(
             raise httpx.InvalidURL(f"Disallowed non-public host in URL: {url}")
         if isinstance(client, httpx.AsyncClient):
             req_hooks = client.event_hooks.setdefault("request", [])
-            if require_public_url not in req_hooks:
-                req_hooks.append(require_public_url)
+            if _require_public_url not in req_hooks:
+                req_hooks.append(_require_public_url)
         async with slot_factory(), client.stream("GET", url, timeout=timeout) as response:
             if response.status_code == 404:
                 return {
@@ -170,19 +167,9 @@ async def stream_to_file(
                         ),
                         "retryable": False,
                     }
-            dest.parent.mkdir(parents=True, exist_ok=True)
-            # Not mkstemp: this binds the fd to the file object, so none leaks.
-            tmp_file = tempfile.NamedTemporaryFile(  # noqa: SIM115 — entered by the `with` below
-                mode="wb",
-                prefix=dest.name + ".",
-                suffix=".tmp",
-                dir=str(dest.parent),
-                delete=False,
-            )
-            tmp_path = Path(tmp_file.name)
 
             checked_pdf = not require_pdf
-            with tmp_file as f:
+            with atomic.staged_write(dest, mode="wb") as stage:
                 async for chunk in response.aiter_bytes(_CHUNK_SIZE):
                     if not checked_pdf:
                         # First chunk suffices: ByteChunker shortens only the last.
@@ -207,19 +194,18 @@ async def stream_to_file(
                             "retryable": False,
                             "max_bytes": max_bytes,
                         }
-                    f.write(chunk)
+                    stage.file.write(chunk)
                     written += len(chunk)
-        if written == 0:
-            # The %PDF- sniff can't catch this: with no chunks it never ran.
-            return {
-                "error": (
-                    f"{provider_label}: {url} returned an empty body "
-                    "(0 bytes) — nothing was cached."
-                ),
-                "retryable": True,
-            }
-        os.replace(tmp_path, dest)
-        tmp_path = None
+                if written == 0:
+                    # The %PDF- sniff can't catch this: with no chunks it never ran.
+                    return {
+                        "error": (
+                            f"{provider_label}: {url} returned an empty body "
+                            "(0 bytes) — nothing was cached."
+                        ),
+                        "retryable": True,
+                    }
+                stage.commit()
         return {"path": str(dest), "size_bytes": written, "cached": False}
     except (httpx.InvalidURL, httpx.UnsupportedProtocol) as e:
         return {**http.error_dict(provider_label, e), "retryable": False}
@@ -232,7 +218,3 @@ async def stream_to_file(
             "error": f"{provider_label}: could not write the PDF to {dest}: {e}",
             "retryable": True,
         }
-    finally:
-        if tmp_path is not None:
-            with contextlib.suppress(OSError):
-                tmp_path.unlink(missing_ok=True)

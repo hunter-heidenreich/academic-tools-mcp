@@ -208,17 +208,12 @@ def _retry_after_seconds(response: httpx.Response) -> float | None:
     for minutes. Returns ``None`` for a missing, unparseable, non-positive or non-finite value,
     leaving the caller's own backoff to apply.
     """
-    raw = (response.headers.get("retry-after") or "").strip()
-    if not raw:
-        return None
-
-    value: float | None
-    try:
-        value = float(raw)
-    except ValueError:
+    value = _header_number(response, "retry-after")
+    if value is None:
+        raw = (response.headers.get("retry-after") or "").strip()
+        if not raw:
+            return None
         value = _retry_after_from_http_date(raw)
-    # `nan` parses as a float and fails every comparison, so `<= 0` misses it;
-    # isfinite is what keeps it out of a sleep.
     if value is None or not math.isfinite(value) or value <= 0:
         return None
     return value

@@ -71,10 +71,8 @@ class Throttle:
         self.per_host = per_host
         # Total attempts, not retries: 2 = original + one retry.
         self.retry_attempts = max(1, retry_attempts)
-        self.pending = 0
-        self._last_start: dict[str, float] = {}
-        self._sem = asyncio.Semaphore(self.max_concurrent)
-        self._lock = asyncio.Lock()
+        self._last_start: dict[str, float]
+        self.reset()
 
     def _key(self, url: str) -> str:
         # Lowercased: RFC 3986 makes host casing insignificant and the OA URLs
@@ -133,12 +131,17 @@ class Throttle:
             stats.incr(self.namespace, "quota_refusals")
             raise http.QuotaExhaustedError(self.label, *refusal)
 
-    def admit_queue(self, *, queued_ahead: int = 0, gap_seconds: float | None = None) -> None:
-        """Refuse a caller whose queue is already full.
+    def admit(
+        self, *, queued_ahead: int = 0, gap_seconds: float | None = None, metered: bool = True
+    ) -> None:
+        """Refuse a caller locally: a spent quota first, then a full queue.
 
-        ``queued_ahead`` counts callers waiting in front of this throttle (a ``SubGap``'s
-        queue), so they share its ``max_pending``; ``gap_seconds`` is the gap they wait on.
+        The entry gate, and the one place that order lives: waiting cannot help a spent
+        budget, so it is worth refusing on first. ``queued_ahead`` counts callers waiting
+        in front of this throttle (a ``SubGap``'s queue), so they share its ``max_pending``;
+        ``gap_seconds`` is the gap they wait on.
         """
+        self.admit_quota(metered=metered)
         pending = self.pending + queued_ahead
         if pending >= self.max_pending:
             stats.incr(self.namespace, "backpressure_refusals")
@@ -148,17 +151,6 @@ class Throttle:
                 self.max_pending,
                 self.min_gap_seconds if gap_seconds is None else gap_seconds,
             )
-
-    def admit(
-        self, *, queued_ahead: int = 0, gap_seconds: float | None = None, metered: bool = True
-    ) -> None:
-        """Refuse a caller locally: a spent quota first, then a full queue.
-
-        The entry gate, and the one place that order lives: waiting cannot help a spent
-        budget, so it is worth refusing on first.
-        """
-        self.admit_quota(metered=metered)
-        self.admit_queue(queued_ahead=queued_ahead, gap_seconds=gap_seconds)
 
     @contextlib.asynccontextmanager
     async def slot(
