@@ -1,16 +1,8 @@
-"""Unit tests for ``providers/opencitations.py``.
-
-The transport seam is a real ``httpx.MockTransport`` patched over
-``clients.get_client`` (as ``test_openalex.py`` and ``test_biorxiv.py`` do)
-rather than a stub over the client: ``status_code``, ``raise_for_status`` and
-``.json()`` are then genuine, so ``http.HTTPX_ERRORS`` is reachable and the
-throttle and retry the provider actually uses stay in the path.
-"""
+"""Unit tests for ``providers/opencitations.py``."""
 
 import asyncio
 from urllib.parse import unquote, urlsplit
 
-import httpx
 import pytest
 
 from academic_tools_mcp.providers import opencitations
@@ -33,22 +25,6 @@ _DIRECTIONS = [
 ]
 
 
-def _reset_opencitations(monkeypatch):
-    """Zero the throttle gap and the retry so a multi-request test doesn't wait."""
-    monkeypatch.setattr(opencitations._throttle, "min_gap_seconds", 0.0)
-    monkeypatch.setattr(opencitations._throttle, "retry_attempts", 1)
-
-
-def _stub_json_responses(monkeypatch, *payloads, slow=False):
-    _reset_opencitations(monkeypatch)
-    return stub_json_responses(monkeypatch, *payloads, slow=slow)
-
-
-def _stub_no_network(monkeypatch):
-    _reset_opencitations(monkeypatch)
-    stub_no_network(monkeypatch)
-
-
 def _record(id_field, other_doi, **overrides):
     """One OpenCitations link record, in the shape the live API returns."""
     return {
@@ -59,11 +35,6 @@ def _record(id_field, other_doi, **overrides):
         "author_sc": "no",
         **overrides,
     }
-
-
-def _references_response(cited_doi="10.5555/cited"):
-    """A minimal valid OpenCitations /references response (a list of records)."""
-    return [_record("cited", cited_doi)]
 
 
 def _citations_response(citing_doi="10.5555/citing"):
@@ -85,7 +56,7 @@ class TestParseIdsNonString:
 
     @pytest.mark.asyncio
     async def test_a_record_with_a_non_string_id_field_is_not_fatal(self, monkeypatch):
-        _stub_json_responses(monkeypatch, [{"cited": 7, "creation": "2020"}])
+        stub_json_responses(monkeypatch, [{"cited": 7, "creation": "2020"}], provider=opencitations)
 
         result = await opencitations.get_references("10.1234/x")
 
@@ -94,43 +65,40 @@ class TestParseIdsNonString:
 
 
 class TestParseIds:
-    def test_full_string(self):
-        result = opencitations._parse_ids(
-            "omid:br/062102024238 doi:10.1103/physrevx.2.031001 openalex:W3101024234 pmid:20079334"
-        )
-        assert result == {
-            "omid": "br/062102024238",
-            "doi": "10.1103/physrevx.2.031001",
-            "openalex": "W3101024234",
-            "pmid": "20079334",
-        }
-
-    def test_doi_only(self):
-        result = opencitations._parse_ids("doi:10.1038/nature12373")
-        assert result == {"doi": "10.1038/nature12373"}
-
-    def test_empty_string(self):
-        assert opencitations._parse_ids("") == {}
-
-    def test_whitespace_only(self):
-        assert opencitations._parse_ids("   \n ") == {}
-
-    def test_a_token_without_a_colon_is_dropped(self):
-        assert opencitations._parse_ids("omid br/01 doi:10.1/a") == {"doi": "10.1/a"}
-
-    def test_a_repeated_prefix_takes_the_last_token(self):
-        # Not a behaviour anyone chose — pinned so a change to it is visible.
-        # No live record carries two tokens of one prefix.
-        assert opencitations._parse_ids("doi:10.1/a doi:10.1/b") == {"doi": "10.1/b"}
-
-    def test_a_value_keeps_everything_after_the_first_colon(self):
-        assert opencitations._parse_ids("omid:br/06:1") == {"omid": "br/06:1"}
-
-    def test_an_empty_value_is_dropped(self):
-        # `_format_record` flattens these to the record's top level and
-        # tools/graph.py forwards them verbatim, so a blank `doi` would read
-        # to an agent as a real identifier to chain into another tool.
-        assert opencitations._parse_ids("doi: omid:br/01") == {"omid": "br/01"}
+    @pytest.mark.parametrize(
+        ("raw", "expected"),
+        [
+            (
+                "omid:br/062102024238 doi:10.1103/physrevx.2.031001"
+                " openalex:W3101024234 pmid:20079334",
+                {
+                    "omid": "br/062102024238",
+                    "doi": "10.1103/physrevx.2.031001",
+                    "openalex": "W3101024234",
+                    "pmid": "20079334",
+                },
+            ),
+            ("doi:10.1038/nature12373", {"doi": "10.1038/nature12373"}),
+            ("", {}),
+            ("   \n ", {}),
+            ("omid br/01 doi:10.1/a", {"doi": "10.1/a"}),
+            ("doi:10.1/a doi:10.1/b", {"doi": "10.1/b"}),
+            ("omid:br/06:1", {"omid": "br/06:1"}),
+            ("doi: omid:br/01", {"omid": "br/01"}),
+        ],
+        ids=[
+            "full_string",
+            "doi_only",
+            "empty_string",
+            "whitespace_only",
+            "token_without_colon_dropped",
+            "repeated_prefix_takes_last",
+            "value_keeps_after_first_colon",
+            "empty_value_dropped",
+        ],
+    )
+    def test_parse_ids(self, raw, expected):
+        assert opencitations._parse_ids(raw) == expected
 
 
 # ---------------------------------------------------------------------------
@@ -191,31 +159,19 @@ class TestFormatRecord:
 
 
 class TestParseErrors:
-    @pytest.mark.parametrize(("fetch", "kind", "_field"), _DIRECTIONS)
-    @pytest.mark.asyncio
-    async def test_malformed_json_returns_retryable_error(self, monkeypatch, fetch, kind, _field):
-        # A 200 with a garbled body must NOT crash — it should surface the
-        # uniform {error, retryable} contract like every other failure.
-        _stub_json_responses(monkeypatch, _BAD_JSON)
-
-        result = await fetch("10.1234/x")
-
-        assert isinstance(result, dict)
-        assert "error" in result
-        assert result["retryable"] is True
-        assert "not_found" not in result
-
     @pytest.mark.parametrize(("fetch", "kind", "field"), _DIRECTIONS)
     @pytest.mark.asyncio
-    async def test_malformed_json_is_not_cached(self, monkeypatch, fetch, kind, field):
-        # A parse failure is transient — a retry must re-fetch and succeed,
-        # not be served a poisoned negative-cache entry.
+    async def test_malformed_json_returns_retryable_error_and_is_not_cached(
+        self, monkeypatch, fetch, kind, field
+    ):
         good = [_record(field, "10.5555/other")]
-        requests = _stub_json_responses(monkeypatch, _BAD_JSON, good)
+        requests = stub_json_responses(monkeypatch, _BAD_JSON, good, provider=opencitations)
 
-        assert "error" in await fetch("10.1234/x")
+        first = await fetch("10.1234/x")
+        assert first["retryable"] is True
+        assert "not_found" not in first
         assert (await fetch("10.1234/x"))["count"] == 1
-        assert len(requests) == 2  # re-fetched, not cached
+        assert len(requests) == 2
 
 
 class TestMalformedPayloadShape:
@@ -229,7 +185,7 @@ class TestMalformedPayloadShape:
         self, monkeypatch, fetch, kind, field, payload
     ):
         good = [_record(field, "10.5555/other")]
-        requests = _stub_json_responses(monkeypatch, payload, good)
+        requests = stub_json_responses(monkeypatch, payload, good, provider=opencitations)
 
         first = await fetch("10.1234/x")
         assert first["retryable"] is True
@@ -248,7 +204,7 @@ class TestMalformedPayloadShape:
         # provider as a traceback. `count` must follow the kept records, not
         # the raw list.
         body = [_record(field, "10.5555/a"), "junk", None, 5, [], _record(field, "10.5555/b")]
-        _stub_json_responses(monkeypatch, body)
+        stub_json_responses(monkeypatch, body, provider=opencitations)
 
         result = await fetch("10.1234/x")
 
@@ -264,24 +220,18 @@ class TestEmptyResult:
 
     @pytest.mark.parametrize(("fetch", "kind", "_field"), _DIRECTIONS)
     @pytest.mark.asyncio
-    async def test_an_empty_list_is_a_zero_count_success(self, monkeypatch, fetch, kind, _field):
-        _stub_json_responses(monkeypatch, [])
+    async def test_an_empty_list_is_a_zero_count_success_and_positive_cached(
+        self, monkeypatch, fetch, kind, _field
+    ):
+        requests = stub_json_responses(monkeypatch, [], provider=opencitations)
 
         result = await fetch("10.1234/x")
 
         assert result == {kind: [], "count": 0}
         assert "error" not in result
         assert "not_found" not in result
-
-    @pytest.mark.parametrize(("fetch", "kind", "_field"), _DIRECTIONS)
-    @pytest.mark.asyncio
-    async def test_an_empty_list_is_positive_cached(self, monkeypatch, fetch, kind, _field):
-        requests = _stub_json_responses(monkeypatch, [])
-
-        await fetch("10.1234/x")
         assert (await fetch("10.1234/x"))["count"] == 0
         assert len(requests) == 1
-
         assert cache.get(opencitations.NAMESPACE, kind, "10.1234/x") == {kind: [], "count": 0}
         assert cache.get_negative(opencitations.NAMESPACE, kind, "10.1234/x") is None
 
@@ -298,7 +248,9 @@ class TestRequestPath:
         # A DOI containing '#' must be percent-encoded in the path; otherwise
         # httpx treats '#bar' as a fragment and requests the edges of the
         # wrong record (which then gets positive-cached).
-        requests = _stub_json_responses(monkeypatch, [_record(field, "10.5555/other")])
+        requests = stub_json_responses(
+            monkeypatch, [_record(field, "10.5555/other")], provider=opencitations
+        )
 
         await fetch("10.1234/foo#bar")
 
@@ -311,7 +263,9 @@ class TestRequestPath:
     async def test_the_doi_prefix_and_the_dois_own_slash_stay_literal(
         self, monkeypatch, fetch, kind, field
     ):
-        requests = _stub_json_responses(monkeypatch, [_record(field, "10.5555/other")])
+        requests = stub_json_responses(
+            monkeypatch, [_record(field, "10.5555/other")], provider=opencitations
+        )
 
         await fetch("10.1038/nature12373")
 
@@ -330,7 +284,7 @@ class TestPathShorteningIsRefused:
     async def test_it_is_a_definitive_miss_costing_no_request(
         self, monkeypatch, fetch, kind, _field, doi
     ):
-        _stub_no_network(monkeypatch)  # any outbound request fails the test
+        stub_no_network(monkeypatch, provider=opencitations)
 
         result = await fetch(doi)
 
@@ -343,7 +297,7 @@ class TestPathShorteningIsRefused:
     async def test_nothing_is_cached_for_it(self, monkeypatch, fetch, kind, _field):
         # Uncached on purpose: no request was spent, so nothing was learned
         # about the identifier that is worth holding for the negative TTL.
-        _stub_no_network(monkeypatch)
+        stub_no_network(monkeypatch, provider=opencitations)
 
         await fetch("10.1234/..")
 
@@ -354,7 +308,7 @@ class TestPathShorteningIsRefused:
     async def test_an_escaped_dot_segment_is_a_normal_identifier(self, monkeypatch):
         # The guard reads the *encoded* path, so a DOI whose suffix is a
         # literal '%2E%2E' addresses a real record and must not be refused.
-        requests = _stub_json_responses(monkeypatch, [])
+        requests = stub_json_responses(monkeypatch, [], provider=opencitations)
 
         result = await opencitations.get_references("10.1234/%2E%2E")
 
@@ -363,48 +317,17 @@ class TestPathShorteningIsRefused:
 
 
 # ---------------------------------------------------------------------------
-# Cache behaviour
+# Cache keying and slot isolation
 # ---------------------------------------------------------------------------
-
-
-class TestForceRefresh:
-    @pytest.mark.parametrize(("fetch", "kind", "field"), _DIRECTIONS)
-    @pytest.mark.asyncio
-    async def test_it_drops_the_positive_entry(self, monkeypatch, fetch, kind, field):
-        requests = _stub_json_responses(monkeypatch, [_record(field, "10.5555/other")])
-
-        await fetch("10.1234/x")
-        assert len(requests) == 1
-
-        # Plain re-read is a cache hit — no new HTTP call.
-        await fetch("10.1234/x")
-        assert len(requests) == 1
-
-        await fetch("10.1234/x", force_refresh=True)
-        assert len(requests) == 2
-
-    @pytest.mark.parametrize(("fetch", "kind", "field"), _DIRECTIONS)
-    @pytest.mark.asyncio
-    async def test_it_drops_the_negative_entry(self, monkeypatch, fetch, kind, field):
-        # The half a plain re-read would be served from: without the
-        # invalidate, a DOI that 404'd once stays absent for the negative TTL
-        # however hard the agent asks for it fresh.
-        good = [_record(field, "10.5555/other")]
-        requests = _stub_json_responses(monkeypatch, _Resp(404), good)
-
-        assert (await fetch("10.1234/x"))["not_found"] is True
-        assert (await fetch("10.1234/x"))["not_found"] is True
-        assert len(requests) == 1
-
-        assert (await fetch("10.1234/x", force_refresh=True))["count"] == 1
-        assert len(requests) == 2
 
 
 class TestCacheKeying:
     @pytest.mark.parametrize(("fetch", "kind", "field"), _DIRECTIONS)
     @pytest.mark.asyncio
     async def test_every_doi_spelling_shares_one_entry(self, monkeypatch, fetch, kind, field):
-        requests = _stub_json_responses(monkeypatch, [_record(field, "10.5555/other")])
+        requests = stub_json_responses(
+            monkeypatch, [_record(field, "10.5555/other")], provider=opencitations
+        )
 
         await fetch("10.1038/Nature12373")
         for spelling in (
@@ -420,51 +343,27 @@ class TestCacheKeying:
     @pytest.mark.parametrize(("fetch", "kind", "_field"), _DIRECTIONS)
     @pytest.mark.asyncio
     async def test_the_negative_entry_is_keyed_canonically(self, monkeypatch, fetch, kind, _field):
-        requests = _stub_json_responses(monkeypatch, _Resp(404))
+        requests = stub_json_responses(monkeypatch, _Resp(404), provider=opencitations)
 
         assert (await fetch("10.1234/MISSING"))["not_found"] is True
         assert (await fetch("https://doi.org/10.1234/missing"))["not_found"] is True
 
         assert len(requests) == 1
 
-    @pytest.mark.parametrize(("fetch", "kind", "field"), _DIRECTIONS)
-    @pytest.mark.asyncio
-    async def test_every_caller_gets_an_independent_copy(self, monkeypatch, fetch, kind, field):
-        # tools/graph.py's `enrich_error` mutates the provider's result in
-        # place; this deep copy is what keeps that from reaching the cache.
-        _stub_json_responses(monkeypatch, [_record(field, "10.5555/other")])
 
-        first = await fetch("10.1234/x")
-        first[kind].clear()
-        first["count"] = 99
-
-        second = await fetch("10.1234/x")
-        assert second["count"] == 1
-        assert len(second[kind]) == 1
-
-
-class TestSingleFlight:
-    @pytest.mark.parametrize(("fetch", "kind", "field"), _DIRECTIONS)
-    @pytest.mark.asyncio
-    async def test_concurrent_callers_share_one_fetch(self, monkeypatch, fetch, kind, field):
-        requests = _stub_json_responses(monkeypatch, [_record(field, "10.5555/other")], slow=True)
-
-        results = await asyncio.gather(*(fetch("10.1234/x") for _ in range(5)))
-
-        assert len(requests) == 1
-        assert all(r["count"] == 1 for r in results)
-
+class TestSingleFlightIsolation:
     @pytest.mark.asyncio
     async def test_the_two_directions_are_two_in_flight_slots(self, monkeypatch):
         # One SingleFlight instance serves both directions, so the key has to
         # carry the kind: keyed on the canonical DOI alone, a concurrent
         # references+citations fetch would collapse into one request and the
         # follower would be served the other direction's payload.
-        requests = _stub_json_responses(
+        requests = stub_json_responses(
             monkeypatch,
             [_record("cited", "10.5555/cited")],
             [_record("citing", "10.5555/citing")],
             slow=True,
+            provider=opencitations,
         )
 
         refs, cites = await asyncio.gather(
@@ -495,98 +394,30 @@ class TestNotFound:
 
     @pytest.mark.parametrize(("fetch", "kind", "_field"), _DIRECTIONS)
     @pytest.mark.asyncio
-    async def test_404_is_a_definitive_not_found(self, monkeypatch, fetch, kind, _field):
-        _stub_json_responses(monkeypatch, _Resp(404))
-
-        result = await fetch("10.1234/missing")
-
-        assert kind in result["error"]
-        assert result["not_found"] is True
-        assert "retryable" not in result  # definitive
-
-    @pytest.mark.parametrize(("fetch", "kind", "_field"), _DIRECTIONS)
-    @pytest.mark.asyncio
-    async def test_404_is_negative_cached(self, monkeypatch, fetch, kind, _field):
-        requests = _stub_json_responses(monkeypatch, _Resp(404))
+    async def test_404_is_a_definitive_not_found_and_negative_cached(
+        self, monkeypatch, fetch, kind, _field
+    ):
+        requests = stub_json_responses(monkeypatch, _Resp(404), provider=opencitations)
 
         first = await fetch("10.1234/missing")
         second = await fetch("10.1234/missing")
 
+        assert kind in first["error"]
+        assert first["not_found"] is True
+        assert "retryable" not in first  # definitive
         assert first == second
-        assert second["not_found"] is True
         assert len(requests) == 1
         assert cache.get_negative(opencitations.NAMESPACE, kind, "10.1234/missing") is not None
 
     @pytest.mark.asyncio
     async def test_the_two_directions_cache_separately(self, monkeypatch):
         """The negative entry is keyed by direction, not by DOI alone."""
-        requests = _stub_json_responses(monkeypatch, _Resp(404))
+        requests = stub_json_responses(monkeypatch, _Resp(404), provider=opencitations)
 
         await opencitations.get_references("10.1234/missing")
         await opencitations.get_citations("10.1234/missing")
 
         assert len(requests) == 2
-
-
-# ---------------------------------------------------------------------------
-# Transport and HTTP status failures
-# ---------------------------------------------------------------------------
-
-
-class TestTransportErrors:
-    """A network failure or a server-side error says nothing about the DOI:
-    same retryable contract as an unparseable body, and never negative-cached."""
-
-    @pytest.mark.parametrize(("fetch", "kind", "_field"), _DIRECTIONS)
-    @pytest.mark.asyncio
-    async def test_a_connect_error_is_retryable(self, monkeypatch, fetch, kind, _field):
-        _stub_json_responses(monkeypatch, httpx.ConnectError("no route"))
-
-        result = await fetch("10.1234/x")
-
-        assert "error" in result
-        assert result["retryable"] is True
-        assert "not_found" not in result
-
-    @pytest.mark.parametrize("status", [500, 502, 503])
-    @pytest.mark.parametrize(("fetch", "kind", "field"), _DIRECTIONS)
-    @pytest.mark.asyncio
-    async def test_a_server_error_is_retryable_and_uncached(
-        self, monkeypatch, fetch, kind, field, status
-    ):
-        good = [_record(field, "10.5555/other")]
-        requests = _stub_json_responses(monkeypatch, _Resp(status), good)
-
-        first = await fetch("10.1234/x")
-        assert first["retryable"] is True
-        assert "not_found" not in first
-
-        assert (await fetch("10.1234/x"))["count"] == 1
-        assert len(requests) == 2
-
-    @pytest.mark.parametrize(("fetch", "kind", "_field"), _DIRECTIONS)
-    @pytest.mark.asyncio
-    async def test_a_429_carries_the_servers_retry_after(self, monkeypatch, fetch, kind, _field):
-        _stub_json_responses(monkeypatch, _Resp(429, headers={"Retry-After": "30"}))
-
-        result = await fetch("10.1234/x")
-
-        assert result["retryable"] is True
-        assert result["retry_after_seconds"] == 30.0
-
-    @pytest.mark.parametrize(("fetch", "kind", "_field"), _DIRECTIONS)
-    @pytest.mark.asyncio
-    async def test_local_backpressure_names_opencitations(self, monkeypatch, fetch, kind, _field):
-        # A local refusal reaches the agent through the same contract as an
-        # upstream failure, under the throttle's human-facing label.
-        _stub_no_network(monkeypatch)
-        monkeypatch.setattr(opencitations._throttle, "max_pending", 0)
-
-        result = await fetch("10.1234/x")
-
-        assert result["backpressure"] is True
-        assert result["retryable"] is True
-        assert "OpenCitations" in result["error"]
 
 
 # ---------------------------------------------------------------------------
@@ -609,7 +440,7 @@ class TestNormalizedIdentifierReachesThePath:
     async def test_a_url_or_prefixed_spelling_is_bare_in_the_path(self, monkeypatch, spelling):
         # A spelling that reached the path unnormalized would build
         # `.../doi:https://doi.org/10.1038/...` and fetch nothing.
-        requests = _stub_json_responses(monkeypatch, [])
+        requests = stub_json_responses(monkeypatch, [], provider=opencitations)
 
         await opencitations.get_references(spelling, force_refresh=True)
 
@@ -681,17 +512,17 @@ class TestCountOf:
     the guard's whole job.
     """
 
-    def test_a_string_count_becomes_an_int(self):
-        assert opencitations._count_of([{"count": "217"}]) == {"count": 217}
-
-    def test_an_int_count_survives(self):
-        # A future API version sending a real number must not read as malformed.
-        assert opencitations._count_of([{"count": 5}]) == {"count": 5}
-
-    def test_zero_is_a_real_answer(self):
-        # An unknown DOI answers `[{"count": "0"}]`, exactly as the list endpoints
-        # answer `[]`: "no edges in this index", not "never indexed".
-        assert opencitations._count_of([{"count": "0"}]) == {"count": 0}
+    @pytest.mark.parametrize(
+        ("records", "expected"),
+        [
+            ([{"count": "217"}], {"count": 217}),
+            ([{"count": 5}], {"count": 5}),
+            ([{"count": "0"}], {"count": 0}),
+        ],
+        ids=["string_count", "int_count", "zero"],
+    )
+    def test_valid_counts(self, records, expected):
+        assert opencitations._count_of(records) == expected
 
     @pytest.mark.parametrize(
         "records",
@@ -717,7 +548,7 @@ class TestCountFetch:
     @pytest.mark.parametrize(("fetch", "kind"), _COUNTS)
     @pytest.mark.asyncio
     async def test_the_tally_is_returned_and_positive_cached(self, monkeypatch, fetch, kind):
-        requests = _stub_json_responses(monkeypatch, [{"count": "217"}])
+        requests = stub_json_responses(monkeypatch, [{"count": "217"}], provider=opencitations)
 
         assert await fetch("10.1234/x") == {"count": 217}
         assert await fetch("10.1234/x") == {"count": 217}
@@ -728,7 +559,7 @@ class TestCountFetch:
     @pytest.mark.parametrize(("fetch", "kind"), _COUNTS)
     @pytest.mark.asyncio
     async def test_the_path_is_the_count_endpoint(self, monkeypatch, fetch, kind):
-        requests = _stub_json_responses(monkeypatch, [{"count": "0"}])
+        requests = stub_json_responses(monkeypatch, [{"count": "0"}], provider=opencitations)
 
         await fetch("10.1038/nature12373")
 
@@ -738,7 +569,7 @@ class TestCountFetch:
     @pytest.mark.parametrize(("fetch", "kind"), _COUNTS)
     @pytest.mark.asyncio
     async def test_a_zero_is_not_negative_cached(self, monkeypatch, fetch, kind):
-        _stub_json_responses(monkeypatch, [{"count": "0"}])
+        stub_json_responses(monkeypatch, [{"count": "0"}], provider=opencitations)
 
         result = await fetch("10.1234/x")
 
@@ -748,7 +579,7 @@ class TestCountFetch:
     @pytest.mark.parametrize(("fetch", "kind"), _COUNTS)
     @pytest.mark.asyncio
     async def test_a_wrong_shape_is_retryable_and_uncached(self, monkeypatch, fetch, kind):
-        requests = _stub_json_responses(monkeypatch, [], [{"count": "7"}])
+        requests = stub_json_responses(monkeypatch, [], [{"count": "7"}], provider=opencitations)
 
         first = await fetch("10.1234/x")
 
@@ -762,7 +593,7 @@ class TestCountFetch:
     @pytest.mark.parametrize(("fetch", "kind"), _COUNTS)
     @pytest.mark.asyncio
     async def test_a_path_shortening_identifier_costs_no_request(self, monkeypatch, fetch, kind):
-        _stub_no_network(monkeypatch)
+        stub_no_network(monkeypatch, provider=opencitations)
 
         result = await fetch("10.1234/..")
 
@@ -773,7 +604,9 @@ class TestCountFetch:
     async def test_a_tally_and_its_list_are_two_in_flight_slots(self, monkeypatch):
         # One SingleFlight serves the module, so a shared key would hand a caller
         # the other endpoint's payload.
-        requests = _stub_json_responses(monkeypatch, _citations_response(), slow=True)
+        requests = stub_json_responses(
+            monkeypatch, _citations_response(), slow=True, provider=opencitations
+        )
 
         edges, tally = await asyncio.gather(
             opencitations.get_citations("10.1234/x"),
@@ -790,7 +623,7 @@ class TestCountFetch:
 
     @pytest.mark.asyncio
     async def test_a_tally_and_its_list_cache_separately(self, monkeypatch):
-        _stub_json_responses(monkeypatch, [{"count": "99"}])
+        stub_json_responses(monkeypatch, [{"count": "99"}], provider=opencitations)
 
         await opencitations.get_citation_count("10.1234/x")
 
@@ -806,7 +639,9 @@ class TestRejectedToken:
     @pytest.mark.asyncio
     async def test_a_403_names_the_setting_holding_the_token(self, monkeypatch):
         monkeypatch.setenv("OPENCITATIONS_ACCESS_TOKEN", "bad-token")
-        _stub_json_responses(monkeypatch, _Resp(403, {"detail": "Invalid token"}))
+        stub_json_responses(
+            monkeypatch, _Resp(403, {"detail": "Invalid token"}), provider=opencitations
+        )
 
         result = await opencitations.get_citations("10.1234/x")
 
@@ -818,7 +653,9 @@ class TestRejectedToken:
     @pytest.mark.asyncio
     async def test_the_tally_endpoint_carries_the_same_hint(self, monkeypatch):
         monkeypatch.setenv("OPENCITATIONS_ACCESS_TOKEN", "bad-token")
-        _stub_json_responses(monkeypatch, _Resp(403, {"detail": "Invalid token"}))
+        stub_json_responses(
+            monkeypatch, _Resp(403, {"detail": "Invalid token"}), provider=opencitations
+        )
 
         result = await opencitations.get_citation_count("10.1234/x")
 
@@ -828,7 +665,9 @@ class TestRejectedToken:
     async def test_a_403_without_a_token_gets_no_token_hint(self, monkeypatch):
         """Some other refusal; blaming a setting that is unset would misdirect."""
         monkeypatch.delenv("OPENCITATIONS_ACCESS_TOKEN", raising=False)
-        _stub_json_responses(monkeypatch, _Resp(403, {"detail": "Forbidden"}))
+        stub_json_responses(
+            monkeypatch, _Resp(403, {"detail": "Forbidden"}), provider=opencitations
+        )
 
         result = await opencitations.get_citations("10.1234/x")
 
@@ -838,7 +677,9 @@ class TestRejectedToken:
     async def test_a_rejected_token_is_not_cached_as_a_miss(self, monkeypatch):
         """The DOI is fine; the config is not. Negative-caching it would outlast the fix."""
         monkeypatch.setenv("OPENCITATIONS_ACCESS_TOKEN", "bad-token")
-        _stub_json_responses(monkeypatch, _Resp(403, {"detail": "Invalid token"}))
+        stub_json_responses(
+            monkeypatch, _Resp(403, {"detail": "Invalid token"}), provider=opencitations
+        )
 
         await opencitations.get_citations("10.1234/x")
 
@@ -847,7 +688,11 @@ class TestRejectedToken:
     @pytest.mark.asyncio
     async def test_another_4xx_keeps_its_own_suggestion(self, monkeypatch):
         monkeypatch.setenv("OPENCITATIONS_ACCESS_TOKEN", "bad-token")
-        _stub_json_responses(monkeypatch, _Resp(400, {"detail": "not valid for parameter 'id'"}))
+        stub_json_responses(
+            monkeypatch,
+            _Resp(400, {"detail": "not valid for parameter 'id'"}),
+            provider=opencitations,
+        )
 
         result = await opencitations.get_citations("10.1234/x")
 

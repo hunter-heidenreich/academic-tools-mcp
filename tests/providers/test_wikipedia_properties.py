@@ -20,8 +20,7 @@ from hypothesis import HealthCheck, given, settings, strategies as st
 
 from academic_tools_mcp.providers import wikipedia
 from academic_tools_mcp.store import cache
-
-from .test_wikipedia import _stub, _stub_no_network
+from tests.helpers.json_transport import stub_json_responses, stub_no_network
 
 _SETTINGS = settings(max_examples=100, suppress_health_check=[HealthCheck.function_scoped_fixture])
 
@@ -100,7 +99,9 @@ def test_the_requested_path_round_trips_to_the_canonical_title(monkeypatch, titl
     different, existing path, whose answer then caches under this title's key.
     `AC/DC` is the everyday case: the slash is part of the title, not a
     separator."""
-    requests = _stub(monkeypatch, {"type": "standard", "title": title})
+    requests = stub_json_responses(
+        monkeypatch, {"type": "standard", "title": title}, provider=wikipedia
+    )
 
     # force_refresh so every example fetches: hypothesis reuses one cache root,
     # and two titles differing only in spacing share a canonical key.
@@ -128,7 +129,9 @@ def test_every_spelling_of_one_title_is_one_fetch(monkeypatch, title: str, spaci
     """One article, one cache entry. Divergent keying here doesn't fail — it
     silently doubles the requests and lets two spellings of one title hold two
     answers that can disagree."""
-    requests = _stub(monkeypatch, {"type": "standard", "title": title})
+    requests = stub_json_responses(
+        monkeypatch, {"type": "standard", "title": title}, provider=wikipedia
+    )
 
     padded = f"{spacing}{title.replace(' ', spacing)}{spacing}"
     first = asyncio.run(wikipedia.get_summary(title, force_refresh=True))
@@ -162,7 +165,7 @@ def test_a_path_shortening_title_never_reaches_the_network(monkeypatch, title: s
     """`quote` cannot escape a `.`/`..` segment — both characters are
     unreserved — so the guard, not the encoder, is what keeps the request on
     the record it was built for. `/page` answers 200 with a dict."""
-    _stub_no_network(monkeypatch)  # any outbound request fails the test
+    stub_no_network(monkeypatch, provider=wikipedia)  # any outbound request fails the test
 
     assert wikipedia.canonical_title(title) in ("", ".", "..")
 
@@ -182,7 +185,7 @@ def test_any_body_yields_one_of_two_shapes_and_never_raises(monkeypatch, body: A
     agent, so anything escaping here arrives as a traceback — and the
     `AttributeError` a non-dict `content_urls` raises is in neither
     `_PARSE_ERRORS` nor `HTTPX_ERRORS`."""
-    _stub(monkeypatch, body)
+    stub_json_responses(monkeypatch, body, provider=wikipedia)
 
     result = asyncio.run(wikipedia.get_summary("Photosynthesis", force_refresh=True))
 
@@ -227,7 +230,7 @@ def test_any_body_yields_one_of_two_shapes_and_never_raises(monkeypatch, body: A
 def test_only_a_well_formed_body_is_ever_positive_cached(monkeypatch, body: Any) -> None:
     """The expensive half: a wrong-shape 200 cached for the 30-day positive TTL
     serves the agent a wrong answer no retry can dislodge."""
-    _stub(monkeypatch, body)
+    stub_json_responses(monkeypatch, body, provider=wikipedia)
 
     result = asyncio.run(wikipedia.get_summary("Photosynthesis", force_refresh=True))
     cached = cache.get(wikipedia.NAMESPACE, "summaries", "Photosynthesis")
@@ -244,7 +247,7 @@ def test_search_never_reports_a_wrong_shape_as_no_matches(monkeypatch, body: Any
     """Every hit is a title/url/snippet triple of strings, and a body that isn't a
     `list=search` page must read as "retry" (or, for a refusal, "rewrite") rather
     than "no such article" — an empty list is the one thing neither ever means."""
-    _stub(monkeypatch, body)
+    stub_json_responses(monkeypatch, body, provider=wikipedia)
 
     result = asyncio.run(wikipedia.search("photosynthesis"))
 

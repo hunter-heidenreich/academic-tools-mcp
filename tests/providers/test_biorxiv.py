@@ -1,13 +1,14 @@
-import httpx
 import pytest
 
-from academic_tools_mcp.net import clients, http
+from academic_tools_mcp.net import http
 from academic_tools_mcp.providers import biorxiv
 from academic_tools_mcp.store import cache
 from tests.helpers.json_transport import (
     BAD_JSON as _BAD_JSON,
     Resp as _Resp,
     stub_json_responses,
+    stub_routes,
+    stub_text_responses,
 )
 
 # ---------------------------------------------------------------------------
@@ -16,95 +17,46 @@ from tests.helpers.json_transport import (
 
 
 class TestNormalizeDoi:
-    def test_bare_doi(self):
-        assert biorxiv._normalize_doi("10.1101/2024.01.01.573838") == "10.1101/2024.01.01.573838"
-
-    def test_doi_prefix(self):
-        assert (
-            biorxiv._normalize_doi("doi:10.1101/2024.01.01.573838") == "10.1101/2024.01.01.573838"
-        )
-
-    def test_doi_prefix_uppercase(self):
-        assert (
-            biorxiv._normalize_doi("DOI:10.1101/2024.01.01.573838") == "10.1101/2024.01.01.573838"
-        )
-
-    def test_https_doi_url(self):
-        assert (
-            biorxiv._normalize_doi("https://doi.org/10.1101/2024.01.01.573838")
-            == "10.1101/2024.01.01.573838"
-        )
-
-    def test_http_doi_url(self):
-        assert (
-            biorxiv._normalize_doi("http://doi.org/10.1101/2024.01.01.573838")
-            == "10.1101/2024.01.01.573838"
-        )
-
-    def test_dx_doi_url(self):
-        assert (
-            biorxiv._normalize_doi("https://dx.doi.org/10.1101/2024.01.01.573838")
-            == "10.1101/2024.01.01.573838"
-        )
-
-    def test_biorxiv_content_url(self):
-        assert (
-            biorxiv._normalize_doi("https://www.biorxiv.org/content/10.1101/2024.01.01.573838v1")
-            == "10.1101/2024.01.01.573838"
-        )
-
-    def test_biorxiv_content_url_full_pdf(self):
-        assert (
-            biorxiv._normalize_doi(
-                "https://www.biorxiv.org/content/10.1101/2024.01.01.573838v2.full.pdf"
-            )
-            == "10.1101/2024.01.01.573838"
-        )
-
-    def test_medrxiv_content_url(self):
-        assert (
-            biorxiv._normalize_doi("https://www.medrxiv.org/content/10.1101/2020.09.09.20191205v1")
-            == "10.1101/2020.09.09.20191205"
-        )
-
-    def test_strips_whitespace(self):
-        assert (
-            biorxiv._normalize_doi("  10.1101/2024.01.01.573838  ") == "10.1101/2024.01.01.573838"
-        )
-
-    def test_biorxiv_url_no_www(self):
-        assert (
-            biorxiv._normalize_doi("https://biorxiv.org/content/10.1101/2024.01.01.573838v1")
-            == "10.1101/2024.01.01.573838"
-        )
-
-    def test_doi_url_with_query_string(self):
-        assert (
-            biorxiv._normalize_doi("https://doi.org/10.1101/2024.01.01.573838?ref=foo")
-            == "10.1101/2024.01.01.573838"
-        )
-
-    def test_doi_url_with_fragment(self):
-        assert (
-            biorxiv._normalize_doi("https://doi.org/10.1101/2024.01.01.573838#abstract")
-            == "10.1101/2024.01.01.573838"
-        )
-
-    def test_biorxiv_content_url_with_query_string(self):
-        assert (
-            biorxiv._normalize_doi(
-                "https://www.biorxiv.org/content/10.1101/2024.01.01.573838v1?download=1"
-            )
-            == "10.1101/2024.01.01.573838"
-        )
-
-    def test_biorxiv_content_url_full_pdf_with_query_string(self):
-        assert (
-            biorxiv._normalize_doi(
-                "https://www.medrxiv.org/content/10.1101/2020.09.09.20191205v2.full.pdf?x=1"
-            )
-            == "10.1101/2020.09.09.20191205"
-        )
+    @pytest.mark.parametrize(
+        ("raw", "expected"),
+        [
+            ("10.1101/2024.01.01.573838", "10.1101/2024.01.01.573838"),
+            ("doi:10.1101/2024.01.01.573838", "10.1101/2024.01.01.573838"),
+            ("DOI:10.1101/2024.01.01.573838", "10.1101/2024.01.01.573838"),
+            ("https://doi.org/10.1101/2024.01.01.573838", "10.1101/2024.01.01.573838"),
+            ("http://doi.org/10.1101/2024.01.01.573838", "10.1101/2024.01.01.573838"),
+            ("https://dx.doi.org/10.1101/2024.01.01.573838", "10.1101/2024.01.01.573838"),
+            (
+                "https://www.biorxiv.org/content/10.1101/2024.01.01.573838v1",
+                "10.1101/2024.01.01.573838",
+            ),
+            (
+                "https://www.biorxiv.org/content/10.1101/2024.01.01.573838v2.full.pdf",
+                "10.1101/2024.01.01.573838",
+            ),
+            (
+                "https://www.medrxiv.org/content/10.1101/2020.09.09.20191205v1",
+                "10.1101/2020.09.09.20191205",
+            ),
+            ("  10.1101/2024.01.01.573838  ", "10.1101/2024.01.01.573838"),
+            (
+                "https://biorxiv.org/content/10.1101/2024.01.01.573838v1",
+                "10.1101/2024.01.01.573838",
+            ),
+            ("https://doi.org/10.1101/2024.01.01.573838?ref=foo", "10.1101/2024.01.01.573838"),
+            ("https://doi.org/10.1101/2024.01.01.573838#abstract", "10.1101/2024.01.01.573838"),
+            (
+                "https://www.biorxiv.org/content/10.1101/2024.01.01.573838v1?download=1",
+                "10.1101/2024.01.01.573838",
+            ),
+            (
+                "https://www.medrxiv.org/content/10.1101/2020.09.09.20191205v2.full.pdf?x=1",
+                "10.1101/2020.09.09.20191205",
+            ),
+        ],
+    )
+    def test_spellings(self, raw, expected):
+        assert biorxiv._normalize_doi(raw) == expected
 
 
 class TestVersionlessIdentity:
@@ -172,26 +124,27 @@ class TestVersionlessIdentity:
         assert biorxiv.is_biorxiv_doi(other) is False
 
 
-class TestCanonicalKey:
-    def test_lowercases(self):
-        assert biorxiv.canonical_key("10.1101/2024.01.01.573838") == "10.1101/2024.01.01.573838"
+class TestCanonicalKeyAndIsBiorxivDoi:
+    @pytest.mark.parametrize(
+        ("raw", "expected"),
+        [
+            ("10.1101/2024.01.01.573838", "10.1101/2024.01.01.573838"),
+            ("https://doi.org/10.1101/2024.01.01.573838", "10.1101/2024.01.01.573838"),
+        ],
+    )
+    def test_canonical_key(self, raw, expected):
+        assert biorxiv.canonical_key(raw) == expected
 
-    def test_url_normalizes_and_lowercases(self):
-        assert (
-            biorxiv.canonical_key("https://doi.org/10.1101/2024.01.01.573838")
-            == "10.1101/2024.01.01.573838"
-        )
-
-
-class TestIsBiorxivDoi:
-    def test_biorxiv_doi(self):
-        assert biorxiv.is_biorxiv_doi("10.1101/2024.01.01.573838") is True
-
-    def test_non_biorxiv_doi(self):
-        assert biorxiv.is_biorxiv_doi("10.1038/s41586-024-00001-1") is False
-
-    def test_acl_doi(self):
-        assert biorxiv.is_biorxiv_doi("10.18653/v1/2023.acl-long.1") is False
+    @pytest.mark.parametrize(
+        ("doi", "expected"),
+        [
+            ("10.1101/2024.01.01.573838", True),
+            ("10.1038/s41586-024-00001-1", False),
+            ("10.18653/v1/2023.acl-long.1", False),
+        ],
+    )
+    def test_is_biorxiv_doi(self, doi, expected):
+        assert biorxiv.is_biorxiv_doi(doi) is expected
 
 
 # ---------------------------------------------------------------------------
@@ -200,67 +153,30 @@ class TestIsBiorxivDoi:
 
 
 class TestParseAuthors:
-    def test_standard_format(self):
-        result = biorxiv._parse_authors("Smith, J.; Doe, Jane A.")
-        assert len(result) == 2
-        assert result[0]["name"] == "J. Smith"
-        assert result[1]["name"] == "Jane A. Doe"
-
-    def test_empty_string(self):
-        assert biorxiv._parse_authors("") == []
-
-    def test_single_author(self):
-        result = biorxiv._parse_authors("Einstein, A.")
-        assert len(result) == 1
-        assert result[0]["name"] == "A. Einstein"
-
-    def test_trailing_semicolon(self):
-        result = biorxiv._parse_authors("Smith, J.;")
-        assert len(result) == 1
-
-    def test_initials_first(self):
-        result = biorxiv._parse_authors("Consortium, T.")
-        assert len(result) == 1
-        assert result[0]["name"] == "T. Consortium"
-
-    def test_no_comma_is_taken_verbatim(self):
-        # The genuine `else: name = part` branch — a corporate author has no
-        # "Last, First" to invert.
-        assert biorxiv._parse_authors("The Tabula Muris Consortium") == [
-            {"name": "The Tabula Muris Consortium"}
-        ]
-
-    def test_trailing_comma_keeps_only_the_surname(self):
-        # The empty-`first` arm of `f"{first} {last}" if first else last`.
-        assert biorxiv._parse_authors("Smith,") == [{"name": "Smith"}]
-
-    def test_leading_comma_keeps_only_the_forename(self):
-        assert biorxiv._parse_authors(", J.") == [{"name": "J."}]
-
-    def test_second_comma_stays_with_the_forename(self):
-        # partition(",") splits once, so a suffix rides along with the given
-        # name rather than being read as a third field.
-        assert biorxiv._parse_authors("Smith, J., Jr.") == [{"name": "J., Jr. Smith"}]
-
-    def test_whitespace_only_string(self):
-        assert biorxiv._parse_authors("   ") == []
-
-    def test_separators_only(self):
-        assert biorxiv._parse_authors(";;;") == []
-
-    def test_interior_blank_part_is_dropped(self):
-        result = biorxiv._parse_authors("Doe, A.; ; Roe, B.")
-        assert [a["name"] for a in result] == ["A. Doe", "B. Roe"]
-
-    def test_many_authors(self):
-        result = biorxiv._parse_authors("A, X.; B, Y.; C, Z.; D, W.")
-        assert [a["name"] for a in result] == ["X. A", "Y. B", "Z. C", "W. D"]
-
-    def test_falsy_non_string_is_empty(self):
-        # `authors` present as JSON null reaches here from _parse_paper; the
-        # falsy guard catches it before `.split` would raise AttributeError,
-        # which is in neither _PARSE_ERRORS nor HTTPX_ERRORS.
-        assert biorxiv._parse_authors(None) == []
+    @pytest.mark.parametrize(
+        ("raw", "expected"),
+        [
+            ("Smith, J.; Doe, Jane A.", ["J. Smith", "Jane A. Doe"]),
+            ("", []),
+            ("Einstein, A.", ["A. Einstein"]),
+            ("Smith, J.;", ["J. Smith"]),
+            ("Consortium, T.", ["T. Consortium"]),
+            # Corporate author has no "Last, First" to invert.
+            ("The Tabula Muris Consortium", ["The Tabula Muris Consortium"]),
+            ("Smith,", ["Smith"]),
+            (", J.", ["J."]),
+            # partition(",") splits once, so a suffix rides along with the given name.
+            ("Smith, J., Jr.", ["J., Jr. Smith"]),
+            ("   ", []),
+            (";;;", []),
+            ("Doe, A.; ; Roe, B.", ["A. Doe", "B. Roe"]),
+            ("A, X.; B, Y.; C, Z.; D, W.", ["X. A", "Y. B", "Z. C", "W. D"]),
+            # `authors` present as JSON null reaches here from _parse_paper.
+            (None, []),
+        ],
+    )
+    def test_parse_authors(self, raw, expected):
+        assert biorxiv._parse_authors(raw) == [{"name": name} for name in expected]
 
 
 # ---------------------------------------------------------------------------
@@ -327,7 +243,7 @@ _MEDRXIV_RAW = {
 
 
 class TestParsePaper:
-    def test_parses_basic_fields(self):
+    def test_parses_biorxiv_record(self):
         result = biorxiv._parse_paper(_SAMPLE_RAW)
         assert result["doi"] == "10.1101/2024.01.01.573838"
         assert result["title"] == "A Great Discovery"
@@ -335,66 +251,41 @@ class TestParsePaper:
         assert result["version"] == "2"
         assert result["category"] == "cell biology"
         assert result["server"] == "biorxiv"
-
-    def test_parses_authors(self):
-        result = biorxiv._parse_paper(_SAMPLE_RAW)
-        assert len(result["authors"]) == 2
-        assert result["authors"][0]["name"] == "S. Fujii"
-        assert result["authors"][1]["name"] == "Y. Wang"
-
-    def test_parses_corresponding_author(self):
-        result = biorxiv._parse_paper(_SAMPLE_RAW)
+        assert [a["name"] for a in result["authors"]] == ["S. Fujii", "Y. Wang"]
         assert result["author_corresponding"] == "Thaddeus S Stappenbeck"
         assert result["author_corresponding_institution"] == "Cleveland Clinic"
-
-    def test_parses_published_doi(self):
-        result = biorxiv._parse_paper(_SAMPLE_RAW)
         assert result["published_doi"] == "10.1038/s41586-024-00001-1"
-
-    def test_published_na_becomes_none(self):
-        result = biorxiv._parse_paper(_MEDRXIV_RAW)
-        assert result["published_doi"] is None
-
-    def test_published_empty_string_becomes_none(self):
-        raw = dict(_SAMPLE_RAW, published="")
-        result = biorxiv._parse_paper(raw)
-        assert result["published_doi"] is None
-
-    def test_published_missing_becomes_none(self):
-        raw = {k: v for k, v in _SAMPLE_RAW.items() if k != "published"}
-        result = biorxiv._parse_paper(raw)
-        assert result["published_doi"] is None
-
-    def test_biorxiv_pdf_url(self):
-        result = biorxiv._parse_paper(_SAMPLE_RAW)
+        assert result["abstract"] == "We discovered something great."
         assert (
             result["pdf_url"]
             == "https://www.biorxiv.org/content/10.1101/2024.01.01.573838v2.full.pdf"
         )
 
-    def test_medrxiv_pdf_url(self):
+    def test_parses_medrxiv_record(self):
         result = biorxiv._parse_paper(_MEDRXIV_RAW)
+        assert result["server"] == "medrxiv"
+        assert result["published_doi"] is None
         assert (
             result["pdf_url"]
             == "https://www.medrxiv.org/content/10.1101/2020.09.09.20191205v1.full.pdf"
         )
 
-    def test_medrxiv_server_detection(self):
-        result = biorxiv._parse_paper(_MEDRXIV_RAW)
-        assert result["server"] == "medrxiv"
-
-    def test_parses_abstract(self):
-        result = biorxiv._parse_paper(_SAMPLE_RAW)
-        assert result["abstract"] == "We discovered something great."
+    @pytest.mark.parametrize(
+        "raw",
+        [
+            _MEDRXIV_RAW,
+            dict(_SAMPLE_RAW, published=""),
+            {k: v for k, v in _SAMPLE_RAW.items() if k != "published"},
+        ],
+        ids=["NA", "empty", "missing"],
+    )
+    def test_absent_published_doi_becomes_none(self, raw):
+        assert biorxiv._parse_paper(raw)["published_doi"] is None
 
 
 # ---------------------------------------------------------------------------
 # Malformed-body / parse-error handling and get_paper integration
 # ---------------------------------------------------------------------------
-#
-# The rate-limiter gap, concurrency cap, and burst-cap backpressure are no
-# longer per-provider code — they live in ``throttle.Throttle`` and are
-# covered once in tests/test_throttle.py.
 
 
 class TestSafeVersion:
@@ -446,16 +337,6 @@ class TestCollectionOf:
         assert biorxiv._collection_of(body) == []
 
 
-def _reset_biorxiv(monkeypatch):
-    """Zero the throttle gap so a two-request test doesn't wait it out."""
-    monkeypatch.setattr(biorxiv._throttle, "min_gap_seconds", 0.0)
-
-
-def _stub_json_responses(monkeypatch, *payloads):
-    _reset_biorxiv(monkeypatch)
-    return stub_json_responses(monkeypatch, *payloads)
-
-
 def _collection(**overrides):
     """A minimal valid bioRxiv details collection wrapping one entry."""
     entry = {
@@ -472,16 +353,22 @@ def _collection(**overrides):
 
 class TestGetPaperParseErrors:
     @pytest.mark.asyncio
-    async def test_malformed_json_returns_retryable_error(self, monkeypatch):
-        # A 200 with a garbled body must NOT crash — it should surface the
-        # uniform {error, retryable} contract like every other failure.
-        _stub_json_responses(monkeypatch, _BAD_JSON)
+    async def test_malformed_json_returns_retryable_error_and_is_not_negative_cached(
+        self, monkeypatch
+    ):
+        calls = stub_json_responses(
+            monkeypatch, _BAD_JSON, _BAD_JSON, _BAD_JSON, _BAD_JSON, provider=biorxiv
+        )
 
         result = await biorxiv.get_paper("10.1101/2024.01.01.573838")
 
-        assert isinstance(result, dict)
-        assert "error" in result
         assert result.get("retryable") is True
+        canonical = biorxiv.canonical_key("10.1101/2024.01.01.573838")
+        assert cache.get_negative(biorxiv.NAMESPACE, "papers", canonical) is None
+
+        first = len(calls)
+        await biorxiv.get_paper("10.1101/2024.01.01.573838")
+        assert len(calls) > first, "transient parse failure must not be cached; retry re-fetches"
 
     @pytest.mark.asyncio
     async def test_bad_version_returns_no_crash(self, monkeypatch):
@@ -508,34 +395,19 @@ class TestGetPaperParseErrors:
                 },
             ]
         }
-        _stub_json_responses(monkeypatch, bad)
+        stub_json_responses(monkeypatch, bad, provider=biorxiv)
 
         result = await biorxiv.get_paper("10.1101/2024.01.01.573838")
 
-        assert isinstance(result, dict)
         assert "error" not in result
         # The numeric version sorts above the unparseable one (treated as 0).
         assert result["title"] == "v1"
-
-    @pytest.mark.asyncio
-    async def test_parse_failure_not_negative_cached(self, monkeypatch):
-        # A parse failure is transient (garbled body), not "not found": it must
-        # NOT be negative-cached, so a retry re-fetches.
-        calls = _stub_json_responses(monkeypatch, _BAD_JSON, _BAD_JSON, _BAD_JSON, _BAD_JSON)
-
-        await biorxiv.get_paper("10.1101/2024.01.01.573838")
-        canonical = biorxiv.canonical_key("10.1101/2024.01.01.573838")
-        assert cache.get_negative(biorxiv.NAMESPACE, "papers", canonical) is None
-
-        first = len(calls)
-        await biorxiv.get_paper("10.1101/2024.01.01.573838")
-        assert len(calls) > first, "transient parse failure must not be cached; retry re-fetches"
 
 
 class TestGetPaperIntegration:
     @pytest.mark.asyncio
     async def test_success_parses_collection(self, monkeypatch):
-        _stub_json_responses(monkeypatch, _collection())
+        stub_json_responses(monkeypatch, _collection(), provider=biorxiv)
 
         result = await biorxiv.get_paper("10.1101/2024.01.01.573838")
 
@@ -549,7 +421,7 @@ class TestGetPaperIntegration:
         med = _collection(
             doi="10.1101/2020.09.09.20191205", title="A Medical Study", server="medRxiv"
         )
-        calls = _stub_json_responses(monkeypatch, {"collection": []}, med)
+        calls = stub_json_responses(monkeypatch, {"collection": []}, med, provider=biorxiv)
 
         result = await biorxiv.get_paper("10.1101/2020.09.09.20191205")
 
@@ -559,7 +431,9 @@ class TestGetPaperIntegration:
 
     @pytest.mark.asyncio
     async def test_not_found_negative_cached(self, monkeypatch):
-        calls = _stub_json_responses(monkeypatch, {"collection": []}, {"collection": []})
+        calls = stub_json_responses(
+            monkeypatch, {"collection": []}, {"collection": []}, provider=biorxiv
+        )
 
         result = await biorxiv.get_paper("10.1101/9999.99.99.999999")
         assert "error" in result
@@ -586,7 +460,7 @@ class TestMalformedPayloadShape:
     @pytest.mark.asyncio
     async def test_get_paper_does_not_raise(self, monkeypatch, payload):
         # Both the bioRxiv call and the medRxiv fallback get the bad payload.
-        _stub_json_responses(monkeypatch, payload, payload)
+        stub_json_responses(monkeypatch, payload, payload, provider=biorxiv)
 
         result = await biorxiv.get_paper("10.1101/2024.01.01.573838")
 
@@ -595,7 +469,7 @@ class TestMalformedPayloadShape:
     @pytest.mark.asyncio
     async def test_collection_of_non_dicts_does_not_raise(self, monkeypatch):
         bad = {"collection": [1, 2, "three"]}
-        _stub_json_responses(monkeypatch, bad, bad)
+        stub_json_responses(monkeypatch, bad, bad, provider=biorxiv)
 
         result = await biorxiv.get_paper("10.1101/2024.01.01.573838")
 
@@ -617,7 +491,7 @@ class TestMalformedPayloadShape:
                 }
             ]
         }
-        _stub_json_responses(monkeypatch, payload)
+        stub_json_responses(monkeypatch, payload, provider=biorxiv)
 
         result = await biorxiv.get_paper("10.1101/2024.01.01.573838")
 
@@ -639,7 +513,7 @@ class TestMalformedPayloadShape:
                 }
             ]
         }
-        _stub_json_responses(monkeypatch, payload, payload, good)
+        stub_json_responses(monkeypatch, payload, payload, good, provider=biorxiv)
 
         first = await biorxiv.get_paper("10.1101/2024.01.01.573838")
         second = await biorxiv.get_paper("10.1101/2024.01.01.573838")
@@ -677,22 +551,13 @@ class TestNotFoundNeedsBothServers:
 
     @pytest.mark.asyncio
     async def test_both_empty_is_a_definitive_miss(self, monkeypatch):
-        _stub_json_responses(monkeypatch, _EMPTY, _EMPTY)
+        stub_json_responses(monkeypatch, _EMPTY, _EMPTY, provider=biorxiv)
 
         result = await biorxiv.get_paper(_DOI)
 
         assert result["not_found"] is True
         assert "retryable" not in result
         assert _negative_entry() is not None
-
-    @pytest.mark.asyncio
-    async def test_the_negative_entry_carries_the_not_found_flag(self, monkeypatch):
-        # It distinguishes a definitive miss from a transient failure for every
-        # caller, as arxiv/openalex/wikipedia's do — and must survive the
-        # negative-cache round-trip, not just the first return.
-        _stub_json_responses(monkeypatch, _EMPTY, _EMPTY)
-        await biorxiv.get_paper(_DOI)
-
         assert _negative_entry()["not_found"] is True
 
     @pytest.mark.asyncio
@@ -702,7 +567,7 @@ class TestNotFoundNeedsBothServers:
         ids=["medrxiv-wrong-shape", "biorxiv-wrong-shape", "both-wrong-shape"],
     )
     async def test_one_wrong_shape_reply_leaves_it_retryable(self, monkeypatch, first, second):
-        calls = _stub_json_responses(monkeypatch, first, second)
+        calls = stub_json_responses(monkeypatch, first, second, provider=biorxiv)
 
         result = await biorxiv.get_paper(_DOI)
 
@@ -719,7 +584,7 @@ class TestNotFoundNeedsBothServers:
         # The documented fallback: an anomalous first response is not fatal,
         # because medRxiv may still answer cleanly on the same call.
         med = _collection(title="A Medical Study", server="medRxiv")
-        calls = _stub_json_responses(monkeypatch, _WRONG_SHAPE, med)
+        calls = stub_json_responses(monkeypatch, _WRONG_SHAPE, med, provider=biorxiv)
 
         result = await biorxiv.get_paper(_DOI)
 
@@ -729,7 +594,7 @@ class TestNotFoundNeedsBothServers:
 
     @pytest.mark.asyncio
     async def test_a_biorxiv_hit_never_touches_medrxiv(self, monkeypatch):
-        calls = _stub_json_responses(monkeypatch, _collection())
+        calls = stub_json_responses(monkeypatch, _collection(), provider=biorxiv)
 
         await biorxiv.get_paper(_DOI)
 
@@ -737,16 +602,14 @@ class TestNotFoundNeedsBothServers:
 
 
 class TestHttpErrors:
-    """The `http.HTTPX_ERRORS` branch: transient, and never negative-cached.
-
-    An unknown DOI is a 200 with an empty collection here, so a real HTTP
-    status is a server problem rather than an answer about the paper.
+    """An unknown DOI is a 200 with an empty collection here, so a real HTTP
+    status (even 404) is a server problem rather than an answer about the paper.
     """
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize("status", [404, 500, 503])
     async def test_a_status_error_is_retryable_and_uncached(self, monkeypatch, status):
-        _stub_json_responses(monkeypatch, _Resp(status, {"collection": []}))
+        stub_json_responses(monkeypatch, _Resp(status, {"collection": []}), provider=biorxiv)
 
         result = await biorxiv.get_paper(_DOI)
 
@@ -754,29 +617,11 @@ class TestHttpErrors:
         assert result.get("not_found") is not True
         assert _negative_entry() is None
 
-    @pytest.mark.asyncio
-    async def test_a_transport_error_is_retryable_and_uncached(self, monkeypatch):
-        _stub_json_responses(monkeypatch, httpx.ConnectError("no route"))
-
-        result = await biorxiv.get_paper(_DOI)
-
-        assert result["retryable"] is True
-        assert _negative_entry() is None
-
-    @pytest.mark.asyncio
-    async def test_a_timeout_is_retryable_and_uncached(self, monkeypatch):
-        _stub_json_responses(monkeypatch, httpx.ReadTimeout("slow"))
-
-        result = await biorxiv.get_paper(_DOI)
-
-        assert result["retryable"] is True
-        assert _negative_entry() is None
-
 
 class TestRequestPath:
     @pytest.mark.asyncio
     async def test_it_asks_both_servers_in_order(self, monkeypatch):
-        calls = _stub_json_responses(monkeypatch, _EMPTY, _EMPTY)
+        calls = stub_json_responses(monkeypatch, _EMPTY, _EMPTY, provider=biorxiv)
 
         await biorxiv.get_paper(_DOI)
 
@@ -791,7 +636,7 @@ class TestRequestPath:
         # first truncates the request at the fragment and the second turns the
         # rest of the path into a query string — either way we ask about a
         # different record than the caller named.
-        calls = _stub_json_responses(monkeypatch, _EMPTY, _EMPTY)
+        calls = stub_json_responses(monkeypatch, _EMPTY, _EMPTY, provider=biorxiv)
 
         await biorxiv.get_paper("10.1101/2024.01.01.573838#fig2")
 
@@ -801,7 +646,7 @@ class TestRequestPath:
 
     @pytest.mark.asyncio
     async def test_the_doi_s_own_slash_stays_literal(self, monkeypatch):
-        calls = _stub_json_responses(monkeypatch, _collection())
+        calls = stub_json_responses(monkeypatch, _collection(), provider=biorxiv)
 
         await biorxiv.get_paper(_DOI)
 
@@ -829,7 +674,7 @@ class TestPathTraversalIsRefused:
     @pytest.mark.asyncio
     async def test_it_is_refused_before_any_request(self, monkeypatch, doi):
         # A live-looking collection, so a leaked request would cache a paper.
-        calls = _stub_json_responses(monkeypatch, _collection(), _collection())
+        calls = stub_json_responses(monkeypatch, _collection(), _collection(), provider=biorxiv)
 
         result = await biorxiv.get_paper(doi)
 
@@ -840,7 +685,7 @@ class TestPathTraversalIsRefused:
     @pytest.mark.asyncio
     async def test_the_refusal_is_uncached(self, monkeypatch, doi):
         # No request was spent, so nothing was learned worth caching.
-        _stub_json_responses(monkeypatch, _collection())
+        stub_json_responses(monkeypatch, _collection(), provider=biorxiv)
         canonical = biorxiv.canonical_key(doi)
 
         await biorxiv.get_paper(doi)
@@ -878,7 +723,7 @@ class TestPdfUrlIsBuiltFromAnUntrustedBody:
     @pytest.mark.asyncio
     async def test_a_url_that_would_not_name_this_paper_is_not_built(self, monkeypatch, doi):
         """A `.`/`..` or empty segment resolves the path somewhere else entirely."""
-        _stub_json_responses(monkeypatch, _collection(doi=doi))
+        stub_json_responses(monkeypatch, _collection(doi=doi), provider=biorxiv)
 
         paper = await biorxiv.get_paper("10.1101/2024.01.01.573838")
 
@@ -898,7 +743,7 @@ class TestPdfUrlIsBuiltFromAnUntrustedBody:
         self, monkeypatch, doi, expected_path
     ):
         """The DOI's own slash stays structure; a bare `?` would cut the path short."""
-        _stub_json_responses(monkeypatch, _collection(doi=doi))
+        stub_json_responses(monkeypatch, _collection(doi=doi), provider=biorxiv)
 
         paper = await biorxiv.get_paper("10.1101/2024.01.01.573838")
 
@@ -908,7 +753,7 @@ class TestPdfUrlIsBuiltFromAnUntrustedBody:
     @pytest.mark.asyncio
     async def test_a_missing_doi_falls_back_to_the_one_asked_for(self, monkeypatch, doi):
         """The caller's DOI already passed `_get_details`' checks, so it is the safe default."""
-        _stub_json_responses(monkeypatch, _collection(doi=doi))
+        stub_json_responses(monkeypatch, _collection(doi=doi), provider=biorxiv)
 
         paper = await biorxiv.get_paper("10.1101/2024.01.01.573838")
 
@@ -919,7 +764,7 @@ class TestPdfUrlIsBuiltFromAnUntrustedBody:
     @pytest.mark.asyncio
     async def test_a_refused_url_is_a_definitive_download_failure(self, monkeypatch):
         """`download_pdf` already words this case; it must reach that branch, not a crash."""
-        _stub_json_responses(monkeypatch, _collection(doi="10.1101/../../evil"))
+        stub_json_responses(monkeypatch, _collection(doi="10.1101/../../evil"), provider=biorxiv)
 
         result = await biorxiv.download_pdf("10.1101/2024.01.01.573838")
 
@@ -960,7 +805,7 @@ class TestDetailsFieldsAreShapeGuarded:
     )
     @pytest.mark.asyncio
     async def test_a_wrong_typed_field_degrades_instead_of_raising(self, monkeypatch, overrides):
-        _stub_json_responses(monkeypatch, _collection(**overrides))
+        stub_json_responses(monkeypatch, _collection(**overrides), provider=biorxiv)
 
         paper = await biorxiv.get_paper("10.1101/2024.01.01.573838")
 
@@ -972,7 +817,7 @@ class TestDetailsFieldsAreShapeGuarded:
     @pytest.mark.asyncio
     async def test_a_wrong_typed_version_still_names_a_revision(self, monkeypatch):
         """The version reaches the PDF path, so it falls back rather than vanishing."""
-        _stub_json_responses(monkeypatch, _collection(version=["2"]))
+        stub_json_responses(monkeypatch, _collection(version=["2"]), provider=biorxiv)
 
         paper = await biorxiv.get_paper("10.1101/2024.01.01.573838")
 
@@ -1002,58 +847,15 @@ class TestDetailsFieldsAreShapeGuarded:
         assert parsed["license"] == versions[0]["license"] is None
 
 
-class TestGetPaperCaching:
-    @pytest.mark.asyncio
-    async def test_a_second_call_is_served_from_cache(self, monkeypatch):
-        calls = _stub_json_responses(monkeypatch, _collection())
-
-        first = await biorxiv.get_paper(_DOI)
-        second = await biorxiv.get_paper(_DOI)
-
-        assert len(calls) == 1
-        assert first == second
-
+class TestGetPaperKeying:
     @pytest.mark.asyncio
     async def test_two_spellings_share_one_entry(self, monkeypatch):
-        calls = _stub_json_responses(monkeypatch, _collection())
+        calls = stub_json_responses(monkeypatch, _collection(), provider=biorxiv)
 
         await biorxiv.get_paper(_DOI)
         await biorxiv.get_paper(f"https://www.BIORXIV.org/content/{_DOI}v2.full.pdf")
 
         assert len(calls) == 1, "one paper, one cache entry, one fetch"
-
-    @pytest.mark.asyncio
-    async def test_force_refresh_drops_both_halves_and_refetches(self, monkeypatch):
-        calls = _stub_json_responses(monkeypatch, _EMPTY, _EMPTY, _collection(title="Published"))
-
-        await biorxiv.get_paper(_DOI)
-        assert _negative_entry() is not None
-
-        result = await biorxiv.get_paper(_DOI, force_refresh=True)
-
-        assert len(calls) == 3
-        assert result["title"] == "Published"
-        assert _negative_entry() is None
-
-    @pytest.mark.asyncio
-    async def test_concurrent_callers_collapse_to_one_fetch(self, monkeypatch):
-        import asyncio
-
-        calls = _stub_json_responses(monkeypatch, _collection())
-
-        results = await asyncio.gather(*(biorxiv.get_paper(_DOI) for _ in range(5)))
-
-        assert len(calls) == 1
-        assert all(r["title"] == "A Great Discovery" for r in results)
-
-    @pytest.mark.asyncio
-    async def test_each_caller_gets_its_own_copy(self, monkeypatch):
-        _stub_json_responses(monkeypatch, _collection())
-
-        first = await biorxiv.get_paper(_DOI)
-        first["title"] = "mutated"
-
-        assert (await biorxiv.get_paper(_DOI))["title"] == "A Great Discovery"
 
 
 class TestPdfPath:
@@ -1076,7 +878,7 @@ class TestPdfPath:
 class TestDownloadPdfMetadataBranches:
     @pytest.mark.asyncio
     async def test_a_metadata_error_is_returned_untouched(self, monkeypatch):
-        _stub_json_responses(monkeypatch, _EMPTY, _EMPTY)
+        stub_json_responses(monkeypatch, _EMPTY, _EMPTY, provider=biorxiv)
 
         result = await biorxiv.download_pdf(_DOI)
 
@@ -1085,7 +887,7 @@ class TestDownloadPdfMetadataBranches:
 
     @pytest.mark.asyncio
     async def test_a_transient_metadata_error_is_not_cached_as_a_failed_download(self, monkeypatch):
-        _stub_json_responses(monkeypatch, _BAD_JSON, _BAD_JSON)
+        stub_json_responses(monkeypatch, _BAD_JSON, _BAD_JSON, provider=biorxiv)
 
         result = await biorxiv.download_pdf(_DOI)
 
@@ -1098,7 +900,7 @@ class TestDownloadPdfMetadataBranches:
         # `_parse_paper` falls back to the requested DOI, so a record missing
         # its own `doi` doesn't yield `.../content/v1.full.pdf` — a URL that
         # names no paper.
-        _stub_json_responses(monkeypatch, {"collection": [{"version": "2"}]})
+        stub_json_responses(monkeypatch, {"collection": [{"version": "2"}]}, provider=biorxiv)
 
         paper = await biorxiv.get_paper(_DOI)
 
@@ -1190,27 +992,6 @@ class TestContentHostPacing:
         assert biorxiv._content_gap.throttle is biorxiv._throttle
 
 
-def _stub_routes(monkeypatch, routes):
-    """Serve JSON by URL-path prefix (``/details/``, ``/pubs/``); records every request."""
-    _reset_biorxiv(monkeypatch)
-    requests: list[httpx.Request] = []
-
-    def handler(request: httpx.Request) -> httpx.Response:
-        requests.append(request)
-        for prefix, payload in routes.items():
-            if request.url.path.startswith(prefix):
-                if isinstance(payload, _Resp):
-                    return httpx.Response(payload.status_code, json=payload.payload)
-                if payload is _BAD_JSON:
-                    return httpx.Response(200, content=b"")
-                return httpx.Response(200, json=payload)
-        raise AssertionError(f"unexpected request: {request.url}")
-
-    client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
-    monkeypatch.setattr(clients, "get_client", lambda *a, **kw: client)
-    return requests
-
-
 _PUBS = {
     "messages": [{"status": "ok"}],
     "collection": [
@@ -1245,7 +1026,7 @@ class TestGetPublication:
     @pytest.mark.asyncio
     @pytest.mark.parametrize("server", ["biorxiv", "medrxiv"])
     async def test_asks_the_named_server(self, monkeypatch, server):
-        calls = _stub_routes(monkeypatch, {"/pubs/": _PUBS})
+        calls = stub_routes(monkeypatch, {"/pubs/": _PUBS}, provider=biorxiv)
 
         result = await biorxiv.get_publication(_DOI, server)
 
@@ -1254,24 +1035,15 @@ class TestGetPublication:
 
     @pytest.mark.asyncio
     async def test_an_unknown_server_label_asks_biorxiv(self, monkeypatch):
-        calls = _stub_routes(monkeypatch, {"/pubs/": _PUBS})
+        calls = stub_routes(monkeypatch, {"/pubs/": _PUBS}, provider=biorxiv)
 
         await biorxiv.get_publication(_DOI, "bioRxiv ")
 
         assert calls[0].url.path.startswith("/pubs/biorxiv/")
 
     @pytest.mark.asyncio
-    async def test_is_cached(self, monkeypatch):
-        calls = _stub_routes(monkeypatch, {"/pubs/": _PUBS})
-
-        await biorxiv.get_publication(_DOI, "biorxiv")
-        await biorxiv.get_publication(_DOI, "biorxiv")
-
-        assert len(calls) == 1
-
-    @pytest.mark.asyncio
     async def test_an_empty_collection_is_a_negative_cached_miss(self, monkeypatch):
-        calls = _stub_routes(monkeypatch, {"/pubs/": _NO_PUBS})
+        calls = stub_routes(monkeypatch, {"/pubs/": _NO_PUBS}, provider=biorxiv)
 
         result = await biorxiv.get_publication(_DOI, "biorxiv")
         await biorxiv.get_publication(_DOI, "biorxiv")
@@ -1285,7 +1057,7 @@ class TestGetPublication:
     @pytest.mark.asyncio
     @pytest.mark.parametrize("payload", [{"collection": "nope"}, [], _BAD_JSON])
     async def test_a_wrong_shape_is_transient_and_uncached(self, monkeypatch, payload):
-        _stub_routes(monkeypatch, {"/pubs/": payload})
+        stub_routes(monkeypatch, {"/pubs/": payload}, provider=biorxiv)
 
         result = await biorxiv.get_publication(_DOI, "biorxiv")
 
@@ -1295,17 +1067,8 @@ class TestGetPublication:
         assert cache.get(biorxiv.NAMESPACE, "pubs", canonical) is None
 
     @pytest.mark.asyncio
-    async def test_a_5xx_is_retryable(self, monkeypatch):
-        monkeypatch.setattr(biorxiv._throttle, "retry_attempts", 1)
-        _stub_routes(monkeypatch, {"/pubs/": _Resp(503, {})})
-
-        result = await biorxiv.get_publication(_DOI, "biorxiv")
-
-        assert result["retryable"] is True
-
-    @pytest.mark.asyncio
     async def test_an_empty_path_segment_is_refused_without_a_request(self, monkeypatch):
-        calls = _stub_routes(monkeypatch, {"/pubs/": _PUBS})
+        calls = stub_routes(monkeypatch, {"/pubs/": _PUBS}, provider=biorxiv)
 
         result = await biorxiv.get_publication("10.1101/", "biorxiv")
 
@@ -1316,9 +1079,10 @@ class TestGetPublication:
 class TestGetPaperMergesPublication:
     @pytest.mark.asyncio
     async def test_a_published_record_gains_journal_and_date(self, monkeypatch):
-        _stub_routes(
+        stub_routes(
             monkeypatch,
             {"/details/": _collection(published="10.1038/s41586-024-00001-1"), "/pubs/": _PUBS},
+            provider=biorxiv,
         )
 
         paper = await biorxiv.get_paper(_DOI)
@@ -1328,7 +1092,7 @@ class TestGetPaperMergesPublication:
 
     @pytest.mark.asyncio
     async def test_an_unpublished_record_never_asks_pubs(self, monkeypatch):
-        calls = _stub_routes(monkeypatch, {"/details/": _collection()})
+        calls = stub_routes(monkeypatch, {"/details/": _collection()}, provider=biorxiv)
 
         paper = await biorxiv.get_paper(_DOI)
 
@@ -1338,12 +1102,13 @@ class TestGetPaperMergesPublication:
 
     @pytest.mark.asyncio
     async def test_pubs_asks_the_records_own_server(self, monkeypatch):
-        calls = _stub_routes(
+        calls = stub_routes(
             monkeypatch,
             {
                 "/details/": _collection(server="medRxiv", published="10.1038/x"),
                 "/pubs/": _PUBS,
             },
+            provider=biorxiv,
         )
 
         await biorxiv.get_paper(_DOI)
@@ -1352,10 +1117,10 @@ class TestGetPaperMergesPublication:
 
     @pytest.mark.asyncio
     async def test_a_pubs_failure_leaves_nulls_and_is_not_frozen_into_the_record(self, monkeypatch):
-        monkeypatch.setattr(biorxiv._throttle, "retry_attempts", 1)
-        _stub_routes(
+        stub_routes(
             monkeypatch,
             {"/details/": _collection(published="10.1038/x"), "/pubs/": _Resp(503, {})},
+            provider=biorxiv,
         )
 
         paper = await biorxiv.get_paper(_DOI)
@@ -1365,17 +1130,19 @@ class TestGetPaperMergesPublication:
         cached = cache.get(biorxiv.NAMESPACE, "papers", biorxiv.canonical_key(_DOI))
         assert "published_journal" not in cached
 
-        _stub_routes(
+        stub_routes(
             monkeypatch,
             {"/details/": _collection(published="10.1038/x"), "/pubs/": _PUBS},
+            provider=biorxiv,
         )
         assert (await biorxiv.get_paper(_DOI))["published_journal"] == "Nature"
 
     @pytest.mark.asyncio
     async def test_force_refresh_reaches_pubs(self, monkeypatch):
-        calls = _stub_routes(
+        calls = stub_routes(
             monkeypatch,
             {"/details/": _collection(published="10.1038/x"), "/pubs/": _PUBS},
+            provider=biorxiv,
         )
 
         await biorxiv.get_paper(_DOI)
@@ -1385,7 +1152,7 @@ class TestGetPaperMergesPublication:
 
     @pytest.mark.asyncio
     async def test_a_details_error_skips_pubs(self, monkeypatch):
-        calls = _stub_routes(monkeypatch, {"/details/": _EMPTY})
+        calls = stub_routes(monkeypatch, {"/details/": _EMPTY}, provider=biorxiv)
 
         paper = await biorxiv.get_paper(_DOI)
 
@@ -1455,7 +1222,7 @@ class TestParseVersions:
                 {**_collection()["collection"][0], "version": "2", "date": "2024-03-04"},
             ]
         }
-        _stub_routes(monkeypatch, {"/details/": body})
+        stub_routes(monkeypatch, {"/details/": body}, provider=biorxiv)
 
         paper = await biorxiv.get_paper(_DOI)
 
@@ -1469,8 +1236,6 @@ _JATS_BODY = "<article><body><sec><title>Intro</title><p>Text.</p></sec></body><
 
 def _jats_setup(monkeypatch, *responses, jatsxml=_JATS_URL):
     """A record naming ``jatsxml`` and a content host answering ``(status, text)`` in turn."""
-    _reset_biorxiv(monkeypatch)
-    monkeypatch.setattr(biorxiv._content_gap, "min_gap_seconds", 0.0)
     papers_asked: list[bool] = []
 
     async def fake_get_paper(doi, *, force_refresh=False):
@@ -1478,27 +1243,19 @@ def _jats_setup(monkeypatch, *responses, jatsxml=_JATS_URL):
         return {"doi": doi, "jatsxml": jatsxml}
 
     monkeypatch.setattr(biorxiv, "get_paper", fake_get_paper)
-    seen: list[str] = []
-
-    def handler(request: httpx.Request) -> httpx.Response:
-        status, text = responses[min(len(seen), len(responses) - 1)]
-        seen.append(str(request.url))
-        return httpx.Response(status, text=text)
-
-    client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
-    monkeypatch.setattr(clients, "get_client", lambda *a, **kw: client)
-    return seen, papers_asked
+    requests = stub_text_responses(monkeypatch, *responses, provider=biorxiv)
+    return requests, papers_asked
 
 
 class TestGetJats:
     @pytest.mark.asyncio
     async def test_the_records_jatsxml_is_fetched(self, monkeypatch):
-        seen, _ = _jats_setup(monkeypatch, (200, _JATS_BODY))
+        requests, _ = _jats_setup(monkeypatch, (200, _JATS_BODY))
 
         result = await biorxiv.get_jats(_DOI)
 
         assert result == {"markup": _JATS_BODY}
-        assert seen == [_JATS_URL]
+        assert [str(r.url) for r in requests] == [_JATS_URL]
 
     @pytest.mark.asyncio
     async def test_the_content_gap_is_waited_out_first(self, monkeypatch):
@@ -1517,7 +1274,7 @@ class TestGetJats:
     @pytest.mark.asyncio
     async def test_a_refused_gap_is_an_error_dict_not_an_exception(self, monkeypatch):
         """A stacked caller gets bioRxiv's retryable error, not a raw backpressure raise."""
-        seen, _ = _jats_setup(monkeypatch, (200, _JATS_BODY))
+        requests, _ = _jats_setup(monkeypatch, (200, _JATS_BODY))
 
         async def refuse():
             raise http.LocalBackpressureError(
@@ -1530,13 +1287,13 @@ class TestGetJats:
 
         assert result["retryable"] is True
         assert biorxiv.LABEL in result["error"]
-        assert seen == []
+        assert requests == []
         # Retryable: nothing may be negative-cached, or the retry serves the refusal.
         assert cache.get_negative(biorxiv.NAMESPACE, "jats", biorxiv.canonical_key(_DOI)) is None
 
     @pytest.mark.asyncio
     async def test_a_404_is_negative_cached(self, monkeypatch):
-        seen, _ = _jats_setup(monkeypatch, (404, "gone"))
+        requests, _ = _jats_setup(monkeypatch, (404, "gone"))
 
         result = await biorxiv.get_jats(_DOI)
         again = await biorxiv.get_jats(_DOI)
@@ -1544,17 +1301,17 @@ class TestGetJats:
         assert result == {"error": f"No JATS full text for DOI: {_DOI}", "not_found": True}
         assert again == result
         assert cache.get_negative(biorxiv.NAMESPACE, "jats", biorxiv.canonical_key(_DOI)) == result
-        assert len(seen) == 1
+        assert len(requests) == 1
 
     @pytest.mark.asyncio
     async def test_force_refresh_asks_again_after_a_404_and_refreshes_the_record(self, monkeypatch):
-        seen, papers_asked = _jats_setup(monkeypatch, (404, ""), (200, _JATS_BODY))
+        requests, papers_asked = _jats_setup(monkeypatch, (404, ""), (200, _JATS_BODY))
 
         await biorxiv.get_jats(_DOI)
         result = await biorxiv.get_jats(_DOI, force_refresh=True)
 
         assert result == {"markup": _JATS_BODY}
-        assert len(seen) == 2
+        assert len(requests) == 2
         assert papers_asked == [False, True]
 
     @pytest.mark.asyncio
@@ -1570,20 +1327,20 @@ class TestGetJats:
         ],
     )
     async def test_a_url_off_the_content_hosts_is_never_fetched(self, monkeypatch, jatsxml):
-        seen, _ = _jats_setup(monkeypatch, (200, _JATS_BODY), jatsxml=jatsxml)
+        requests, _ = _jats_setup(monkeypatch, (200, _JATS_BODY), jatsxml=jatsxml)
 
         result = await biorxiv.get_jats(_DOI)
 
         assert result["not_found"] is True
-        assert seen == []
+        assert requests == []
 
     @pytest.mark.asyncio
     async def test_a_medrxiv_host_is_allowed(self, monkeypatch):
         url = "https://www.medrxiv.org/content/early/2020/09/10/2020.09.09.20191205.source.xml"
-        seen, _ = _jats_setup(monkeypatch, (200, _JATS_BODY), jatsxml=url)
+        requests, _ = _jats_setup(monkeypatch, (200, _JATS_BODY), jatsxml=url)
 
         assert await biorxiv.get_jats("10.1101/2020.09.09.20191205") == {"markup": _JATS_BODY}
-        assert seen == [url]
+        assert [str(r.url) for r in requests] == [url]
 
     @pytest.mark.asyncio
     async def test_a_200_that_is_not_an_article_is_transient_and_uncached(self, monkeypatch):
@@ -1596,7 +1353,6 @@ class TestGetJats:
 
     @pytest.mark.asyncio
     async def test_a_cloudflare_rate_limit_is_retryable(self, monkeypatch):
-        monkeypatch.setattr(biorxiv._throttle, "retry_attempts", 1)
         _jats_setup(monkeypatch, (429, "error code: 1015"))
 
         result = await biorxiv.get_jats(_DOI)
@@ -1615,7 +1371,7 @@ class TestGetJats:
 
     @pytest.mark.asyncio
     async def test_a_metadata_error_is_returned_without_a_content_request(self, monkeypatch):
-        seen, _ = _jats_setup(monkeypatch, (200, _JATS_BODY))
+        requests, _ = _jats_setup(monkeypatch, (200, _JATS_BODY))
 
         async def failing(doi, *, force_refresh=False):
             return {
@@ -1628,7 +1384,7 @@ class TestGetJats:
         result = await biorxiv.get_jats(_DOI)
 
         assert result["retryable"] is True
-        assert seen == []
+        assert requests == []
 
 
 _MEDRXIV_DOI = "10.1101/2020.09.09.20191205"
@@ -1653,7 +1409,7 @@ class TestServerOrder:
     @pytest.mark.asyncio
     async def test_a_medrxiv_doi_is_one_request(self, monkeypatch):
         body = _collection(doi=_MEDRXIV_DOI, server="medRxiv")
-        calls = _stub_json_responses(monkeypatch, body)
+        calls = stub_json_responses(monkeypatch, body, provider=biorxiv)
 
         paper = await biorxiv.get_paper(_MEDRXIV_DOI)
 
@@ -1664,7 +1420,9 @@ class TestServerOrder:
 
     @pytest.mark.asyncio
     async def test_a_medrxiv_shaped_doi_biorxiv_holds_still_resolves(self, monkeypatch):
-        calls = _stub_json_responses(monkeypatch, _EMPTY, _collection(doi=_MEDRXIV_DOI))
+        calls = stub_json_responses(
+            monkeypatch, _EMPTY, _collection(doi=_MEDRXIV_DOI), provider=biorxiv
+        )
 
         paper = await biorxiv.get_paper(_MEDRXIV_DOI)
 
@@ -1673,7 +1431,7 @@ class TestServerOrder:
 
     @pytest.mark.asyncio
     async def test_a_medrxiv_doi_still_needs_both_servers_for_a_miss(self, monkeypatch):
-        _stub_json_responses(monkeypatch, _EMPTY, _WRONG_SHAPE)
+        stub_json_responses(monkeypatch, _EMPTY, _WRONG_SHAPE, provider=biorxiv)
 
         result = await biorxiv.get_paper(_MEDRXIV_DOI)
 

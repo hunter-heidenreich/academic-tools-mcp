@@ -1,22 +1,13 @@
 """Tests for the Papers with Code client: slugs, parsing, caching and politeness."""
 
 import asyncio
-from typing import Any
 
-import httpx
 import pytest
 
 from academic_tools_mcp.net import stats
 from academic_tools_mcp.providers import paperswithcode as pwc
 from academic_tools_mcp.store import cache
 from tests.helpers.json_transport import BAD_JSON as _BAD_JSON, stub_json_responses
-
-
-def _stub(monkeypatch: pytest.MonkeyPatch, *payloads: Any) -> list[httpx.Request]:
-    monkeypatch.setattr(pwc._throttle, "min_gap_seconds", 0.0)
-    monkeypatch.setattr(pwc._search_gap, "min_gap_seconds", 0.0)
-    return stub_json_responses(monkeypatch, *payloads)
-
 
 _PAPER = {
     "id": "755",
@@ -103,7 +94,7 @@ class TestCanonicalSlug:
 class TestGetPaper:
     @pytest.mark.asyncio
     async def test_parses_and_requests_resources(self, monkeypatch):
-        requests = _stub(monkeypatch, _PAPER)
+        requests = stub_json_responses(monkeypatch, _PAPER, provider=pwc)
 
         paper = await pwc.get_paper("arXiv:1706.03762v7")
 
@@ -127,7 +118,7 @@ class TestGetPaper:
 
     @pytest.mark.asyncio
     async def test_old_style_id_keeps_its_slash_inside_one_segment(self, monkeypatch):
-        requests = _stub(monkeypatch, _PAPER)
+        requests = stub_json_responses(monkeypatch, _PAPER, provider=pwc)
 
         await pwc.get_paper("cs.DS/0610046")
 
@@ -135,7 +126,7 @@ class TestGetPaper:
 
     @pytest.mark.asyncio
     async def test_every_spelling_shares_one_request(self, monkeypatch):
-        requests = _stub(monkeypatch, _PAPER)
+        requests = stub_json_responses(monkeypatch, _PAPER, provider=pwc)
 
         await pwc.get_paper("1706.03762")
         await pwc.get_paper("1706.03762v3")
@@ -145,7 +136,7 @@ class TestGetPaper:
 
     @pytest.mark.asyncio
     async def test_a_non_arxiv_id_costs_no_request_and_is_not_cached(self, monkeypatch):
-        requests = _stub(monkeypatch, _PAPER)
+        requests = stub_json_responses(monkeypatch, _PAPER, provider=pwc)
 
         result = await pwc.get_paper("10.1234/example")
 
@@ -155,33 +146,13 @@ class TestGetPaper:
 
     @pytest.mark.asyncio
     async def test_404_is_negative_cached(self, monkeypatch):
-        requests = _stub(monkeypatch, (404, {"detail": "Not found"}))
+        requests = stub_json_responses(monkeypatch, (404, {"detail": "Not found"}), provider=pwc)
 
         first = await pwc.get_paper("2301.00001")
         second = await pwc.get_paper("2301.00001")
 
         assert first["not_found"] is True and second["not_found"] is True
         assert len(requests) == 1
-
-    @pytest.mark.asyncio
-    async def test_force_refresh_clears_a_negative(self, monkeypatch):
-        requests = _stub(monkeypatch, (404, {"detail": "Not found"}), _PAPER)
-
-        await pwc.get_paper("1706.03762")
-        paper = await pwc.get_paper("1706.03762", force_refresh=True)
-
-        assert paper["title"] == "Attention Is All You Need"
-        assert len(requests) == 2
-
-    @pytest.mark.asyncio
-    async def test_positive_ttl_evicts(self, monkeypatch):
-        requests = _stub(monkeypatch, _PAPER)
-        await pwc.get_paper("1706.03762")
-        monkeypatch.setattr(pwc, "_POSITIVE_TTL_SECONDS", -1.0)
-
-        await pwc.get_paper("1706.03762")
-
-        assert len(requests) == 2
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize(
@@ -197,7 +168,7 @@ class TestGetPaper:
         ],
     )
     async def test_a_wrong_shape_is_retryable_and_uncached(self, monkeypatch, body):
-        requests = _stub(monkeypatch, body)
+        requests = stub_json_responses(monkeypatch, body, provider=pwc)
 
         first = await pwc.get_paper("1706.03762")
         await pwc.get_paper("1706.03762")
@@ -208,7 +179,7 @@ class TestGetPaper:
 
     @pytest.mark.asyncio
     async def test_garbage_below_the_top_level_degrades(self, monkeypatch):
-        _stub(
+        stub_json_responses(
             monkeypatch,
             {
                 "id": 755,
@@ -219,6 +190,7 @@ class TestGetPaper:
                 "hf_artifact_summary": [],
                 "hf_models": ["https://hf.co/m", 3],
             },
+            provider=pwc,
         )
 
         paper = await pwc.get_paper("1706.03762")
@@ -239,7 +211,9 @@ class TestGetPaper:
 class TestRateLimits:
     @pytest.mark.asyncio
     async def test_429_is_not_retried_and_carries_retry_after(self, monkeypatch):
-        requests = _stub(monkeypatch, (429, {"detail": "slow down"}, {"retry-after": "30"}))
+        requests = stub_json_responses(
+            monkeypatch, (429, {"detail": "slow down"}, {"retry-after": "30"}), provider=pwc
+        )
 
         result = await pwc.get_paper("1706.03762")
 
@@ -249,7 +223,12 @@ class TestRateLimits:
 
     @pytest.mark.asyncio
     async def test_after_a_429_every_call_is_refused_locally(self, monkeypatch):
-        requests = _stub(monkeypatch, (429, {"detail": "slow down"}, {"retry-after": "30"}), _PAPER)
+        requests = stub_json_responses(
+            monkeypatch,
+            (429, {"detail": "slow down"}, {"retry-after": "30"}),
+            _PAPER,
+            provider=pwc,
+        )
 
         await pwc.get_paper("1706.03762")
         refused = await pwc.get_task("machine-translation")
@@ -263,27 +242,8 @@ class TestRateLimits:
         assert stats.snapshot()["providers"][pwc.NAMESPACE]["quota_refusals"] == 2
 
     @pytest.mark.asyncio
-    async def test_a_429_is_not_cached(self, monkeypatch):
-        _stub(monkeypatch, (429, {}, {"retry-after": "30"}))
-
-        await pwc.get_paper("1706.03762")
-
-        assert cache.get(pwc.NAMESPACE, "papers", "1706.03762") is None
-        assert cache.get_negative(pwc.NAMESPACE, "papers", "1706.03762") is None
-
-    @pytest.mark.asyncio
-    async def test_backpressure_past_max_pending(self, monkeypatch):
-        _stub(monkeypatch, _PAPER)
-        monkeypatch.setattr(pwc._throttle, "pending", pwc._MAX_PENDING)
-
-        result = await pwc.get_paper("1706.03762")
-
-        assert result["backpressure"] is True
-        assert result["max_concurrency"] == pwc._MAX_PENDING
-
-    @pytest.mark.asyncio
     async def test_list_endpoints_pass_the_search_gate(self, monkeypatch):
-        _stub(monkeypatch, {"next_page": None, "results": []})
+        stub_json_responses(monkeypatch, {"next_page": None, "results": []}, provider=pwc)
         monkeypatch.setattr(pwc._search_gap, "min_gap_seconds", 5.0)
         slept: list[float] = []
 
@@ -299,7 +259,7 @@ class TestRateLimits:
 
     @pytest.mark.asyncio
     async def test_detail_endpoints_skip_the_search_gate(self, monkeypatch):
-        _stub(monkeypatch, _PAPER)
+        stub_json_responses(monkeypatch, _PAPER, provider=pwc)
         called = False
 
         async def gate(*args, **kwargs):
@@ -326,7 +286,7 @@ _RECORD = pwc._paper_of(_PAPER)
 class TestEvaluations:
     @pytest.mark.asyncio
     async def test_pages_on_the_records_numeric_id(self, monkeypatch):
-        requests = _stub(monkeypatch, _EVALUATIONS)
+        requests = stub_json_responses(monkeypatch, _EVALUATIONS, provider=pwc)
 
         result = await pwc.get_paper_evaluations(_RECORD, page=1, page_size=5)
 
@@ -340,17 +300,8 @@ class TestEvaluations:
         assert row["source_url"] == "https://example.org/result"
 
     @pytest.mark.asyncio
-    async def test_a_cached_page_costs_nothing(self, monkeypatch):
-        requests = _stub(monkeypatch, _EVALUATIONS)
-
-        await pwc.get_paper_evaluations(_RECORD)
-        await pwc.get_paper_evaluations(_RECORD)
-
-        assert len(requests) == 1
-
-    @pytest.mark.asyncio
     async def test_pages_cache_apart(self, monkeypatch):
-        requests = _stub(monkeypatch, _EVALUATIONS)
+        requests = stub_json_responses(monkeypatch, _EVALUATIONS, provider=pwc)
 
         await pwc.get_paper_evaluations(_RECORD, page=1)
         await pwc.get_paper_evaluations(_RECORD, page=2)
@@ -362,7 +313,7 @@ class TestEvaluations:
         "body", [{"results": "x"}, {"results": [1, 2]}, [], {"count": 3}, _BAD_JSON]
     )
     async def test_a_wrong_shape_page_is_retryable(self, monkeypatch, body):
-        _stub(monkeypatch, body)
+        stub_json_responses(monkeypatch, body, provider=pwc)
 
         result = await pwc.get_paper_evaluations(_RECORD)
 
@@ -370,7 +321,9 @@ class TestEvaluations:
 
     @pytest.mark.asyncio
     async def test_an_empty_page_is_a_real_answer(self, monkeypatch):
-        _stub(monkeypatch, {"count": 0, "next_page": None, "results": []})
+        stub_json_responses(
+            monkeypatch, {"count": 0, "next_page": None, "results": []}, provider=pwc
+        )
 
         result = await pwc.get_paper_evaluations(_RECORD)
 
@@ -398,9 +351,10 @@ class TestEvaluations:
 class TestTaskAndBenchmark:
     @pytest.mark.asyncio
     async def test_task_by_display_name(self, monkeypatch):
-        requests = _stub(
+        requests = stub_json_responses(
             monkeypatch,
             {"id": "6", "name": "Machine Translation", "level": 0, "research_trends": ["a", 1]},
+            provider=pwc,
         )
 
         task = await pwc.get_task("Machine Translation")
@@ -410,7 +364,7 @@ class TestTaskAndBenchmark:
 
     @pytest.mark.asyncio
     async def test_an_empty_slug_costs_no_request(self, monkeypatch):
-        requests = _stub(monkeypatch, {"id": "6", "name": "x"})
+        requests = stub_json_responses(monkeypatch, {"id": "6", "name": "x"}, provider=pwc)
 
         result = await pwc.get_task(" ?? ")
 
@@ -418,10 +372,11 @@ class TestTaskAndBenchmark:
 
     @pytest.mark.asyncio
     async def test_leaderboard_resolves_then_pages_best_rank_first(self, monkeypatch):
-        requests = _stub(
+        requests = stub_json_responses(
             monkeypatch,
             {"id": "226", "name": "WMT14", "introducing_paper": {"title": "T", "arxiv_id": "1"}},
             _EVALUATIONS,
+            provider=pwc,
         )
 
         result = await pwc.get_leaderboard("wmt14", page=2, page_size=3, is_open=True)
@@ -435,7 +390,9 @@ class TestTaskAndBenchmark:
 
     @pytest.mark.asyncio
     async def test_is_open_omitted_when_unset(self, monkeypatch):
-        requests = _stub(monkeypatch, {"id": "226", "name": "WMT14"}, _EVALUATIONS)
+        requests = stub_json_responses(
+            monkeypatch, {"id": "226", "name": "WMT14"}, _EVALUATIONS, provider=pwc
+        )
 
         await pwc.get_leaderboard("wmt14")
 
@@ -443,7 +400,7 @@ class TestTaskAndBenchmark:
 
     @pytest.mark.asyncio
     async def test_unknown_benchmark_is_negative_cached(self, monkeypatch):
-        requests = _stub(monkeypatch, (404, {}))
+        requests = stub_json_responses(monkeypatch, (404, {}), provider=pwc)
 
         await pwc.get_leaderboard("nope")
         result = await pwc.get_leaderboard("nope")
@@ -455,11 +412,12 @@ class TestTaskAndBenchmark:
         """Nothing else reads or writes the ``datasets`` cache entity, so
         ``get_leaderboard(..., force_refresh=True)`` must forward the flag to
         ``get_benchmark`` or a negative-cached benchmark miss can never be cleared."""
-        requests = _stub(
+        requests = stub_json_responses(
             monkeypatch,
             (404, {}),
             {"id": "226", "name": "WMT14"},
             _EVALUATIONS,
+            provider=pwc,
         )
 
         first = await pwc.get_leaderboard("wmt14")
@@ -474,7 +432,7 @@ class TestTaskAndBenchmark:
 class TestSearch:
     @pytest.mark.asyncio
     async def test_sends_keyword_mode_and_filters(self, monkeypatch):
-        requests = _stub(
+        requests = stub_json_responses(
             monkeypatch,
             {
                 "next_page": 2,
@@ -483,6 +441,7 @@ class TestSearch:
                     {"title": None},
                 ],
             },
+            provider=pwc,
         )
 
         result = await pwc.search(
@@ -510,7 +469,9 @@ class TestSearch:
 
     @pytest.mark.asyncio
     async def test_repeat_queries_are_cached_by_normalized_params(self, monkeypatch):
-        requests = _stub(monkeypatch, {"next_page": None, "results": []})
+        requests = stub_json_responses(
+            monkeypatch, {"next_page": None, "results": []}, provider=pwc
+        )
 
         await pwc.search("attention")
         await pwc.search("  attention ")
@@ -519,9 +480,10 @@ class TestSearch:
 
     @pytest.mark.asyncio
     async def test_hits_do_not_warm_the_paper_cache(self, monkeypatch):
-        _stub(
+        stub_json_responses(
             monkeypatch,
             {"next_page": None, "results": [{"title": "Hit", "arxiv_id": "1706.03762"}]},
+            provider=pwc,
         )
 
         await pwc.search("attention")

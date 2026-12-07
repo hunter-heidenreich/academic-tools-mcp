@@ -13,8 +13,7 @@ from typing import Any
 from hypothesis import HealthCheck, given, settings, strategies as st
 
 from academic_tools_mcp.providers import paperswithcode as pwc
-
-from .test_paperswithcode import _stub
+from tests.helpers.json_transport import stub_json_responses
 
 _SETTINGS = settings(max_examples=100, suppress_health_check=[HealthCheck.function_scoped_fixture])
 
@@ -39,7 +38,7 @@ def test_canonical_slug_is_idempotent_and_path_safe(text: str) -> None:
 @_SETTINGS
 @given(body=_json_values)
 def test_get_paper_never_raises_on_an_arbitrary_body(monkeypatch: Any, body: Any) -> None:
-    _stub(monkeypatch, body)
+    stub_json_responses(monkeypatch, body, provider=pwc)
     result = asyncio.run(pwc.get_paper("1706.03762", force_refresh=True))
     assert isinstance(result, dict)
     if "error" in result:
@@ -54,7 +53,7 @@ def test_get_paper_never_raises_on_an_arbitrary_body(monkeypatch: Any, body: Any
 def test_search_never_raises_and_never_reads_a_wrong_shape_as_empty(
     monkeypatch: Any, body: Any
 ) -> None:
-    _stub(monkeypatch, body)
+    stub_json_responses(monkeypatch, body, provider=pwc)
     result = asyncio.run(pwc.search(f"q{id(body)}"))
     shaped = isinstance(body, dict) and isinstance(body.get("results"), list)
     if not shaped:

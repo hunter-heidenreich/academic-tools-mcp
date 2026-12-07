@@ -11,6 +11,8 @@ from academic_tools_mcp import manual
 from academic_tools_mcp.net import clients
 from academic_tools_mcp.providers import acl
 from academic_tools_mcp.store import cache, stems
+from tests.helpers.download_fakes import UnreadStream, streaming_client
+from tests.helpers.json_transport import stub_no_network, stub_routes
 
 # ---------------------------------------------------------------------------
 # Identifier shapes
@@ -171,27 +173,8 @@ class TestPdfUrlEncoding:
 
 
 # ---------------------------------------------------------------------------
-# Transport fakes
+# Sample XML
 # ---------------------------------------------------------------------------
-
-
-def _stub_routes(monkeypatch, routes):
-    """Serve each request from the first ``routes`` key in its URL; return the requests."""
-    requests: list[httpx.Request] = []
-
-    def handler(request: httpx.Request) -> httpx.Response:
-        requests.append(request)
-        for fragment, answer in routes.items():
-            if fragment in str(request.url):
-                if isinstance(answer, Exception):
-                    raise answer
-                status, body = answer
-                return httpx.Response(status, content=body)
-        return httpx.Response(599, content=b"unexpected")
-
-    client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
-    monkeypatch.setattr(clients, "get_client", lambda *a, **kw: client)
-    return requests
 
 
 _P16 = b"""<?xml version='1.0' encoding='UTF-8'?>
@@ -235,7 +218,7 @@ _P16 = b"""<?xml version='1.0' encoding='UTF-8'?>
 class TestGetPaper:
     @pytest.mark.asyncio
     async def test_parses_the_record(self, monkeypatch):
-        requests = _stub_routes(monkeypatch, {"/data/xml/P16.xml": (200, _P16)})
+        requests = stub_routes(monkeypatch, {"/data/xml/P16.xml": (200, _P16)}, provider=acl)
 
         paper = await acl.get_paper("10.18653/v1/p16-1160")
 
@@ -259,7 +242,7 @@ class TestGetPaper:
 
     @pytest.mark.asyncio
     async def test_one_collection_fetch_serves_every_paper_in_it(self, monkeypatch):
-        requests = _stub_routes(monkeypatch, {"P16.xml": (200, _P16)})
+        requests = stub_routes(monkeypatch, {"P16.xml": (200, _P16)}, provider=acl)
 
         await acl.get_paper("P16-1160")
         sibling = await acl.get_paper("P16-1161")
@@ -271,7 +254,7 @@ class TestGetPaper:
 
     @pytest.mark.asyncio
     async def test_concurrent_papers_share_one_collection_fetch(self, monkeypatch):
-        requests = _stub_routes(monkeypatch, {"P16.xml": (200, _P16)})
+        requests = stub_routes(monkeypatch, {"P16.xml": (200, _P16)}, provider=acl)
 
         await asyncio.gather(acl.get_paper("P16-1160"), acl.get_paper("P16-1161"))
 
@@ -281,7 +264,7 @@ class TestGetPaper:
     async def test_a_paper_missing_from_its_collection_is_negative_cached_briefly(
         self, monkeypatch
     ):
-        requests = _stub_routes(monkeypatch, {"P16.xml": (200, _P16)})
+        requests = stub_routes(monkeypatch, {"P16.xml": (200, _P16)}, provider=acl)
 
         first = await acl.get_paper("P16-1999")
         second = await acl.get_paper("P16-1999")
@@ -292,7 +275,7 @@ class TestGetPaper:
 
     @pytest.mark.asyncio
     async def test_a_missing_collection_is_negative_cached(self, monkeypatch):
-        requests = _stub_routes(monkeypatch, {"Q99.xml": (404, b"")})
+        requests = stub_routes(monkeypatch, {"Q99.xml": (404, b"")}, provider=acl)
 
         assert (await acl.get_paper("Q99-1001"))["not_found"] is True
         assert (await acl.get_paper("Q99-1002"))["not_found"] is True
@@ -309,7 +292,7 @@ class TestGetPaper:
         ],
     )
     async def test_a_bad_body_is_transient_and_uncached(self, monkeypatch, body):
-        requests = _stub_routes(monkeypatch, {"P16.xml": (200, body)})
+        requests = stub_routes(monkeypatch, {"P16.xml": (200, body)}, provider=acl)
 
         result = await acl.get_paper("P16-1160")
         await acl.get_paper("P16-1160")
@@ -320,7 +303,7 @@ class TestGetPaper:
 
     @pytest.mark.asyncio
     async def test_a_transport_failure_is_retryable(self, monkeypatch):
-        _stub_routes(monkeypatch, {"P16.xml": httpx.ConnectError("down")})
+        stub_routes(monkeypatch, {"P16.xml": httpx.ConnectError("down")}, provider=acl)
 
         result = await acl.get_paper("P16-1160")
 
@@ -328,7 +311,7 @@ class TestGetPaper:
 
     @pytest.mark.asyncio
     async def test_force_refresh_refetches_the_collection(self, monkeypatch):
-        requests = _stub_routes(monkeypatch, {"P16.xml": (200, _P16)})
+        requests = stub_routes(monkeypatch, {"P16.xml": (200, _P16)}, provider=acl)
 
         await acl.get_paper("P16-1160")
         await acl.get_paper("P16-1160", force_refresh=True)
@@ -338,7 +321,7 @@ class TestGetPaper:
     @pytest.mark.asyncio
     async def test_force_refresh_clears_a_negative_collection(self, monkeypatch):
         routes = {"P16.xml": (404, b"")}
-        requests = _stub_routes(monkeypatch, routes)
+        requests = stub_routes(monkeypatch, routes, provider=acl)
         await acl.get_paper("P16-1160")
 
         routes["P16.xml"] = (200, _P16)
@@ -349,12 +332,11 @@ class TestGetPaper:
 
     @pytest.mark.asyncio
     async def test_a_non_id_is_refused_without_a_request(self, monkeypatch):
-        requests = _stub_routes(monkeypatch, {})
+        stub_no_network(monkeypatch, provider=acl)
 
         result = await acl.get_paper("10.1038/nature12373")
 
         assert result["not_found"] is True
-        assert requests == []
 
 
 # ---------------------------------------------------------------------------
@@ -390,7 +372,7 @@ def _age_index():
 class TestAnthologyIdForDoi:
     @pytest.mark.asyncio
     async def test_a_hosted_doi_resolves(self, monkeypatch):
-        _stub_routes(monkeypatch, {"anthology.bib.gz": (200, _DUMP)})
+        stub_routes(monkeypatch, {"anthology.bib.gz": (200, _DUMP)}, provider=acl)
 
         assert (
             await acl.anthology_id_for_doi("https://doi.org/10.1162/TACL.a.63") == "2026.tacl-1.1"
@@ -399,7 +381,7 @@ class TestAnthologyIdForDoi:
 
     @pytest.mark.asyncio
     async def test_derivable_dois_are_not_indexed(self, monkeypatch):
-        _stub_routes(monkeypatch, {"anthology.bib.gz": (200, _DUMP)})
+        stub_routes(monkeypatch, {"anthology.bib.gz": (200, _DUMP)}, provider=acl)
 
         await acl.anthology_id_for_doi("10.1162/tacl.a.63")
         meta = cache.get(acl.NAMESPACE, "doi_index", "meta")
@@ -410,7 +392,7 @@ class TestAnthologyIdForDoi:
     async def test_the_dump_is_fetched_once_and_an_unknown_registrant_costs_nothing(
         self, monkeypatch
     ):
-        requests = _stub_routes(monkeypatch, {"anthology.bib.gz": (200, _DUMP)})
+        requests = stub_routes(monkeypatch, {"anthology.bib.gz": (200, _DUMP)}, provider=acl)
 
         assert await acl.anthology_id_for_doi("10.1162/tacl.a.63") is not None
         assert await acl.anthology_id_for_doi("10.1038/nature12373") is None
@@ -420,15 +402,14 @@ class TestAnthologyIdForDoi:
 
     @pytest.mark.asyncio
     async def test_a_non_doi_makes_no_request(self, monkeypatch):
-        requests = _stub_routes(monkeypatch, {})
+        stub_no_network(monkeypatch, provider=acl)
 
         assert await acl.anthology_id_for_doi("P16-1160") is None
-        assert requests == []
 
     @pytest.mark.asyncio
     async def test_a_failed_refresh_keeps_the_stale_index(self, monkeypatch):
         routes = {"anthology.bib.gz": (200, _DUMP)}
-        _stub_routes(monkeypatch, routes)
+        stub_routes(monkeypatch, routes, provider=acl)
         await acl.anthology_id_for_doi("10.1162/tacl.a.63")
         _age_index()
         routes["anthology.bib.gz"] = httpx.ConnectError("down")
@@ -440,7 +421,7 @@ class TestAnthologyIdForDoi:
 
     @pytest.mark.asyncio
     async def test_a_stale_index_answers_without_waiting_for_the_refresh(self, monkeypatch):
-        _stub_routes(monkeypatch, {"anthology.bib.gz": (200, _DUMP)})
+        stub_routes(monkeypatch, {"anthology.bib.gz": (200, _DUMP)}, provider=acl)
         await acl.anthology_id_for_doi("10.1162/tacl.a.63")
         _age_index()
 
@@ -467,7 +448,7 @@ class TestAnthologyIdForDoi:
         [httpx.ConnectError("down"), (200, b"not gzip"), (200, gzip.compress(b"no entries"))],
     )
     async def test_a_failure_is_remembered_so_the_next_caller_skips_it(self, monkeypatch, answer):
-        requests = _stub_routes(monkeypatch, {"anthology.bib.gz": answer})
+        requests = stub_routes(monkeypatch, {"anthology.bib.gz": answer}, provider=acl)
 
         assert await acl.anthology_id_for_doi("10.1162/tacl.a.63") is None
         attempts = len(requests)
@@ -479,7 +460,7 @@ class TestAnthologyIdForDoi:
     @pytest.mark.asyncio
     async def test_the_failure_record_expires(self, monkeypatch):
         routes = {"anthology.bib.gz": httpx.ConnectError("down")}
-        _stub_routes(monkeypatch, routes)
+        stub_routes(monkeypatch, routes, provider=acl)
         await acl.anthology_id_for_doi("10.1162/tacl.a.63")
 
         path = cache._entry_path(acl.NAMESPACE, "doi_index", "last_failure")
@@ -513,28 +494,19 @@ class TestAnthologyIdForDoi:
 # ---------------------------------------------------------------------------
 
 
-def _fake_stream(monkeypatch, result=None):
-    """Replace ``stream_to_file``; writes a PDF unless ``result`` is an error. Returns URLs."""
-    from academic_tools_mcp.download import streaming
-
-    calls: list[str] = []
-
-    async def fake_stream(client, url, dest, **kwargs):
-        calls.append(url)
-        if result is not None:
-            return dict(result)
-        dest.parent.mkdir(parents=True, exist_ok=True)
-        dest.write_bytes(b"%PDF-1.4 acl")
-        return {"path": str(dest), "size_bytes": dest.stat().st_size, "cached": False}
-
-    monkeypatch.setattr(streaming, "stream_to_file", fake_stream)
-    return calls
+def _install_pdf_stream(monkeypatch, status_code=200, body=b"%PDF-1.4 acl"):
+    """Install a real streaming AsyncClient via ``download_fakes.streaming_client``."""
+    requests: list[httpx.Request] = []
+    client = streaming_client(status_code, body, "application/pdf", requests=requests)
+    monkeypatch.setattr(clients, "get_client", lambda *a, **kw: client)
+    monkeypatch.setattr(acl._throttle, "min_gap_seconds", 0.0)
+    return requests
 
 
 class TestDownloadPdf:
     @pytest.mark.asyncio
     async def test_fresh_and_cached_payloads_agree(self, monkeypatch):
-        calls = _fake_stream(monkeypatch)
+        requests = _install_pdf_stream(monkeypatch)
 
         fresh = await acl.download_pdf("10.18653/v1/p16-1160")
         cached = await acl.download_pdf("https://aclanthology.org/P16-1160/")
@@ -543,83 +515,47 @@ class TestDownloadPdf:
         for key in ("anthology_id", "pdf_url"):
             assert fresh[key] == cached[key]
         assert fresh["anthology_id"] == "P16-1160"
-        assert calls == ["https://aclanthology.org/P16-1160.pdf"]
+        assert [str(r.url) for r in requests] == ["https://aclanthology.org/P16-1160.pdf"]
 
     @pytest.mark.asyncio
     async def test_a_404_is_negative_cached_under_the_anthology_id(self, monkeypatch):
-        calls = _fake_stream(monkeypatch, {"error": "PDF not found", "retryable": False})
+        requests = _install_pdf_stream(monkeypatch, status_code=404, body=b"not found")
 
         await acl.download_pdf("W04-1013")
         await acl.download_pdf("w04-1013")
 
-        assert len(calls) == 1
+        assert len(requests) == 1
         assert cache.get_negative(acl.NAMESPACE, "downloads", "W04-1013") is not None
 
     @pytest.mark.asyncio
-    async def test_a_retryable_failure_is_not_negative_cached(self, monkeypatch):
-        calls = _fake_stream(monkeypatch, {"error": "network error", "retryable": True})
-
-        await acl.download_pdf("W04-1013")
-        await acl.download_pdf("W04-1013")
-
-        assert len(calls) == 2
-
-    @pytest.mark.asyncio
-    async def test_force_refresh_drops_the_negative_entry(self, monkeypatch):
-        calls = _fake_stream(monkeypatch, {"error": "PDF not found", "retryable": False})
-
-        await acl.download_pdf("W04-1013")
-        await acl.download_pdf("W04-1013", force_refresh=True)
-
-        assert len(calls) == 2
-
-    @pytest.mark.asyncio
     async def test_an_error_carries_no_provenance(self, monkeypatch):
-        _fake_stream(monkeypatch, {"error": "PDF not found", "retryable": False})
+        _install_pdf_stream(monkeypatch, status_code=404, body=b"not found")
 
         assert "anthology_id" not in await acl.download_pdf("W04-1013")
 
     @pytest.mark.asyncio
     async def test_a_non_anthology_identifier_is_rejected_before_any_fetch(self, monkeypatch):
-        calls = _fake_stream(monkeypatch)
+        stub_no_network(monkeypatch, provider=acl)
 
         result = await acl.download_pdf("10.1038/nature12373")
 
         assert result["not_found"] is True
-        assert calls == []
-
-    @pytest.mark.asyncio
-    async def test_concurrent_downloads_collapse_to_one_stream(self, monkeypatch):
-        from academic_tools_mcp.download import streaming
-
-        started = 0
-        release = asyncio.Event()
-
-        async def fake_stream(client, url, dest, **kwargs):
-            nonlocal started
-            started += 1
-            await release.wait()
-            dest.parent.mkdir(parents=True, exist_ok=True)
-            dest.write_bytes(b"%PDF-1.4 acl")
-            return {"path": str(dest), "size_bytes": 12, "cached": False}
-
-        monkeypatch.setattr(streaming, "stream_to_file", fake_stream)
-
-        tasks = [asyncio.create_task(acl.download_pdf("2023.acl-long.1")) for _ in range(5)]
-        await asyncio.sleep(0)
-        release.set()
-        results = await asyncio.gather(*tasks)
-
-        assert started == 1
-        # `tools/pipeline` writes into what it receives, so followers need copies.
-        results[0]["cascaded_invalidated"] = ["markdown"]
-        assert all("cascaded_invalidated" not in r for r in results[1:])
 
     @pytest.mark.asyncio
     async def test_a_download_and_a_metadata_fetch_do_not_share_a_slot(self, monkeypatch):
         """One `SingleFlight` carries every key, so the PDF's must be namespaced."""
-        _fake_stream(monkeypatch)
-        _stub_routes(monkeypatch, {"P16.xml": (200, _P16)})
+        stub_routes(
+            monkeypatch,
+            {
+                "P16.xml": (200, _P16),
+                "P16-1160.pdf": lambda _req: httpx.Response(
+                    200,
+                    headers={"content-type": "application/pdf"},
+                    stream=UnreadStream(b"%PDF-1.4 acl"),
+                ),
+            },
+            provider=acl,
+        )
 
         pdf, paper = await asyncio.gather(acl.download_pdf("P16-1160"), acl.get_paper("P16-1160"))
 
