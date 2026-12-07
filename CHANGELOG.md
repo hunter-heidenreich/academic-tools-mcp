@@ -17,6 +17,13 @@ grouped by milestone rather than per commit.
 
 ### Changed
 
+- **Deduplicated table-driven non-DOI identifier trades and OpenAlex work triage.**
+  Extracted shared `format_openalex_work_triage` and `is_openalex_traded_id` helpers,
+  consolidated table-driven non-DOI identifier trades in `app.py` and batch pre-resolution
+  in `tools/paper.py`, eliminated the Anthology double-trade round-trip in
+  `get_paper_citations(source="openalex")`, and removed the duplicate `AUTHORS_PAGE` alias
+  and `search_openalex` `extra` dict plumbing. ([#215])
+
 - **Deduplicated fetch, cache, and parsing helpers across 10 provider modules**,
   delegated `pmc` PMCID parsing to `openalex`, added missing in-slot negative-cache
   re-checks in `pmc`/`biorxiv`/`arxiv`, and removed redundant JSON parse-error wrappers.
@@ -2583,3 +2590,4 @@ say which.
 [#212]: https://github.com/hunter-heidenreich/academic-tools-mcp/pull/212
 [#213]: https://github.com/hunter-heidenreich/academic-tools-mcp/pull/213
 [#214]: https://github.com/hunter-heidenreich/academic-tools-mcp/pull/214
+[#215]: https://github.com/hunter-heidenreich/academic-tools-mcp/pull/215
