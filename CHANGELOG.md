@@ -13,7 +13,7 @@ from git history** up to that first tag — the project carried no tags before
 then, so each earlier date marks the day that batch of work landed on `main`,
 grouped by milestone rather than per commit.
 
-## [Unreleased]
+## [2026.12.06] — 2026-12-06
 
 ### Added
 
@@ -2423,6 +2423,7 @@ say which.
 - Configurable external PDF converter, env-based API configuration
   (mailto / keys), MIT license, and a public-facing README.
 
+[2026.12.06]: https://github.com/hunter-heidenreich/academic-tools-mcp/compare/v2026.11.21...v2026.12.06
 [2026.11.21]: https://github.com/hunter-heidenreich/academic-tools-mcp/compare/v2026.11.15...v2026.11.21
 [2026.11.15]: https://github.com/hunter-heidenreich/academic-tools-mcp/compare/v2026.09.19...v2026.11.15
 [2026.09.19]: https://github.com/hunter-heidenreich/academic-tools-mcp/compare/v2026.09.10...v2026.09.19
