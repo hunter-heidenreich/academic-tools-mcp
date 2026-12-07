@@ -40,14 +40,6 @@ _ARTICLE_URL = "https://en.wikipedia.org/wiki"
 # Exported so ``search_wikipedia``'s validation bound isn't a second spelling of it.
 MAX_SEARCH_LIMIT = 10
 
-_PARSE_ERRORS = http.JSON_PARSE_ERRORS
-
-
-def _parse_error_dict() -> dict[str, Any]:
-    """Fresh structured error for an unparseable Wikipedia response."""
-    return http.parse_error_dict(LABEL)
-
-
 # 200 req/min is the documented ceiling for an identified anonymous client, so the gap
 # leaves ample headroom; concurrency stays under Wikimedia's recommended cap of 3.
 _MAX_CONCURRENT = 2
@@ -233,8 +225,8 @@ async def search(query: str, limit: int = 5) -> dict[str, Any]:
 
         response.raise_for_status()
         data = response.json()
-    except _PARSE_ERRORS:
-        return _parse_error_dict()
+    except http.JSON_PARSE_ERRORS:
+        return http.parse_error_dict(LABEL)
     except http.HTTPX_ERRORS as e:
         return http.error_dict(LABEL, e)
 
@@ -249,7 +241,7 @@ async def search(query: str, limit: int = 5) -> dict[str, Any]:
 
     result = _search_of(data)
     if result is None:
-        return _parse_error_dict()
+        return http.parse_error_dict(LABEL)
     return result
 
 
@@ -384,14 +376,14 @@ async def get_summary(title: str, *, force_refresh: bool = False) -> dict[str, A
 
             response.raise_for_status()
             data = response.json()
-        except _PARSE_ERRORS:
-            return _parse_error_dict()
+        except http.JSON_PARSE_ERRORS:
+            return http.parse_error_dict(LABEL)
         except http.HTTPX_ERRORS as e:
             return http.error_dict(LABEL, e)
 
         result = _summary_of(data)
         if result is None:
-            return _parse_error_dict()
+            return http.parse_error_dict(LABEL)
 
         cache.put(NAMESPACE, "summaries", canonical, result)
 

@@ -19,8 +19,6 @@ NAMESPACE = "opencitations"
 # Agent-facing provider name; every site that names us reads it.
 LABEL = "OpenCitations"
 
-_PARSE_ERRORS = http.JSON_PARSE_ERRORS
-
 
 def _build_headers() -> dict[str, str]:
     """The User-Agent, plus the access token when configured.
@@ -37,11 +35,6 @@ def _build_headers() -> dict[str, str]:
 def _get_client() -> httpx.AsyncClient:
     """The pooled AsyncClient. Configured here or nowhere — see ``clients.get_client``."""
     return clients.get_client(NAMESPACE, headers=_build_headers(), timeout=30.0)
-
-
-def _parse_error_dict() -> dict[str, Any]:
-    """Fresh structured error for an unparseable OpenCitations response."""
-    return http.parse_error_dict(LABEL)
 
 
 def _error_dict(exc: Exception) -> dict[str, Any]:
@@ -202,15 +195,15 @@ async def _fetch_kind(
 
             response.raise_for_status()
             records = response.json()
-        except _PARSE_ERRORS:
+        except http.JSON_PARSE_ERRORS:
             # Transient, so uncached: a retry re-fetches.
-            return _parse_error_dict()
+            return http.parse_error_dict(LABEL)
         except http.HTTPX_ERRORS as e:
             return _error_dict(e)
 
         data = parse(records)
         if data is None:
-            return _parse_error_dict()
+            return http.parse_error_dict(LABEL)
 
         cache.put(NAMESPACE, kind, canonical, data)
         return data

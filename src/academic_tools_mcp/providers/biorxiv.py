@@ -20,13 +20,6 @@ NAMESPACE = "biorxiv"
 LABEL = "bioRxiv"
 _BASE_URL = "https://api.biorxiv.org"
 
-_PARSE_ERRORS = http.JSON_PARSE_ERRORS
-
-
-def _parse_error_dict() -> dict[str, Any]:
-    """Fresh structured error for an unparseable bioRxiv response."""
-    return http.parse_error_dict(LABEL)
-
 
 def _get_client() -> httpx.AsyncClient:
     """The pooled AsyncClient. Configured here or nowhere — see ``clients.get_client``."""
@@ -203,7 +196,7 @@ def _collection_of(data: Any) -> list[dict[str, Any]] | None:
     collection = data.get("collection")
     if not isinstance(collection, list):
         return None
-    entries = [entry for entry in collection if isinstance(entry, dict)]
+    entries = jsonshape.dict_list(collection)
     if collection and not entries:
         # Non-empty but nothing usable in it — malformed, not "no results".
         return None
@@ -231,11 +224,9 @@ def _parse_funding(raw: dict[str, Any]) -> list[dict[str, str | None]]:
     2025-04-10), so either key, and one object or a list, are accepted.
     """
     value = raw.get("funder", raw.get("funding"))
-    entries = [value] if isinstance(value, dict) else value if isinstance(value, list) else []
+    entries = [value] if isinstance(value, dict) else jsonshape.dict_list(value)
     funders: list[dict[str, str | None]] = []
     for entry in entries:
-        if not isinstance(entry, dict):
-            continue
         funder = {
             "name": _text_or_none(entry, "name"),
             "id": _text_or_none(entry, "id"),
@@ -342,6 +333,13 @@ async def get_paper(doi: str, *, force_refresh: bool = False) -> dict[str, Any]:
     return {**paper, **venue}
 
 
+async def _fetch_collection(url: str) -> list[dict[str, Any]] | None:
+    """GET one bioRxiv API endpoint and return its validated ``collection`` list, or ``None``."""
+    response = await _throttled_get(url)
+    response.raise_for_status()
+    return _collection_of(response.json())
+
+
 async def get_publication(doi: str, server: str, *, force_refresh: bool = False) -> dict[str, Any]:
     """The journal version bioRxiv links a preprint to: ``{published_doi, published_journal, published_date}``.
 
@@ -359,18 +357,16 @@ async def get_publication(doi: str, server: str, *, force_refresh: bool = False)
             return http.not_found(not_found_error)
 
         try:
-            response = await _throttled_get(url)
-            response.raise_for_status()
-            collection = _collection_of(response.json())
+            collection = await _fetch_collection(url)
             if collection is None:
-                return _parse_error_dict()
+                return http.parse_error_dict(LABEL)
             if not collection:
                 err = http.not_found(not_found_error)
                 cache.put_negative(NAMESPACE, "pubs", canonical, err, ttl_seconds=_NEG_TTL_SECONDS)
                 return err
             publication = _parse_publication(collection[0])
-        except _PARSE_ERRORS:
-            return _parse_error_dict()
+        except http.JSON_PARSE_ERRORS:
+            return http.parse_error_dict(LABEL)
         except http.HTTPX_ERRORS as e:
             return http.error_dict(LABEL, e)
 
@@ -423,9 +419,7 @@ async def _get_details(doi: str, *, force_refresh: bool = False) -> dict[str, An
             return http.not_found(not_found_error)
 
         try:
-            response = await _throttled_get(first)
-            response.raise_for_status()
-            collection = _collection_of(response.json())
+            collection = await _fetch_collection(first)
 
             if not collection:
                 # The details API answers an unknown DOI with 200 and an empty
@@ -433,15 +427,13 @@ async def _get_details(doi: str, *, force_refresh: bool = False) -> dict[str, An
                 # A wrong-shape first response falls through here too: the other may
                 # still answer cleanly. (A body that doesn't parse at all never reaches
                 # this branch — it raises at `.json()`.)
-                response = await _throttled_get(second)
-                response.raise_for_status()
-                fallback = _collection_of(response.json())
+                fallback = await _fetch_collection(second)
 
                 if not fallback:
                     # Definitive only if *both* servers answered well-formed; either one
                     # garbled and nothing was established — retryable, uncached.
                     if collection is None or fallback is None:
-                        return _parse_error_dict()
+                        return http.parse_error_dict(LABEL)
                     err = http.not_found(not_found_error)
                     cache.put_negative(
                         NAMESPACE, "papers", canonical, err, ttl_seconds=_NEG_TTL_SECONDS
@@ -452,10 +444,10 @@ async def _get_details(doi: str, *, force_refresh: bool = False) -> dict[str, An
 
             paper = _parse_paper(_pick_latest_version(collection), bare)
             paper["versions"] = _parse_versions(collection)
-        except _PARSE_ERRORS:
+        except http.JSON_PARSE_ERRORS:
             # A 200 body we couldn't parse is transient, not "not found" — never
             # negative-cached.
-            return _parse_error_dict()
+            return http.parse_error_dict(LABEL)
         except http.HTTPX_ERRORS as e:
             return http.error_dict(LABEL, e)
 
@@ -493,6 +485,17 @@ async def get_jats(doi: str, *, force_refresh: bool = False) -> dict[str, Any]:
         return neg
 
     async def _fetch() -> dict[str, Any]:
+        if (
+            not force_refresh
+            and (neg := cache.get_negative(NAMESPACE, "jats", canonical)) is not None
+        ):
+            return neg
+
+        def _not_found(msg: str) -> dict[str, Any]:
+            err = http.not_found(msg)
+            cache.put_negative(NAMESPACE, "jats", canonical, err, ttl_seconds=_NEG_TTL_SECONDS)
+            return err
+
         # Threaded through: a stale record's URL names the revision being replaced.
         paper = await get_paper(doi, force_refresh=force_refresh)
         if "error" in paper:
@@ -502,9 +505,7 @@ async def get_jats(doi: str, *, force_refresh: bool = False) -> dict[str, Any]:
         if not isinstance(url, str) or (
             (parts := urlsplit(url)).scheme != "https" or parts.hostname not in _JATS_HOSTS
         ):
-            err = http.not_found(f"No JATS full text for DOI: {doi}")
-            cache.put_negative(NAMESPACE, "jats", canonical, err, ttl_seconds=_NEG_TTL_SECONDS)
-            return err
+            return _not_found(f"No JATS full text for DOI: {doi}")
 
         try:
             # In the try: the gap admits through the throttle, so it can refuse
@@ -512,9 +513,7 @@ async def get_jats(doi: str, *, force_refresh: bool = False) -> dict[str, Any]:
             await _content_gap.wait()
             response = await _throttled_get(url, timeout=_PDF_TIMEOUT_SECONDS)
             if response.status_code == 404:
-                err = http.not_found(f"No JATS full text for DOI: {doi}")
-                cache.put_negative(NAMESPACE, "jats", canonical, err, ttl_seconds=_NEG_TTL_SECONDS)
-                return err
+                return _not_found(f"No JATS full text for DOI: {doi}")
             response.raise_for_status()
         except http.HTTPX_ERRORS as e:
             return http.error_dict(LABEL, e)

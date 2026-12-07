@@ -183,19 +183,21 @@ def _error_entry_root(response: httpx.Response) -> ET.Element | None:
     return root if entry is not None and _is_error_entry(entry) else None
 
 
-async def _fetch_atom_root(
+async def _fetch_xml_root(
+    url: str,
     params: dict[str, str],
     *,
     on_404: Callable[[], dict[str, Any]] | None = None,
+    check_atom_rejection: bool = True,
 ) -> ET.Element | dict[str, Any]:
-    """GET the Atom endpoint and parse its XML root, or return a structured error dict."""
+    """GET an arXiv XML endpoint and parse its root, or return a structured error dict."""
     try:
-        response = await _throttled_get(ARXIV_BASE_URL, params=params)
+        response = await _throttled_get(url, params=params)
         if on_404 is not None and response.status_code == 404:
             return on_404()
         if _is_edge_rejection(response):
             return _edge_rejection_dict(response.status_code)
-        root = _rejection_root(response)
+        root = _rejection_root(response) if check_atom_rejection else None
         if root is None:
             response.raise_for_status()
             root = _safe_fromstring(response.text)
@@ -226,7 +228,8 @@ async def get_paper(arxiv_id: str, *, force_refresh: bool = False) -> dict[str, 
             cache.put_negative(NAMESPACE, "papers", canonical, err, ttl_seconds=_NEG_TTL_SECONDS)
             return err
 
-        root = await _fetch_atom_root(
+        root = await _fetch_xml_root(
+            ARXIV_BASE_URL,
             {"id_list": normalize_arxiv_id(arxiv_id)},
             on_404=_not_found,
         )
@@ -282,14 +285,15 @@ async def search_papers(
             "beyond_window": True,
         }
 
-    root = await _fetch_atom_root(
+    root = await _fetch_xml_root(
+        ARXIV_BASE_URL,
         {
             "search_query": query,
             "start": str(start),
             "max_results": str(capped),
             "sortBy": _SORT_BY[sort_by],
             "sortOrder": sort_order,
-        }
+        },
     )
     if isinstance(root, dict):
         return root
@@ -496,23 +500,17 @@ async def get_versions(arxiv_id: str, *, force_refresh: bool = False) -> dict[st
         if not _is_arxiv_shape(canonical):
             return http.not_found(f"Not an arXiv ID: {arxiv_id}")
 
-        try:
-            response = await _throttled_get(
-                _OAI_BASE_URL,
-                params={
-                    "verb": "GetRecord",
-                    "identifier": f"oai:arXiv.org:{canonical}",
-                    "metadataPrefix": "arXivRaw",
-                },
-            )
-            if _is_edge_rejection(response):
-                return _edge_rejection_dict(response.status_code)
-            response.raise_for_status()
-            root = _safe_fromstring(response.text)
-        except _PARSE_ERRORS:
-            return _parse_error_dict()
-        except http.HTTPX_ERRORS as e:
-            return http.error_dict(LABEL, e)
+        root = await _fetch_xml_root(
+            _OAI_BASE_URL,
+            {
+                "verb": "GetRecord",
+                "identifier": f"oai:arXiv.org:{canonical}",
+                "metadataPrefix": "arXivRaw",
+            },
+            check_atom_rejection=False,
+        )
+        if isinstance(root, dict):
+            return root
 
         # OAI-PMH reports errors in a 200 body.
         error_el = root.find(f"{{{_OAI_NS}}}error")
@@ -563,6 +561,11 @@ async def get_html(arxiv_id: str, *, force_refresh: bool = False) -> dict[str, A
         return neg
 
     async def _fetch() -> dict[str, Any]:
+        if (
+            not force_refresh
+            and (neg := cache.get_negative(NAMESPACE, "html", canonical)) is not None
+        ):
+            return neg
         bare = normalize_arxiv_id(arxiv_id)
         # Shape-gated: only a grammar-valid id is interpolated into the HTML host's path.
         if not _is_arxiv_shape(bare):
