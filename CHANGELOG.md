@@ -17,6 +17,11 @@ grouped by milestone rather than per commit.
 
 ### Changed
 
+- **Deduplicated fetch, cache, and parsing helpers across 10 provider modules**,
+  delegated `pmc` PMCID parsing to `openalex`, added missing in-slot negative-cache
+  re-checks in `pmc`/`biorxiv`/`arxiv`, and removed redundant JSON parse-error wrappers.
+  ([#214])
+
 - **Extracted `staged_write` in `store/atomic.py` for atomic `.tmp` staging across `atomic` and `download/streaming.py`, unified negative-cache expiry with a boolean guard in `store/cache.py`, guarded `open_access` dict shape in `download/openaccess.py`, reused `_header_number` in `net/http.py`, and simplified `Throttle` init/admission in `net/throttle.py`.** ([#213])
 
 ### Fixed
@@ -2577,3 +2582,4 @@ say which.
 [#210]: https://github.com/hunter-heidenreich/academic-tools-mcp/pull/210
 [#212]: https://github.com/hunter-heidenreich/academic-tools-mcp/pull/212
 [#213]: https://github.com/hunter-heidenreich/academic-tools-mcp/pull/213
+[#214]: https://github.com/hunter-heidenreich/academic-tools-mcp/pull/214
