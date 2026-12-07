@@ -115,6 +115,43 @@ def resolve_metadata_source(identifier: str) -> MetadataSource | None:
     return None
 
 
+def _slash_candidates(stem: str) -> tuple[str, str, str]:
+    """Candidate unquoted identifiers for a stored *stem* whose ``_`` may have been ``/``."""
+    return (
+        unquote(stem),
+        unquote(stem.replace("_", "/", 1)),
+        unquote(stem.replace("_", "/")),
+    )
+
+
+def _migrate_stems(
+    source_namespaces: tuple[str, ...],
+    dest_namespace: str,
+    classify: Callable[[str], tuple[str, RefileOutcome] | None],
+) -> int:
+    """Re-file matching PDF/markdown stems from *source_namespaces* into *dest_namespace*."""
+    refiled = 0
+    for source_ns in source_namespaces:
+        for entity in ("pdfs", "markdown"):
+            target_dir = cache.cache_dir(dest_namespace, entity)
+            for path in stems.list_dir(cache.cache_dir(source_ns, entity)):
+                if path.suffix not in (".pdf", ".md"):
+                    continue
+                claim = classify(path.stem)
+                if claim is None:
+                    continue
+                recovered, outcome = claim
+                dst_stem = stems.safe_stem(recovered)
+                if source_ns == dest_namespace and dst_stem == path.stem:
+                    continue
+                if not _place(path, target_dir / (dst_stem + path.suffix), outcome):
+                    continue
+                refiled += 1
+                if entity == "markdown":
+                    _carry_sections(source_ns, path.stem, dest_namespace, recovered, outcome)
+    return refiled
+
+
 def migrate_misrouted_arxiv() -> int:
     """Re-file cached files that ``resolve_target`` now routes to ``arxiv``.
 
@@ -127,18 +164,7 @@ def migrate_misrouted_arxiv() -> int:
     and an operator's own markdown would lose the ``"imported"`` marker that
     keeps ``tools/pipeline``'s download cascade from deleting it.
     """
-    refiled = 0
-    for entity in ("pdfs", "markdown"):
-        target_dir = cache.cache_dir(arxiv.NAMESPACE, entity)
-        for path in stems.list_dir(cache.cache_dir(NAMESPACE, entity)):
-            claim = _refile_misrouted_arxiv(path, target_dir)
-            if claim is None:
-                continue
-            recovered, outcome = claim
-            refiled += 1
-            if entity == "markdown":
-                _carry_sections(NAMESPACE, path.stem, arxiv.NAMESPACE, recovered, outcome)
-    return refiled
+    return _migrate_stems((NAMESPACE,), arxiv.NAMESPACE, _misrouted_arxiv_id)
 
 
 def migrate_acl_stems() -> int:
@@ -147,28 +173,18 @@ def migrate_acl_stems() -> int:
     Idempotent and best-effort, once at startup; returns files re-filed. Opaque
     hosted DOIs are left to :func:`refile_hosted_doi_stems`.
     """
-    refiled = 0
-    for source_ns in (acl.NAMESPACE, NAMESPACE):
-        for entity in ("pdfs", "markdown"):
-            target_dir = cache.cache_dir(acl.NAMESPACE, entity)
-            for path in stems.list_dir(cache.cache_dir(source_ns, entity)):
-                if path.suffix not in (".pdf", ".md"):
-                    continue
-                key = _misfiled_anthology_id(path.stem)
-                if key is None or (source_ns == acl.NAMESPACE and key == path.stem):
-                    continue
-                if not _place(path, target_dir / (stems.safe_stem(key) + path.suffix), "moved"):
-                    continue
-                refiled += 1
-                if entity == "markdown":
-                    _carry_sections(source_ns, path.stem, acl.NAMESPACE, key, "moved")
-    return refiled
+
+    def _classify(stem: str) -> tuple[str, RefileOutcome] | None:
+        key = _misfiled_anthology_id(stem)
+        return (key, "moved") if key is not None else None
+
+    return _migrate_stems((acl.NAMESPACE, NAMESPACE), acl.NAMESPACE, _classify)
 
 
 def _misfiled_anthology_id(stem: str) -> str | None:
     """The Anthology ID the router gives a stored stem, trying ``_`` as ``/``; else ``None``."""
-    for candidate in (stem, stem.replace("_", "/", 1), stem.replace("_", "/")):
-        target = resolve_target(unquote(candidate))
+    for candidate in _slash_candidates(stem):
+        target = resolve_target(candidate)
         if target["namespace"] == acl.NAMESPACE:
             return target["canonical"]
     return None
@@ -188,22 +204,6 @@ def _carry_sections(
     papers.rekey_sections(src_namespace, src_stem, dst_namespace, dst_canonical)
     if outcome == "moved":
         cache.invalidate(src_namespace, "sections", stems.sections_key_for_stem(src_stem))
-
-
-def _refile_misrouted_arxiv(path: Path, target_dir: Path) -> tuple[str, RefileOutcome] | None:
-    """Re-file one arXiv-shaped ``manual`` file into *target_dir*, under its arXiv stem.
-
-    Returns the recovered arXiv key and how it was placed, or ``None`` for
-    anything left where it is. The caller needs the key, not just the outcome:
-    it is the destination the section index is carried to.
-    """
-    claim = _misrouted_arxiv_id(path.stem)
-    if claim is None:
-        return None
-    recovered, outcome = claim
-
-    target = target_dir / (stems.safe_stem(recovered) + path.suffix)
-    return claim if _place(path, target, outcome) else None
 
 
 def _place(path: Path, target: Path, outcome: RefileOutcome) -> bool:
@@ -239,8 +239,7 @@ def _misrouted_arxiv_id(stem: str) -> tuple[str, RefileOutcome] | None:
     cannot match the ``arXiv:`` prefix these stems carry.
     """
     names_arxiv = _ARXIV_MARKER in unquote(stem).lower()
-    for repaired, candidate in enumerate((stem, stem.replace("_", "/", 1), stem.replace("_", "/"))):
-        recovered = unquote(candidate)
+    for repaired, recovered in enumerate(_slash_candidates(stem)):
         if arxiv.is_arxiv_id(recovered):
             exclusive = not repaired or names_arxiv
             return arxiv.canonical_arxiv_id(recovered), "moved" if exclusive else "linked"
@@ -402,6 +401,34 @@ def _source_error(source: Path, file_path: str) -> dict[str, Any] | None:
     return None
 
 
+def _prepare_import(file_path: str, identifier: str) -> tuple[Path, Target] | dict[str, Any]:
+    """Validate import arguments and resolve the source path and cache target."""
+    if err := _identifier_error(identifier):
+        return err
+    source = Path(file_path).expanduser().resolve()
+    if err := _source_error(source, file_path):
+        return err
+    return source, resolve_target(identifier)
+
+
+def _markdown_import_response(
+    namespace: str,
+    canonical: str,
+    md_path: Path,
+    sections: list[dict[str, Any]],
+    *,
+    cached: bool,
+) -> dict[str, Any]:
+    """Shape the response for both fresh and cached markdown imports."""
+    return {
+        "identifier": canonical,
+        "namespace": namespace,
+        "markdown_path": str(md_path),
+        "sections": sections,
+        "cached": cached,
+    }
+
+
 # PDF import
 
 
@@ -415,21 +442,19 @@ def import_local_pdf(
     dropping the derived markdown and sections), or ``{error}``. Caller holds
     ``papers.sections_lock`` for the routed ``(namespace, canonical)``.
     """
-    if err := _identifier_error(identifier):
-        return err
-
-    source = Path(file_path).expanduser().resolve()
-    if err := _source_error(source, file_path):
-        return err
+    prepared = _prepare_import(file_path, identifier)
+    if isinstance(prepared, dict):
+        return prepared
+    source, target = prepared
 
     # Not artifact.is_usable_pdf: an unopenable source earns its own error.
     try:
         with source.open("rb") as f:
-            header = f.read(5)
+            header = f.read(artifact.PDF_HEADER_SEARCH_BYTES)
     except OSError as e:
         return {"error": f"Could not read file {file_path}: {e}"}
 
-    if header != b"%PDF-":
+    if not artifact.has_pdf_magic(header):
         return {
             "error": (
                 f"Not a PDF: {file_path} (missing %PDF- header). "
@@ -438,7 +463,6 @@ def import_local_pdf(
             )
         }
 
-    target = resolve_target(identifier)
     namespace = target["namespace"]
     canonical = target["canonical"]
     dest = target["pdf_path"]
@@ -487,14 +511,11 @@ def import_markdown(
     ``{error}``. Caller holds ``papers.sections_lock``: this replaces the
     markdown / section-index pair ``convert_pdf`` mutates under it.
     """
-    if err := _identifier_error(identifier):
-        return err
+    prepared = _prepare_import(file_path, identifier)
+    if isinstance(prepared, dict):
+        return prepared
+    source, target = prepared
 
-    source = Path(file_path).expanduser().resolve()
-    if err := _source_error(source, file_path):
-        return err
-
-    target = resolve_target(identifier)
     namespace = target["namespace"]
     canonical = target["canonical"]
     md_path = stems.markdown_path(namespace, canonical)
@@ -519,13 +540,9 @@ def import_markdown(
     if "error" in stored:
         return stored
 
-    return {
-        "identifier": canonical,
-        "namespace": namespace,
-        "markdown_path": str(md_path),
-        "sections": stored["sections"],
-        "cached": False,
-    }
+    return _markdown_import_response(
+        namespace, canonical, md_path, stored["sections"], cached=False
+    )
 
 
 def _cached_markdown(
@@ -546,10 +563,6 @@ def _cached_markdown(
     except OSError as e:
         return {"error": f"Could not read cached markdown for {identifier!r}: {e}"}
 
-    return {
-        "identifier": canonical,
-        "namespace": namespace,
-        "markdown_path": str(md_path),
-        "sections": papers.parse_sections(markdown),
-        "cached": True,
-    }
+    return _markdown_import_response(
+        namespace, canonical, md_path, papers.parse_sections(markdown), cached=True
+    )

@@ -60,6 +60,15 @@ def recorded_conversion_mode(namespace: str, canonical: str) -> str | None:
     return mode if isinstance(mode, str) else None
 
 
+def read_sections_entry(namespace: str, stem: str) -> dict[str, Any] | None:
+    """Read a paper's sections index entry by on-disk *stem*, or ``None``.
+
+    Looked up via :func:`sections_key_for_stem` without counting a cache hit.
+    """
+    entry = cache.get(namespace, "sections", sections_key_for_stem(stem), count=False)
+    return entry if isinstance(entry, dict) else None
+
+
 def recorded_canonical_id(namespace: str, stem: str) -> str | None:
     """Return the exact ``canonical_id`` recorded in a paper's sections index, or ``None``.
 
@@ -67,7 +76,7 @@ def recorded_canonical_id(namespace: str, stem: str) -> str | None:
     have an on-disk filename can recover the pre-sanitized identifier without
     ambiguity when a DOI or manual label contains both ``/`` and ``_``.
     """
-    entry = cache.get(namespace, "sections", sections_key_for_stem(stem), count=False)
+    entry = read_sections_entry(namespace, stem)
     if entry is None:
         return None
     cid = entry.get("canonical_id")
@@ -87,7 +96,7 @@ def rekey_sections(
     destination. Keyed by the source *stem*, which is what the caller found on
     disk. Caller holds the destination's :func:`sections_lock`.
     """
-    entry = cache.get(src_namespace, "sections", sections_key_for_stem(src_stem), count=False)
+    entry = read_sections_entry(src_namespace, src_stem)
     if entry is None or not entry.keys() >= _ENTRY_KEYS:
         return False
 
@@ -137,6 +146,27 @@ def _read_markdown(md_path: Path) -> str | None:
         return None
 
 
+def _put_sections_entry(
+    namespace: str,
+    canonical: str,
+    *,
+    sections: list[dict[str, Any]],
+    detected: bool,
+    checksum: str,
+    mode: str | None,
+) -> dict[str, Any]:
+    """Write a complete 5-key sections index entry and return it."""
+    payload: dict[str, Any] = {
+        "sections": sections,
+        "sections_detected": detected,
+        "markdown_checksum": checksum,
+        "conversion_mode": mode,
+        "canonical_id": canonical,
+    }
+    cache.put(namespace, "sections", sections_key(canonical), payload)
+    return payload
+
+
 async def reparse_sections_locked(
     namespace: str,
     canonical: str,
@@ -176,15 +206,14 @@ async def reparse_sections_locked(
     recorded_mode = cached.get("conversion_mode") if cached is not None else None
 
     sections, detected = await asyncio.to_thread(parse_sections_and_detect, text)
-    payload = {
-        "sections": sections,
-        "sections_detected": detected,
-        "markdown_checksum": current_checksum,
-        "conversion_mode": recorded_mode,
-        "canonical_id": canonical,
-    }
-    cache.put(namespace, "sections", sections_key(canonical), payload)
-    return payload
+    return _put_sections_entry(
+        namespace,
+        canonical,
+        sections=sections,
+        detected=detected,
+        checksum=current_checksum,
+        mode=recorded_mode,
+    )
 
 
 async def get_or_parse_sections(
@@ -236,17 +265,13 @@ def store_markdown_and_index(
         }
 
     sections, detected = parse_sections_and_detect(markdown)
-    cache.put(
+    _put_sections_entry(
         namespace,
-        "sections",
-        sections_key(canonical),
-        {
-            "sections": sections,
-            "sections_detected": detected,
-            "markdown_checksum": checksum_text(markdown),
-            "conversion_mode": mode,
-            "canonical_id": canonical,
-        },
+        canonical,
+        sections=sections,
+        detected=detected,
+        checksum=checksum_text(markdown),
+        mode=mode,
     )
     return {
         "markdown_path": str(md_path),

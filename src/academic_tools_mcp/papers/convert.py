@@ -428,6 +428,35 @@ async def convert_markup(
         )
 
 
+def _failed_meta(mode: ConversionMode, pdf_size_mb: float) -> dict[str, Any]:
+    """Common failure metadata attached to every post-stat conversion error."""
+    return {
+        "retryable": False,
+        "conversion_mode": mode,
+        "pdf_size_mb": round(pdf_size_mb, 1),
+    }
+
+
+def _timeout_error(
+    label: str,
+    env_var: str,
+    timeout: float,
+    pdf_size_mb: float,
+    failed: dict[str, Any],
+) -> dict[str, Any]:
+    """Build a structured timeout error dict preserving the caller's mode wording."""
+    return {
+        "error": (
+            f"{label} timed out after {timeout:.0f}s "
+            f"(PDF: {pdf_size_mb:.1f} MB). "
+            f"Increase {env_var} or set it to 'none' to disable."
+        ),
+        "timed_out": True,
+        "timeout_seconds": timeout,
+        **failed,
+    }
+
+
 async def _convert_fast(
     pdf_path: Path,
     namespace: str,
@@ -449,11 +478,7 @@ async def _convert_fast(
         if cached is not None:
             return _cached_response(md_path, cached)
 
-        failed = {
-            "retryable": False,
-            "conversion_mode": "fast",
-            "pdf_size_mb": round(pdf_size_mb, 1),
-        }
+        failed = _failed_meta("fast", pdf_size_mb)
 
         try:
             cmd = _build_fast_converter_command(pdf_path)
@@ -475,16 +500,13 @@ async def _convert_fast(
             }
 
         if isinstance(outcome, _TimedOut):
-            return {
-                "error": (
-                    f"Fast PDF extraction timed out after {outcome.timeout:.0f}s "
-                    f"(PDF: {pdf_size_mb:.1f} MB). "
-                    "Increase PDF_FAST_CONVERT_TIMEOUT or set it to 'none' to disable."
-                ),
-                "timed_out": True,
-                "timeout_seconds": outcome.timeout,
-                **failed,
-            }
+            return _timeout_error(
+                "Fast PDF extraction",
+                "PDF_FAST_CONVERT_TIMEOUT",
+                outcome.timeout,
+                pdf_size_mb,
+                failed,
+            )
 
         if outcome.returncode != 0:
             # stderr has the diagnostics; stdout is the document channel, empty on failure.
@@ -512,6 +534,85 @@ async def _convert_fast(
         return await asyncio.to_thread(
             _finalize_markdown, namespace, canonical, md_path, markdown, "fast", pdf_size_mb
         )
+
+
+async def _convert_full(
+    pdf_path: Path,
+    namespace: str,
+    canonical: str,
+    md_path: Path,
+    pdf_size_mb: float,
+) -> dict[str, Any]:
+    """Heavy PDF-to-markdown conversion, run under the global single-conversion gate."""
+    # Check-then-acquire is safe: acquiring an uncontended asyncio.Lock returns
+    # without yielding, so nothing can slip between these two statements.
+    if _global_convert_lock.locked():
+        return _busy_error(pdf_size_mb)
+
+    async with _global_convert_lock:
+        global _current_conversion  # noqa: PLW0603 — the gate is process-wide by design
+        _current_conversion = {
+            "namespace": namespace,
+            "canonical": canonical,
+            "started_at": time.monotonic(),
+        }
+        # Bound before the try: the finally reads it even if the first statement raises.
+        extract_dir: Path | None = None
+        try:
+            failed = _failed_meta("full", pdf_size_mb)
+
+            try:
+                extract_dir = _make_extraction_dir(canonical)
+                converter_cmd = _build_converter_command(pdf_path, extract_dir)
+            except (OSError, ConverterTemplateError) as e:
+                # A bad template or an unwritable temp dir — not a converter that failed.
+                return {"error": _setup_error(e), **failed}
+
+            outcome = await _run_command(converter_cmd, _resolve_convert_timeout())
+
+            if isinstance(outcome, _SpawnFailed):
+                return {"error": _setup_error(outcome.error), **failed}
+
+            if isinstance(outcome, _TimedOut):
+                return _timeout_error(
+                    "PDF conversion", "PDF_CONVERT_TIMEOUT", outcome.timeout, pdf_size_mb, failed
+                )
+
+            if outcome.returncode != 0:
+                # Invariant: stderr last, so a chatty stdout can't push the real
+                # error out of the truncated tail.
+                output = _decode(outcome.stdout) + _decode(outcome.stderr)
+                return {
+                    "error": f"PDF conversion failed (exit {outcome.returncode}): {output[-500:]}",
+                    **failed,
+                }
+
+            # Prefer a file named after the PDF, else any .md.
+            stem = pdf_path.stem
+            candidates = _shallowest_first(extract_dir, f"**/{stem}.md") or _shallowest_first(
+                extract_dir, "**/*.md"
+            )
+
+            if not candidates:
+                return {
+                    "error": f"PDF converter produced no markdown output (PDF: {pdf_size_mb:.1f} MB).",
+                    **failed,
+                }
+
+            source_md = candidates[0]
+
+            # One worker hop for read + rewrite + write + parse: a thesis is
+            # megabytes of regex and hashing, and the loop is serving other calls.
+            def _read_and_finalize() -> dict[str, Any]:
+                raw = source_md.read_text(encoding="utf-8")
+                return _finalize_markdown(namespace, canonical, md_path, raw, "full", pdf_size_mb)
+
+            return await asyncio.to_thread(_read_and_finalize)
+        finally:
+            # Every exit path, so a failed conversion can't leak a /tmp dir.
+            if extract_dir is not None:
+                shutil.rmtree(extract_dir, ignore_errors=True)
+            _current_conversion = None
 
 
 async def convert_pdf(
@@ -565,84 +666,4 @@ async def convert_pdf(
 
     if mode == "fast":
         return await _convert_fast(pdf_path, namespace, canonical, md_path, pdf_size_mb)
-
-    # Check-then-acquire is safe: acquiring an uncontended asyncio.Lock returns
-    # without yielding, so nothing can slip between these two statements.
-    if _global_convert_lock.locked():
-        return _busy_error(pdf_size_mb)
-
-    async with _global_convert_lock:
-        global _current_conversion  # noqa: PLW0603 — the gate is process-wide by design
-        _current_conversion = {
-            "namespace": namespace,
-            "canonical": canonical,
-            "started_at": time.monotonic(),
-        }
-        # Bound before the try: the finally reads it even if the first statement raises.
-        extract_dir: Path | None = None
-        try:
-            failed = {
-                "retryable": False,
-                "conversion_mode": "full",
-                "pdf_size_mb": round(pdf_size_mb, 1),
-            }
-
-            try:
-                extract_dir = _make_extraction_dir(canonical)
-                converter_cmd = _build_converter_command(pdf_path, extract_dir)
-            except (OSError, ConverterTemplateError) as e:
-                # A bad template or an unwritable temp dir — not a converter that failed.
-                return {"error": _setup_error(e), **failed}
-
-            outcome = await _run_command(converter_cmd, _resolve_convert_timeout())
-
-            if isinstance(outcome, _SpawnFailed):
-                return {"error": _setup_error(outcome.error), **failed}
-
-            if isinstance(outcome, _TimedOut):
-                return {
-                    "error": (
-                        f"PDF conversion timed out after {outcome.timeout:.0f}s "
-                        f"(PDF: {pdf_size_mb:.1f} MB). "
-                        "Increase PDF_CONVERT_TIMEOUT or set it to 'none' to disable."
-                    ),
-                    "timed_out": True,
-                    "timeout_seconds": outcome.timeout,
-                    **failed,
-                }
-
-            if outcome.returncode != 0:
-                # Invariant: stderr last, so a chatty stdout can't push the real
-                # error out of the truncated tail.
-                output = _decode(outcome.stdout) + _decode(outcome.stderr)
-                return {
-                    "error": f"PDF conversion failed (exit {outcome.returncode}): {output[-500:]}",
-                    **failed,
-                }
-
-            # Prefer a file named after the PDF, else any .md.
-            stem = pdf_path.stem
-            candidates = _shallowest_first(extract_dir, f"**/{stem}.md") or _shallowest_first(
-                extract_dir, "**/*.md"
-            )
-
-            if not candidates:
-                return {
-                    "error": f"PDF converter produced no markdown output (PDF: {pdf_size_mb:.1f} MB).",
-                    **failed,
-                }
-
-            source_md = candidates[0]
-
-            # One worker hop for read + rewrite + write + parse: a thesis is
-            # megabytes of regex and hashing, and the loop is serving other calls.
-            def _read_and_finalize() -> dict[str, Any]:
-                raw = source_md.read_text(encoding="utf-8")
-                return _finalize_markdown(namespace, canonical, md_path, raw, "full", pdf_size_mb)
-
-            return await asyncio.to_thread(_read_and_finalize)
-        finally:
-            # Every exit path, so a failed conversion can't leak a /tmp dir.
-            if extract_dir is not None:
-                shutil.rmtree(extract_dir, ignore_errors=True)
-            _current_conversion = None
+    return await _convert_full(pdf_path, namespace, canonical, md_path, pdf_size_mb)
