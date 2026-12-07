@@ -136,133 +136,81 @@ class TestSearchAuthorCount:
         assert result["result_count"] == 1
 
     @pytest.mark.asyncio
-    async def test_search_crossref_date_parts_none(self, monkeypatch):
-        # Malformed Crossref record: date-parts present but null. Must not
-        # crash (TypeError on None[0]) — degrade to year=None.
+    @pytest.mark.parametrize(
+        ("item", "expected"),
+        [
+            pytest.param(
+                {
+                    "DOI": "10.1234/x",
+                    "title": ["Null date-parts"],
+                    "published-online": {"date-parts": None},
+                },
+                {"year": None},
+                id="date_parts_none",
+            ),
+            pytest.param(
+                {
+                    "DOI": "10.1234/x",
+                    "title": ["Empty date-parts"],
+                    "published-print": {"date-parts": []},
+                },
+                {"year": None},
+                id="date_parts_empty",
+            ),
+            pytest.param(
+                {
+                    "DOI": "10.1101/2024.05.01.123",
+                    "title": ["A preprint"],
+                    "author": [{"given": "Jane", "family": "Doe"}],
+                    "posted": {"date-parts": [[2024, 5]]},
+                },
+                {"year": 2024},
+                id="year_from_posted",
+            ),
+            pytest.param(
+                {
+                    "DOI": "10.1234/x",
+                    "title": ["Big collaboration paper"],
+                    "author": [{"name": "The ATLAS Collaboration"}],
+                    "published-online": {"date-parts": [[2023]]},
+                },
+                {"first_author": "The ATLAS Collaboration", "author_count": 1},
+                id="org_first_author",
+            ),
+            pytest.param(
+                {
+                    "DOI": "10.1234/x",
+                    "title": ["Some title"],
+                    "author": [
+                        {"given": "Jane", "family": "Doe"},
+                        {"given": "John", "family": "Roe"},
+                        {"given": "Alice", "family": "Smith"},
+                    ],
+                    "published-online": {"date-parts": [[2023]]},
+                },
+                {"first_author": "Jane Doe", "author_count": 3},
+                id="author_count",
+            ),
+            pytest.param(
+                {
+                    "DOI": "10.1234/x",
+                    "title": ["No-author edge case"],
+                    "published-online": {"date-parts": [[2023]]},
+                },
+                {"first_author": None, "author_count": 0},
+                id="missing_author_field",
+            ),
+        ],
+    )
+    async def test_search_crossref_item_shaping(self, monkeypatch, item, expected):
         async def fake_search(bibliographic, year=None, rows=5):
-            return {
-                "items": [
-                    {
-                        "DOI": "10.1234/x",
-                        "title": ["Null date-parts"],
-                        "published-online": {"date-parts": None},
-                    }
-                ],
-            }
+            return {"items": [item]}
 
         monkeypatch.setattr(crossref, "search_works", fake_search)
 
-        result = await server.search_crossref_by_title("anything")
-        assert result["results"][0]["year"] is None
-
-    @pytest.mark.asyncio
-    async def test_search_crossref_date_parts_empty(self, monkeypatch):
-        # Malformed Crossref record: date-parts is an empty list. Must not
-        # crash (IndexError on [][0]) — degrade to year=None.
-        async def fake_search(bibliographic, year=None, rows=5):
-            return {
-                "items": [
-                    {
-                        "DOI": "10.1234/x",
-                        "title": ["Empty date-parts"],
-                        "published-print": {"date-parts": []},
-                    }
-                ],
-            }
-
-        monkeypatch.setattr(crossref, "search_works", fake_search)
-
-        result = await server.search_crossref_by_title("anything")
-        assert result["results"][0]["year"] is None
-
-    @pytest.mark.asyncio
-    async def test_search_crossref_year_from_posted(self, monkeypatch):
-        # bioRxiv/preprint records carry their date under `posted`, not
-        # published-print/-online. The de-facto bioRxiv search must still
-        # surface the year.
-        async def fake_search(bibliographic, year=None, rows=5):
-            return {
-                "items": [
-                    {
-                        "DOI": "10.1101/2024.05.01.123",
-                        "title": ["A preprint"],
-                        "author": [{"given": "Jane", "family": "Doe"}],
-                        "posted": {"date-parts": [[2024, 5]]},
-                    }
-                ],
-            }
-
-        monkeypatch.setattr(crossref, "search_works", fake_search)
-
-        result = await server.search_crossref_by_title("anything")
-        assert result["results"][0]["year"] == 2024
-
-    @pytest.mark.asyncio
-    async def test_search_crossref_org_first_author(self, monkeypatch):
-        # Consortium authors carry a `name` field with no given/family.
-        # first_author must surface it instead of dropping to None.
-        async def fake_search(bibliographic, year=None, rows=5):
-            return {
-                "items": [
-                    {
-                        "DOI": "10.1234/x",
-                        "title": ["Big collaboration paper"],
-                        "author": [{"name": "The ATLAS Collaboration"}],
-                        "published-online": {"date-parts": [[2023]]},
-                    }
-                ],
-            }
-
-        monkeypatch.setattr(crossref, "search_works", fake_search)
-
-        result = await server.search_crossref_by_title("anything")
-        assert result["results"][0]["first_author"] == "The ATLAS Collaboration"
-        assert result["results"][0]["author_count"] == 1
-
-    @pytest.mark.asyncio
-    async def test_search_crossref_by_title_includes_author_count(self, monkeypatch):
-        async def fake_search(bibliographic, year=None, rows=5):
-            return {
-                "items": [
-                    {
-                        "DOI": "10.1234/x",
-                        "title": ["Some title"],
-                        "author": [
-                            {"given": "Jane", "family": "Doe"},
-                            {"given": "John", "family": "Roe"},
-                            {"given": "Alice", "family": "Smith"},
-                        ],
-                        "published-online": {"date-parts": [[2023]]},
-                    }
-                ],
-            }
-
-        monkeypatch.setattr(crossref, "search_works", fake_search)
-
-        result = await server.search_crossref_by_title("anything")
-        assert result["results"][0]["author_count"] == 3
-        assert result["results"][0]["first_author"] == "Jane Doe"
-
-    @pytest.mark.asyncio
-    async def test_search_crossref_missing_author_field(self, monkeypatch):
-        # Some Crossref records omit the author array entirely. The
-        # slim tool must report 0 instead of NoneType / KeyError.
-        async def fake_search(bibliographic, year=None, rows=5):
-            return {
-                "items": [
-                    {
-                        "DOI": "10.1234/x",
-                        "title": ["No-author edge case"],
-                        "published-online": {"date-parts": [[2023]]},
-                    }
-                ],
-            }
-
-        monkeypatch.setattr(crossref, "search_works", fake_search)
-
-        result = await server.search_crossref_by_title("anything")
-        assert result["results"][0]["author_count"] == 0
-        assert result["results"][0]["first_author"] is None
+        hit = (await server.search_crossref_by_title("anything"))["results"][0]
+        for key, value in expected.items():
+            assert hit[key] == value
 
 
 class TestSearchParameterThreading:

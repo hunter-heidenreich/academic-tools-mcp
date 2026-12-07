@@ -12,7 +12,7 @@ import pytest
 
 from academic_tools_mcp import server
 from academic_tools_mcp.providers import arxiv, biorxiv, crossref, openalex
-from academic_tools_mcp.tools import formatting
+from tests.helpers.provider_fakes import make_crossref_work, stub_async
 
 
 # A canonical OpenAlex 404 error dict, as get_work now produces it.
@@ -21,14 +21,7 @@ def _openalex_404(doi):
 
 
 # A representative raw Crossref work object (the API's `message`).
-_CROSSREF_WORK = {
-    "DOI": "10.1162/tacl_a_99999",
-    "title": ["A Brand New Paper Not Yet In OpenAlex"],
-    "container-title": ["Transactions of the ACL"],
-    "type": "journal-article",
-    "language": "en",
-    "issued": {"date-parts": [[2026, 5]]},
-}
+_CROSSREF_WORK = make_crossref_work()
 
 
 class TestCrossrefFallbackOn404:
@@ -127,112 +120,6 @@ class TestCrossrefFallbackOn404:
         assert "No work found for DOI" in result["error"]
 
 
-class TestFormatCrossrefMetadata:
-    """Field-mapping unit tests for the Crossref → unified-shape formatter."""
-
-    def test_maps_list_fields_and_date(self):
-        result = formatting.format_crossref_metadata(_CROSSREF_WORK, "10.1162/tacl_a_99999")
-        assert result["_source"] == "crossref"
-        assert result["_canonical_id"] == "10.1162/tacl_a_99999"
-        assert result["title"] == "A Brand New Paper Not Yet In OpenAlex"
-        assert result["venue"] == "Transactions of the ACL"
-        assert result["doi"] == "10.1162/tacl_a_99999"
-        assert result["publication_year"] == 2026
-        assert result["publication_date"] == "2026-05"
-        assert result["language"] == "en"
-
-    def test_full_date_parts_yield_iso_day(self):
-        work = {"title": ["X"], "issued": {"date-parts": [[2025, 3, 7]]}}
-        result = formatting.format_crossref_metadata(work, "10.1/x")
-        assert result["publication_year"] == 2025
-        assert result["publication_date"] == "2025-03-07"
-
-    def test_year_only_date_parts(self):
-        work = {"title": ["X"], "issued": {"date-parts": [[2019]]}}
-        result = formatting.format_crossref_metadata(work, "10.1/x")
-        assert result["publication_year"] == 2019
-        assert result["publication_date"] == "2019"
-
-    def test_falls_back_to_published_online_when_issued_missing(self):
-        work = {"title": ["X"], "published-online": {"date-parts": [[2022, 11]]}}
-        result = formatting.format_crossref_metadata(work, "10.1/x")
-        assert result["publication_year"] == 2022
-        assert result["publication_date"] == "2022-11"
-
-    def test_missing_dates_are_none(self):
-        work = {"title": ["X"]}
-        result = formatting.format_crossref_metadata(work, "10.1/x")
-        assert result["publication_year"] is None
-        assert result["publication_date"] is None
-
-    def test_oa_fields_always_null(self):
-        result = formatting.format_crossref_metadata(_CROSSREF_WORK, "10.1/x")
-        assert result["pmid"] is None
-        assert result["arxiv_id"] is None
-        assert result["is_oa"] is None
-        assert result["oa_status"] is None
-        assert result["oa_url"] is None
-        assert result["pdf_url"] is None
-
-    def test_empty_title_list_is_none(self):
-        work = {"title": [], "container-title": []}
-        result = formatting.format_crossref_metadata(work, "10.1/x")
-        assert result["title"] is None
-        assert result["venue"] is None
-
-    def test_posted_only_date_yields_year(self):
-        # Preprint-only Crossref records carry just `posted` (no issued /
-        # published-*). The date walk must include it, or a non-arXiv/bioRxiv
-        # preprint DOI reached via fallback_crossref returns year=None.
-        work = {"title": ["A Preprint"], "posted": {"date-parts": [[2025, 11, 3]]}}
-        result = formatting.format_crossref_metadata(work, "10.1/x")
-        assert result["publication_year"] == 2025
-        assert result["publication_date"] == "2025-11-03"
-
-    def test_issued_preferred_over_posted(self):
-        # When both a formal `issued` date and a preprint `posted` date are
-        # present, the canonical (issued) date wins.
-        work = {
-            "title": ["X"],
-            "issued": {"date-parts": [[2024, 6]]},
-            "posted": {"date-parts": [[2023, 1]]},
-        }
-        result = formatting.format_crossref_metadata(work, "10.1/x")
-        assert result["publication_year"] == 2024
-        assert result["publication_date"] == "2024-06"
-
-
-class TestCrossrefDateHelper:
-    """Unit coverage for the shared app.crossref_date helper (used by both
-    paper.py metadata formatting and search.py year extraction, so the two
-    can't drift on whether `posted` counts)."""
-
-    def test_reads_posted(self):
-        from academic_tools_mcp.app import crossref_date
-
-        assert crossref_date({"posted": {"date-parts": [[2025, 11, 3]]}}) == (
-            2025,
-            "2025-11-03",
-        )
-
-    def test_issued_wins_over_posted(self):
-        from academic_tools_mcp.app import crossref_date
-
-        work = {"issued": {"date-parts": [[2024]]}, "posted": {"date-parts": [[2023]]}}
-        assert crossref_date(work) == (2024, "2024")
-
-    def test_guards_malformed_date_parts(self):
-        from academic_tools_mcp.app import crossref_date
-
-        assert crossref_date({"issued": {"date-parts": None}}) == (None, None)
-        assert crossref_date({"issued": {"date-parts": []}}) == (None, None)
-        assert crossref_date({"issued": {"date-parts": [[None]]}}) == (None, None)
-        assert crossref_date({"issued": {"date-parts": [[True, False, True]]}}) == (None, None)
-        assert crossref_date({"issued": {"date-parts": [[2024, True, 3]]}}) == (2024, "2024")
-        assert crossref_date({"issued": {"date-parts": [[2024, 5, False]]}}) == (2024, "2024-05")
-        assert crossref_date({}) == (None, None)
-
-
 class TestFallbackHonoursForceRefresh:
     """``fallback_crossref`` exists for brand-new DOIs — exactly where a stale
     cached Crossref record is most likely and least useful. The call site
@@ -306,15 +193,13 @@ _CROSSREF_FULL = {
 
 def _stub_404_then_crossref(monkeypatch, work=None):
     """OpenAlex answers a definitive 404; Crossref answers with *work*."""
-
-    async def fake_openalex(doi, **kwargs):
-        return _openalex_404(doi)
-
-    async def fake_crossref(doi, **kwargs):
-        return dict(work if work is not None else _CROSSREF_FULL)
-
-    monkeypatch.setattr(openalex, "get_work", fake_openalex)
-    monkeypatch.setattr(crossref, "get_work", fake_crossref)
+    stub_async(monkeypatch, openalex, "get_work", lambda doi, **kw: _openalex_404(doi))
+    stub_async(
+        monkeypatch,
+        crossref,
+        "get_work",
+        work if work is not None else _CROSSREF_FULL,
+    )
 
 
 class TestFallbackReachesAllFourTools:
@@ -549,23 +434,3 @@ class TestFallbackIsOpenalexOnly:
         assert calls == []
         assert result.get("_source") != "crossref"
         assert result["not_found"] is True
-
-
-class TestCrossrefCitedByCount:
-    """Crossref keeps the same number under its own name, `is-referenced-by-count`."""
-
-    def test_reads_crossrefs_own_counter(self):
-        work = {"title": ["X"], "is-referenced-by-count": 868}
-        assert formatting.format_crossref_metadata(work, "10.1/x")["cited_by_count"] == 868
-
-    def test_absent_is_none(self):
-        assert (
-            formatting.format_crossref_metadata({"title": ["X"]}, "10.1/x")["cited_by_count"]
-            is None
-        )
-
-    @pytest.mark.parametrize("value", ["868", None, {}, [], 8.5, True, False])
-    def test_a_non_int_degrades_to_none(self, value):
-        """Nothing below a Crossref item is typed, so the value is guarded, not trusted."""
-        work = {"title": ["X"], "is-referenced-by-count": value}
-        assert formatting.format_crossref_metadata(work, "10.1/x")["cited_by_count"] is None

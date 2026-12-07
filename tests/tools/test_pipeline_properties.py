@@ -37,20 +37,14 @@ from tests.helpers.conversion_fakes import (
     seed_index as _seed_index,
     seed_markdown as _seed_markdown,
 )
+from tests.helpers.strategies import json_values
 from tests.test_corpus_properties import identifiers
 from tests.util.test_doinorm_properties import generic_dois
 
 _SETTINGS = settings(max_examples=100, suppress_health_check=[HealthCheck.function_scoped_fixture])
 _FEW = settings(max_examples=25, suppress_health_check=[HealthCheck.function_scoped_fixture])
 
-# Arbitrary JSON, for the payloads no upstream contract promises not to send.
-_json_values = st.recursive(
-    st.none() | st.booleans() | st.integers() | st.floats(allow_nan=False) | st.text(max_size=8),
-    lambda children: (
-        st.lists(children, max_size=3) | st.dictionaries(st.text(max_size=6), children, max_size=3)
-    ),
-    max_leaves=8,
-)
+_json_values = json_values()
 _payloads = st.dictionaries(st.text(max_size=6), _json_values, max_size=6)
 
 # The domain the MCP boundary admits: SECTION_MAX_CHARS is `ge=1`, capped at
