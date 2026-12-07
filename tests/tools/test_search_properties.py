@@ -35,20 +35,14 @@ from academic_tools_mcp import corpus, manual, server
 from academic_tools_mcp.providers import arxiv, crossref, openalex, wikipedia
 from academic_tools_mcp.store import stems
 from academic_tools_mcp.tools import search
+from tests.helpers.strategies import json_values
 from tests.test_corpus_properties import identifiers
 
 _SETTINGS = settings(max_examples=100, suppress_health_check=[HealthCheck.function_scoped_fixture])
 # For the properties that drive several tool calls per example.
 _FEW = settings(max_examples=25, suppress_health_check=[HealthCheck.function_scoped_fixture])
 
-# Arbitrary JSON, for the bodies no upstream contract promises not to send.
-_json_values = st.recursive(
-    st.none() | st.booleans() | st.integers() | st.floats(allow_nan=False) | st.text(max_size=8),
-    lambda children: (
-        st.lists(children, max_size=3) | st.dictionaries(st.text(max_size=6), children, max_size=3)
-    ),
-    max_leaves=8,
-)
+_json_values = json_values()
 
 # The recognized author keys plus noise. Sampling these rather than free text is
 # what gives the strategy teeth: a dictionary over arbitrary keys almost never

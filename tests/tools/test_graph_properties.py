@@ -24,18 +24,12 @@ from hypothesis import given, settings, strategies as st
 from academic_tools_mcp import app
 from academic_tools_mcp.tools import graph
 from academic_tools_mcp.util import doinorm
+from tests.helpers.strategies import json_values
 from tests.util.test_doinorm_properties import dois
 
 _SETTINGS = settings(max_examples=100)
 
-# Arbitrary JSON, for the bodies no upstream contract promises not to send.
-_json_values = st.recursive(
-    st.none() | st.booleans() | st.integers() | st.floats(allow_nan=False) | st.text(max_size=8),
-    lambda children: (
-        st.lists(children, max_size=3) | st.dictionaries(st.text(max_size=6), children, max_size=3)
-    ),
-    max_leaves=8,
-)
+_json_values = json_values()
 
 # The domain the MCP boundary actually admits: PAGE is `ge=1`, PAGE_SIZE is
 # `ge=1, le=50`. Sampling outside it would test branches an agent cannot reach.
