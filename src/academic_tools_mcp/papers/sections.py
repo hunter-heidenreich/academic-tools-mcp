@@ -98,7 +98,7 @@ def has_detected_sections(markdown: str) -> bool:
     A document with none collapses to one synthetic "Preamble", indistinguishable
     from a paper that genuinely has one section unless the caller is told.
     """
-    return _FIRST_SECTION_HEADING_RE.search(markdown) is not None
+    return first_section_heading(markdown) is not None
 
 
 def first_section_heading(markdown: str) -> str | None:
@@ -317,6 +317,15 @@ def _slice_text(full_content: str, *, offset: int, max_chars: int, kind: str) ->
     }
 
 
+def _validate_slice_args(offset: int, max_chars: int) -> dict[str, Any] | None:
+    """Validate paging bounds shared by section and full-document readers."""
+    if max_chars <= 0:
+        return {"error": f"max_chars must be positive, got {max_chars}"}
+    if offset < 0:
+        return {"error": f"offset must be non-negative, got {offset}"}
+    return None
+
+
 def get_section_content(
     markdown: str,
     section: int | str,
@@ -340,10 +349,8 @@ def get_section_content(
         describe the full section, not the slice. On error: ``{"error": ...}``, which
         lists the available titles for an unknown section name.
     """
-    if max_chars <= 0:
-        return {"error": f"max_chars must be positive, got {max_chars}"}
-    if offset < 0:
-        return {"error": f"offset must be non-negative, got {offset}"}
+    if err := _validate_slice_args(offset, max_chars):
+        return err
 
     lines, spans, _ = _scan(markdown)
 
@@ -395,10 +402,8 @@ def get_markdown_content(
         ``total_chars`` describe the full document, not the slice. On error:
         ``{"error": ...}``.
     """
-    if max_chars <= 0:
-        return {"error": f"max_chars must be positive, got {max_chars}"}
-    if offset < 0:
-        return {"error": f"offset must be non-negative, got {offset}"}
+    if err := _validate_slice_args(offset, max_chars):
+        return err
 
     _, spans, _ = _scan(markdown)
     if not spans:

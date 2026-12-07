@@ -11,12 +11,12 @@ from typing import Any
 _PDF_MAGIC = b"%PDF-"
 
 # Readers scan a prefix, not byte 0; a BOM or stray leading bytes is still a PDF.
-_PDF_HEADER_SEARCH_BYTES = 1024
+PDF_HEADER_SEARCH_BYTES = 1024
 
 
 def has_pdf_magic(head: bytes) -> bool:
     """Whether ``head`` opens a PDF, within the slack a real reader allows."""
-    return _PDF_MAGIC in head[:_PDF_HEADER_SEARCH_BYTES]
+    return _PDF_MAGIC in head[:PDF_HEADER_SEARCH_BYTES]
 
 
 def is_usable_pdf(path: Path) -> bool:
@@ -33,7 +33,7 @@ def is_usable_pdf(path: Path) -> bool:
         if path.stat().st_size == 0:
             return False
         with path.open("rb") as f:
-            return has_pdf_magic(f.read(_PDF_HEADER_SEARCH_BYTES))
+            return has_pdf_magic(f.read(PDF_HEADER_SEARCH_BYTES))
     except OSError:
         return False
 

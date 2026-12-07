@@ -6,7 +6,7 @@ from typing import Any
 
 from .providers import arxiv, crossref
 from .util import doinorm
-from .util.jsonshape import as_dict as _dict, as_str as _str
+from .util.jsonshape import as_dict as _dict, as_int, as_str as _str, str_list
 from .util.textnorm import fold
 
 # OpenAlex's `type` vocabulary (not Crossref's); anything unlisted falls to
@@ -168,14 +168,19 @@ def _biblio_scalar(value: Any) -> str:
     """A biblio field (volume, issue, page) as a string, dropping non-scalars."""
     if isinstance(value, str):
         return value
-    if isinstance(value, int) and not isinstance(value, bool) and value:
-        return str(value)
+    if (num := as_int(value)) is not None and num:
+        return str(num)
     return ""
 
 
 def _author_display_name(authorship: Any) -> str:
     """Display name out of an OpenAlex authorship, which nulls keys it lacks."""
     return _str(_dict(_dict(authorship).get("author")).get("display_name"))
+
+
+def _flat_author_name(author: Any) -> str:
+    """Display name out of a flat ``{"name": ...}`` author/editor dict."""
+    return _str(_dict(author).get("name"))
 
 
 def _key_year(value: Any) -> str:
@@ -189,30 +194,30 @@ def _year_from_date(paper: dict[str, Any], field: str) -> str:
     return _key_year(_str(paper.get(field))[:4])
 
 
+def _build_key(first_author: str, year: str, title: str) -> str:
+    """Assemble a BibTeX citation key from pre-extracted ``(first_author, year, title)``."""
+    last_name = _extract_last_name(first_author) if first_author else "unknown"
+    return f"{last_name}{year}{_first_key_word(title)}"
+
+
 def _generate_key(work: dict[str, Any]) -> str:
     """Generate a BibTeX citation key like 'vantilborg2022exposing'."""
     authorships = work.get("authorships")
-    last_name = (
-        _extract_last_name(_author_display_name(authorships[0]))
+    first_author = (
+        _author_display_name(authorships[0])
         if isinstance(authorships, list) and authorships
-        else "unknown"
+        else ""
     )
-    year = _key_year(work.get("publication_year"))
-    first_word = _first_key_word(_str(work.get("title")))
-    return f"{last_name}{year}{first_word}"
+    return _build_key(
+        first_author, _key_year(work.get("publication_year")), _str(work.get("title"))
+    )
 
 
 def _flat_key(paper: dict[str, Any], date_field: str) -> str:
     """Citation key for a provider with a flat author list (arXiv, bioRxiv)."""
     authors = paper.get("authors")
-    last_name = (
-        _extract_last_name(_str(_dict(authors[0]).get("name")))
-        if isinstance(authors, list) and authors
-        else "unknown"
-    )
-    year = _year_from_date(paper, date_field)
-    first_word = _first_key_word(_str(paper.get("title")))
-    return f"{last_name}{year}{first_word}"
+    first_author = _flat_author_name(authors[0]) if isinstance(authors, list) and authors else ""
+    return _build_key(first_author, _year_from_date(paper, date_field), _str(paper.get("title")))
 
 
 def _format_one_name(display_name: str) -> str:
@@ -248,7 +253,7 @@ def _format_flat_authors_bibtex(authors: Any) -> str:
     """Format arXiv/bioRxiv authors, stored flat as ``{"name": "First Last"}``."""
     if not isinstance(authors, list):
         return ""
-    return _format_names(authors, lambda a: _str(_dict(a).get("name")))
+    return _format_names(authors, _flat_author_name)
 
 
 # One `str.translate` pass: chained replaces would eat the braces
@@ -333,6 +338,44 @@ def _add_doi(fields: list[tuple[str, str]], name: str, value: str) -> None:
         fields.append((name, f"{{{_escape_doi(value)}}}"))
 
 
+def _add_venue(
+    fields: list[tuple[str, str]],
+    entry_type: str,
+    venue: str,
+    *,
+    school: str = "",
+    institution: str = "",
+) -> None:
+    """Append the venue field matching ``entry_type`` (journal / booktitle / school / institution)."""
+    if entry_type == "article":
+        _add_escaped(fields, "journal", venue)
+    elif entry_type in ("inproceedings", "incollection"):
+        _add_escaped(fields, "booktitle", venue)
+    elif entry_type == "phdthesis":
+        _add_escaped(fields, "school", school)
+    elif entry_type == "techreport":
+        _add_escaped(fields, "institution", institution or venue)
+
+
+def _add_arxiv_eprint(fields: list[tuple[str, str]], eprint: str) -> None:
+    """Append ``eprint`` and ``archiveprefix={arXiv}`` when *eprint* is non-empty."""
+    if eprint:
+        _add_doi(fields, "eprint", eprint)
+        fields.append(("archiveprefix", "{arXiv}"))
+
+
+def _add_preprint_locator(
+    fields: list[tuple[str, str]], doi: str, *, fallback_url: str = ""
+) -> None:
+    """Append the best preprint locator: arXiv eprint, DOI resolver URL, or *fallback_url*."""
+    if eprint := _arxiv_eprint_from_doi(doi):
+        _add_arxiv_eprint(fields, eprint)
+    elif doi:
+        fields.append(_url_field(f"https://doi.org/{doi}"))
+    elif fallback_url:
+        fields.append(_url_field(fallback_url))
+
+
 def _render_entry(entry_type: str, key: str, fields: list[tuple[str, str]]) -> str:
     """Assemble ``@type{key, ...}`` — the one formatting site. Values arrive brace-delimited."""
     body = ",\n".join(f"  {name}={value}" for name, value in fields)
@@ -344,10 +387,11 @@ def generate_bibtex(work: dict[str, Any]) -> str:
     work_type = _str(work.get("type"))
     entry_type = _TYPE_MAP.get(work_type, "misc")
 
-    key = _generate_key(work)
     authorships_raw = work.get("authorships")
     authorships = authorships_raw if isinstance(authorships_raw, list) else []
+    title = _str(work.get("title"))
     year = _key_year(work.get("publication_year"))
+    key = _build_key(_author_display_name(authorships[0]) if authorships else "", year, title)
     # OpenAlex's DOI is a resolver URL, http or https — a local prefix strip
     # would emit `doi={http://doi.org/...}`.
     doi = doinorm.normalize(_str(work.get("doi")))
@@ -357,16 +401,12 @@ def generate_bibtex(work: dict[str, Any]) -> str:
     venue_name = _str(source.get("display_name"))
     publisher = _str(source.get("host_organization_name"))
 
-    fields: list[tuple[str, str]] = [_title_field(_str(work.get("title")))]
+    fields: list[tuple[str, str]] = [_title_field(title)]
     _add_braced(fields, "author", _format_authors_bibtex(authorships))
 
-    if entry_type == "article":
-        _add_escaped(fields, "journal", venue_name)
-    elif entry_type in ("inproceedings", "incollection"):
-        _add_escaped(fields, "booktitle", venue_name)
-    elif entry_type == "phdthesis":
-        # Shape-guarded at both levels: OpenAlex's tree carries a null or wrong-shaped element.
-        school = next(
+    # Shape-guarded at both levels: OpenAlex's tree carries a null or wrong-shaped element.
+    school = (
+        next(
             (
                 name
                 for a in authorships
@@ -376,9 +416,10 @@ def generate_bibtex(work: dict[str, Any]) -> str:
             ),
             "",
         )
-        _add_escaped(fields, "school", school)
-    elif entry_type == "techreport":
-        _add_escaped(fields, "institution", venue_name)
+        if entry_type == "phdthesis"
+        else ""
+    )
+    _add_venue(fields, entry_type, venue_name, school=school)
 
     # biblio values arrive as freeform strings, occasionally as numbers.
     _add_escaped(fields, "volume", _biblio_scalar(biblio.get("volume")))
@@ -396,21 +437,20 @@ def generate_bibtex(work: dict[str, Any]) -> str:
     # arXiv DOI -> eprint; else a resolver URL, then the OpenAlex landing page,
     # then no URL field at all — never a bare \url{}.
     if work_type == "preprint":
-        if eprint := _arxiv_eprint_from_doi(doi):
-            _add_doi(fields, "eprint", eprint)
-            fields.append(("archiveprefix", "{arXiv}"))
-        elif doi:
-            fields.append(_url_field(f"https://doi.org/{doi}"))
-        elif landing_page := _str(_dict(work.get("ids")).get("openalex")):
-            fields.append(_url_field(landing_page))
+        _add_preprint_locator(
+            fields, doi, fallback_url=_str(_dict(work.get("ids")).get("openalex"))
+        )
 
     return _render_entry(entry_type, key, fields)
 
 
 def generate_arxiv_bibtex(paper: dict[str, Any]) -> str:
     """Generate a BibTeX entry from a parsed arXiv paper dict."""
-    key = _flat_key(paper, "published")
+    authors_raw = paper.get("authors")
+    authors = authors_raw if isinstance(authors_raw, list) else []
+    title = _str(paper.get("title"))
     year = _year_from_date(paper, "published")
+    key = _build_key(_flat_author_name(authors[0]) if authors else "", year, title)
     journal_ref = _str(paper.get("journal_ref"))
     doi = doinorm.normalize(_str(paper.get("doi")))
 
@@ -418,13 +458,11 @@ def generate_arxiv_bibtex(paper: dict[str, Any]) -> str:
     # The id may be a URL or already bare; case survives for old-style ids.
     eprint_id = arxiv.strip_version(arxiv.id_from_entry(paper))
 
-    fields: list[tuple[str, str]] = [_title_field(_str(paper.get("title")))]
-    _add_braced(fields, "author", _format_flat_authors_bibtex(paper.get("authors")))
+    fields: list[tuple[str, str]] = [_title_field(title)]
+    _add_braced(fields, "author", _format_flat_authors_bibtex(authors))
     _add_escaped(fields, "journal", journal_ref)
     _add_braced(fields, "year", year)
-    if eprint_id:
-        _add_doi(fields, "eprint", eprint_id)
-        fields.append(("archiveprefix", "{arXiv}"))
+    _add_arxiv_eprint(fields, eprint_id)
     _add_doi(fields, "primaryclass", _str(paper.get("primary_category")))
     _add_doi(fields, "doi", doi)
 
@@ -442,13 +480,16 @@ def generate_biorxiv_bibtex(paper: dict[str, Any]) -> str:
     published_doi = doinorm.normalize(_str(paper.get("published_doi")))
     server = _str(paper.get("server")) or "biorxiv"
 
+    authors_raw = paper.get("authors")
+    authors = authors_raw if isinstance(authors_raw, list) else []
+    title = _str(paper.get("title"))
     entry_type = "article" if published_doi else "misc"
     date_field = "published_date" if published_doi and _str(paper.get("published_date")) else "date"
-    key = _flat_key(paper, date_field)
     year = _year_from_date(paper, date_field)
+    key = _build_key(_flat_author_name(authors[0]) if authors else "", year, title)
 
-    fields: list[tuple[str, str]] = [_title_field(_str(paper.get("title")))]
-    _add_braced(fields, "author", _format_flat_authors_bibtex(paper.get("authors")))
+    fields: list[tuple[str, str]] = [_title_field(title)]
+    _add_braced(fields, "author", _format_flat_authors_bibtex(authors))
     if published_doi:
         _add_escaped(fields, "journal", _str(paper.get("published_journal")))
         _add_doi(fields, "doi", published_doi)
@@ -503,16 +544,16 @@ def _crossref_first(value: Any) -> str:
     """
     if isinstance(value, str):
         return value
-    if isinstance(value, list):
-        return next((v for v in value if isinstance(v, str) and v), "")
-    return ""
+    strs = str_list(value)
+    return strs[0] if strs else ""
 
 
 def _pages(page: Any) -> str:
     """A freeform page string as a BibTeX range, ``""`` for none."""
-    if not isinstance(page, str) or not page.strip():
+    text = _str(page)
+    if not text.strip():
         return ""
-    escaped = _escape_bibtex(page)
+    escaped = _escape_bibtex(text)
     if m := _PAGE_RANGE_RE.match(escaped):
         return f"{m.group(1)}--{m.group(2)}"
     return escaped
@@ -525,33 +566,26 @@ def generate_crossref_bibtex(work: dict[str, Any], *, year: Any = None) -> str:
     ``year`` is an argument rather than read here: the date walk is single-homed
     in ``app.crossref_date``, a layer above this module.
     """
-    work_type = work.get("type")
-    entry_type = _CROSSREF_TYPE_MAP.get(work_type, "misc") if isinstance(work_type, str) else "misc"
+    work_type = _str(work.get("type"))
+    entry_type = _CROSSREF_TYPE_MAP.get(work_type, "misc")
 
     authors_raw = work.get("author")
     authors_list = authors_raw if isinstance(authors_raw, list) else []
     title = _crossref_first(work.get("title"))
     first_name = crossref.author_name(authors_list[0]) if authors_list else ""
     year_token = _key_year(year)
-    key = f"{_extract_last_name(first_name) if first_name else 'unknown'}"
-    key += f"{year_token}{_first_key_word(title)}"
+    key = _build_key(first_name, year_token, title)
 
-    doi = doinorm.normalize(work.get("DOI") or "" if isinstance(work.get("DOI"), str) else "")
+    doi = doinorm.normalize(_str(work.get("DOI")))
     venue = _crossref_first(work.get("container-title"))
     # Guarded once: it feeds two fields, and `_escape_bibtex` raises on a non-string.
-    publisher = work["publisher"] if isinstance(work.get("publisher"), str) else ""
+    publisher = _str(work.get("publisher"))
 
     fields: list[tuple[str, str]] = [_title_field(title)]
     _add_braced(fields, "author", _format_names(authors_list, crossref.author_name))
 
-    if entry_type == "article":
-        _add_escaped(fields, "journal", venue)
-    elif entry_type in ("inproceedings", "incollection"):
-        _add_escaped(fields, "booktitle", venue)
-    elif entry_type == "phdthesis":
-        _add_escaped(fields, "school", crossref.institution_name(work.get("institution")))
-    elif entry_type == "techreport":
-        _add_escaped(fields, "institution", venue or publisher)
+    school = crossref.institution_name(work.get("institution")) if entry_type == "phdthesis" else ""
+    _add_venue(fields, entry_type, venue, school=school, institution=venue or publisher)
 
     # Crossref's volume/issue are freeform strings; escaped like any other value.
     _add_escaped(fields, "volume", _str(work.get("volume")))
@@ -564,11 +598,7 @@ def generate_crossref_bibtex(work: dict[str, Any], *, year: Any = None) -> str:
     # Keys on the work type, as `generate_bibtex` does: a preprint has no venue,
     # so a locator is the only thing that makes the entry findable.
     if work_type == _CROSSREF_PREPRINT_TYPE:
-        if eprint := _arxiv_eprint_from_doi(doi):
-            _add_doi(fields, "eprint", eprint)
-            fields.append(("archiveprefix", "{arXiv}"))
-        elif doi:
-            fields.append(_url_field(f"https://doi.org/{doi}"))
+        _add_preprint_locator(fields, doi)
 
     return _render_entry(entry_type, key, fields)
 
@@ -598,11 +628,12 @@ _JOURNAL_FROM_BOOKTITLE_RE = re.compile(r"^(.*?),\s*Volume\b")
 
 def _month_field(month: Any) -> tuple[str, str] | None:
     """A bare macro for one month, else an escaped literal (``July–August``)."""
-    if not isinstance(month, str) or not month.strip():
+    text = _str(month)
+    if not text.strip():
         return None
-    if macro := _MONTH_MACROS.get(month.strip().lower()):
+    if macro := _MONTH_MACROS.get(text.strip().lower()):
         return ("month", macro)
-    return ("month", f"{{{_escape_bibtex(month)}}}")
+    return ("month", f"{{{_escape_bibtex(text)}}}")
 
 
 def generate_acl_bibtex(paper: dict[str, Any]) -> str:
@@ -615,13 +646,15 @@ def generate_acl_bibtex(paper: dict[str, Any]) -> str:
     authors = authors_raw if isinstance(authors_raw, list) else []
     editors_raw = paper.get("editors")
     editors = editors_raw if isinstance(editors_raw, list) else []
-    key = _flat_key(paper if authors else {**paper, "authors": editors}, "year")
+    title = _str(paper.get("title"))
     year = _year_from_date(paper, "year")
+    key_people = authors or editors
+    key = _build_key(_flat_author_name(key_people[0]) if key_people else "", year, title)
     doi = doinorm.normalize(_str(paper.get("doi")))
     booktitle = _str(paper.get("booktitle"))
     is_journal = paper.get("volume_type") == "journal"
 
-    fields: list[tuple[str, str]] = [_title_field(_str(paper.get("title")))]
+    fields: list[tuple[str, str]] = [_title_field(title)]
     _add_braced(fields, "author", _format_flat_authors_bibtex(authors))
 
     if is_journal:

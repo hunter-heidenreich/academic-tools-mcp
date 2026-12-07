@@ -17,6 +17,12 @@ grouped by milestone rather than per commit.
 
 ### Changed
 
+- **Deduplicated content and papers helpers and halved `list_cached` sections-cache disk reads.**
+  Unified `corpus.py` directory scans and SQLite/FTS helpers, deduplicated `bibtex.py`
+  key/venue/locator helpers, reused `artifact.has_pdf_magic` for local PDF imports and
+  unified startup migrations in `manual.py`, and extracted `_convert_full` in
+  `papers/convert.py`. ([#216])
+
 - **Deduplicated table-driven non-DOI identifier trades and OpenAlex work triage.**
   Extracted shared `format_openalex_work_triage` and `is_openalex_traded_id` helpers,
   consolidated table-driven non-DOI identifier trades in `app.py` and batch pre-resolution
@@ -2591,3 +2597,4 @@ say which.
 [#213]: https://github.com/hunter-heidenreich/academic-tools-mcp/pull/213
 [#214]: https://github.com/hunter-heidenreich/academic-tools-mcp/pull/214
 [#215]: https://github.com/hunter-heidenreich/academic-tools-mcp/pull/215
+[#216]: https://github.com/hunter-heidenreich/academic-tools-mcp/pull/216

@@ -16,6 +16,7 @@ from typing import Any, NamedTuple
 from urllib.parse import unquote
 
 from . import manual, papers
+from .papers import index as papers_index
 from .providers import arxiv, biorxiv
 from .store import cache, stems
 from .util import doinorm, textnorm
@@ -175,6 +176,55 @@ class _ScannedFile(NamedTuple):
     size: int
 
 
+def _iter_namespace_dirs(*, skip_internal: bool = False) -> list[os.DirEntry[str]]:
+    """Namespace directories under ``CACHE_ROOT``, or ``[]`` if the root is absent/unreadable."""
+    try:
+        # A missing or non-directory root is the same "nothing cached yet" as an empty one.
+        with os.scandir(cache.CACHE_ROOT) as entries:
+            return [
+                e
+                for e in entries
+                if e.is_dir() and (not skip_internal or not e.name.startswith("__"))
+            ]
+    except OSError:
+        return []
+
+
+def _scan_entity_files(
+    namespace: str,
+    ns_path: Path,
+    subdir: str,
+    suffix: str,
+    *,
+    files_only: bool = False,
+) -> list[_ScannedFile]:
+    """Scan ``ns_path / subdir`` for entries ending with ``suffix``, carrying ``stat``."""
+    out: list[_ScannedFile] = []
+    try:
+        with os.scandir(ns_path / subdir) as entries:
+            for entry in entries:
+                if not entry.name.endswith(suffix):
+                    continue
+                try:
+                    st = entry.stat()
+                except OSError:
+                    continue
+                if files_only and not entry.is_file():
+                    continue
+                out.append(
+                    _ScannedFile(
+                        namespace,
+                        entry.name.removesuffix(suffix),
+                        entry.path,
+                        st.st_mtime_ns,
+                        st.st_size,
+                    )
+                )
+    except OSError:
+        return []
+    return out
+
+
 def _scan_markdown() -> list[_ScannedFile]:
     """Every cached markdown file on disk, carrying ``os.scandir``'s stat, in no order.
 
@@ -182,36 +232,8 @@ def _scan_markdown() -> list[_ScannedFile]:
     walk did not return.
     """
     out: list[_ScannedFile] = []
-    try:
-        # A missing or non-directory root is the same "nothing cached yet" as an empty one.
-        with os.scandir(cache.CACHE_ROOT) as namespaces:
-            namespace_entries = list(namespaces)
-    except OSError:
-        return []
-    for ns_entry in namespace_entries:
-        if not ns_entry.is_dir():
-            continue
-        try:
-            with os.scandir(Path(ns_entry.path) / "markdown") as files:
-                entries = list(files)
-        except OSError:
-            continue
-        for entry in entries:
-            if not entry.name.endswith(".md"):
-                continue
-            try:
-                st = entry.stat()
-            except OSError:
-                continue
-            out.append(
-                _ScannedFile(
-                    ns_entry.name,
-                    entry.name.removesuffix(".md"),
-                    entry.path,
-                    st.st_mtime_ns,
-                    st.st_size,
-                )
-            )
+    for ns_entry in _iter_namespace_dirs():
+        out.extend(_scan_entity_files(ns_entry.name, Path(ns_entry.path), "markdown", ".md"))
     return out
 
 
@@ -256,6 +278,8 @@ def _legacy_index_path() -> Path:
     """Path to the pre-FTS5 JSON index, which ``_sweep_legacy_index`` removes."""
     return cache.CACHE_ROOT / _INDEX_DIRNAME / "index.json"
 
+
+_FTS_TABLES = ("fts", "fts_norm")
 
 _SCHEMA = (
     # Declared, not implicit — VACUUM renumbers an implicit rowid, and fts keys on it.
@@ -319,29 +343,34 @@ def _open(path: Path) -> sqlite3.Connection:
     return con
 
 
+def _meta_int(con: sqlite3.Connection, key: str, default: int | None = None) -> int | None:
+    """Read an integer value from ``meta``, returning ``default`` if absent or unreadable."""
+    try:
+        row = con.execute("SELECT value FROM meta WHERE key = ?", (key,)).fetchone()
+        return int(row["value"]) if row else default
+    except (sqlite3.DatabaseError, ValueError, TypeError):
+        return default
+
+
+def _set_meta(con: sqlite3.Connection, key: str, value: object) -> None:
+    """Write ``(key, str(value))`` into ``meta``."""
+    con.execute("INSERT OR REPLACE INTO meta(key, value) VALUES (?, ?)", (key, str(value)))
+
+
 def _ensure_schema(con: sqlite3.Connection) -> None:
     """Create the schema, rebuilding from scratch on a version mismatch."""
-    try:
-        row = con.execute("SELECT value FROM meta WHERE key = 'schema_version'").fetchone()
-        version = int(row["value"]) if row else None
-    except (sqlite3.DatabaseError, ValueError, TypeError):
-        version = None
-
-    if version == _SCHEMA_VERSION:
+    if _meta_int(con, "schema_version") == _SCHEMA_VERSION:
         # Written last, so its presence means the tables exist — and the open stays read-only.
         return
 
     # An unreadable version says nothing about the tables: rebuild, don't certify.
-    for table in ("fts", "fts_norm", "files", "meta"):
+    for table in (*_FTS_TABLES, "files", "meta"):
         con.execute(f"DROP TABLE IF EXISTS {table}")
 
     with con:
         for stmt in _SCHEMA:
             con.execute(stmt)
-        con.execute(
-            "INSERT OR REPLACE INTO meta(key, value) VALUES ('schema_version', ?)",
-            (str(_SCHEMA_VERSION),),
-        )
+        _set_meta(con, "schema_version", _SCHEMA_VERSION)
 
 
 def _sweep_legacy_index() -> None:
@@ -370,13 +399,13 @@ def _index_document(con: sqlite3.Connection, rowid: int, text: str) -> str | Non
     A document with no terms is left out of both tables, absent exactly like an
     unreadable one.
     """
-    con.execute("DELETE FROM fts WHERE rowid = ?", (rowid,))
-    con.execute("DELETE FROM fts_norm WHERE rowid = ?", (rowid,))
+    for table in _FTS_TABLES:
+        con.execute(f"DELETE FROM {table} WHERE rowid = ?", (rowid,))  # noqa: S608
     # Must agree with `unicode61` on what a term is, in every script.
     if _ALNUM_RE.search(text) is None:
         return NO_INDEXABLE_TOKENS
-    con.execute("INSERT INTO fts(rowid, body) VALUES (?, ?)", (rowid, text))
-    con.execute("INSERT INTO fts_norm(rowid, body) VALUES (?, ?)", (rowid, text))
+    for table in _FTS_TABLES:
+        con.execute(f"INSERT INTO {table}(rowid, body) VALUES (?, ?)", (rowid, text))  # noqa: S608
     return None
 
 
@@ -387,16 +416,13 @@ _CHURN_KEY = "stat_churn"
 
 def _churn(con: sqlite3.Connection) -> int:
     """Documents replaced or removed since the statistics were last reset."""
-    row = con.execute("SELECT value FROM meta WHERE key = ?", (_CHURN_KEY,)).fetchone()
-    try:
-        return int(row["value"]) if row else 0
-    except (ValueError, TypeError):
-        # As with the schema version: unreadable is not a claim that they're clean.
-        return 0
+    # As with the schema version: unreadable is not a claim that they're clean.
+    val = _meta_int(con, _CHURN_KEY)
+    return val if val is not None else 0
 
 
 def _set_churn(con: sqlite3.Connection, value: int) -> None:
-    con.execute("INSERT OR REPLACE INTO meta(key, value) VALUES (?, ?)", (_CHURN_KEY, str(value)))
+    _set_meta(con, _CHURN_KEY, value)
 
 
 def _reset_postings(con: sqlite3.Connection) -> None:
@@ -405,8 +431,8 @@ def _reset_postings(con: sqlite3.Connection) -> None:
     ``delete-all`` is the only reset a contentless table has — ``rebuild`` needs
     stored content.
     """
-    con.execute("INSERT INTO fts(fts) VALUES('delete-all')")
-    con.execute("INSERT INTO fts_norm(fts_norm) VALUES('delete-all')")
+    for table in _FTS_TABLES:
+        con.execute(f"INSERT INTO {table}({table}) VALUES('delete-all')")
 
 
 def _is_fresh(found: _ScannedFile, existing: _IndexedFile | None) -> bool:
@@ -465,8 +491,8 @@ def _prune_missing(
     for key, row in known.items():
         if key in seen:
             continue
-        con.execute("DELETE FROM fts WHERE rowid = ?", (row.rowid,))
-        con.execute("DELETE FROM fts_norm WHERE rowid = ?", (row.rowid,))
+        for table in _FTS_TABLES:
+            con.execute(f"DELETE FROM {table} WHERE rowid = ?", (row.rowid,))  # noqa: S608
         con.execute("DELETE FROM files WHERE rowid = ?", (row.rowid,))
         removed += 1
     return removed
@@ -480,8 +506,7 @@ def _refresh_index(*, force_refresh: bool = False) -> None:
     """
     with _INDEX_LOCK:
         _sweep_legacy_index()
-        con = _connect()
-        try:
+        with contextlib.closing(_connect()) as con:
             known = {
                 (row["ns"], row["stem"]): _IndexedFile(row["rowid"], row["mtime_ns"], row["size"])
                 for row in con.execute("SELECT rowid, ns, stem, mtime_ns, size FROM files")
@@ -507,8 +532,6 @@ def _refresh_index(*, force_refresh: bool = False) -> None:
                 # Skip the write when nothing changed so warm searches stay read-only.
                 if reset or churn:
                     _set_churn(con, 0 if reset else recorded_churn + churn)
-        finally:
-            con.close()
 
 
 # --- Query and ranking ---
@@ -642,11 +665,8 @@ def search(
 
     table = "fts_norm" if normalize else "fts"
     sql, params = _search_sql(table, match_expr, namespace, top_k)
-    con = _connect()
-    try:
+    with contextlib.closing(_connect()) as con:
         rows = con.execute(sql, params).fetchall()
-    finally:
-        con.close()
 
     terms = _snippet_terms(query, normalize=normalize)
     hits = (_hit(row, terms, normalize=normalize) for row in rows)
@@ -663,16 +683,13 @@ def unindexable(namespace: str | None = None, *, refresh: bool = True) -> list[d
     """
     if refresh:
         _refresh_index()
-    con = _connect()
-    try:
+    with contextlib.closing(_connect()) as con:
         sql = "SELECT ns, stem, canonical_id, unindexable FROM files WHERE unindexable IS NOT NULL"
         params: tuple[Any, ...] = ()
         if namespace is not None:
             sql += " AND ns = ?"
             params = (namespace,)
         rows = con.execute(sql + " ORDER BY ns, stem", params).fetchall()
-    finally:
-        con.close()
     return [
         {
             "namespace": r["ns"],
@@ -682,26 +699,6 @@ def unindexable(namespace: str | None = None, *, refresh: bool = True) -> list[d
         }
         for r in rows
     ]
-
-
-def _scan_entity_sizes(ns_path: Path, subdir: str, suffix: str) -> dict[str, int]:
-    """Map ``stem -> size_bytes`` for files in ``ns_path / subdir`` ending with ``suffix``."""
-    out: dict[str, int] = {}
-    try:
-        with os.scandir(ns_path / subdir) as entries:
-            for entry in entries:
-                if not entry.name.endswith(suffix):
-                    continue
-                try:
-                    st = entry.stat()
-                except OSError:
-                    continue
-                if not entry.is_file():
-                    continue
-                out[entry.name[: -len(suffix)]] = st.st_size
-    except OSError:
-        return {}
-    return out
 
 
 def list_cached(
@@ -717,30 +714,23 @@ def list_cached(
     ``conversion_mode``, and ``total_approx_tokens``. Ordered deterministically
     by ``(namespace, canonical_id)``.
     """
-    try:
-        with os.scandir(cache.CACHE_ROOT) as ns_iter:
-            ns_entries = [e for e in ns_iter if e.is_dir() and not e.name.startswith("__")]
-    except OSError:
-        return {
-            "total_papers": 0,
-            "converted_count": 0,
-            "pdf_only_count": 0,
-            "total_disk_bytes": 0,
-            "papers": [],
-        }
-
     records: list[dict[str, Any]] = []
     total_disk_bytes = 0
     converted_count = 0
     pdf_only_count = 0
 
-    for ns_entry in ns_entries:
+    for ns_entry in _iter_namespace_dirs(skip_internal=True):
         ns = ns_entry.name
         if namespace is not None and ns != namespace:
             continue
         ns_path = Path(ns_entry.path)
-        pdfs = _scan_entity_sizes(ns_path, "pdfs", ".pdf")
-        mds = _scan_entity_sizes(ns_path, "markdown", ".md")
+        pdfs = {
+            f.stem: f.size for f in _scan_entity_files(ns, ns_path, "pdfs", ".pdf", files_only=True)
+        }
+        mds = {
+            f.stem: f.size
+            for f in _scan_entity_files(ns, ns_path, "markdown", ".md", files_only=True)
+        }
         for stem in sorted(pdfs.keys() | mds.keys()):
             has_pdf = stem in pdfs
             has_md = stem in mds
@@ -755,17 +745,22 @@ def list_cached(
             if converted_only and not has_md:
                 continue
 
-            sections_entry = (
-                cache.get(ns, "sections", stems.sections_key_for_stem(stem), count=False)
-                if has_md
+            sections_entry = papers_index.read_sections_entry(ns, stem)
+            recorded_cid = (
+                sections_entry.get("canonical_id") if sections_entry is not None else None
+            )
+            canonical_id = (
+                recorded_cid
+                if isinstance(recorded_cid, str) and recorded_cid
+                else _filename_to_canonical(ns, stem)
+            )
+            conversion_mode = (
+                sections_entry.get("conversion_mode")
+                if has_md and sections_entry is not None
                 else None
             )
-            canonical_id = _resolve_canonical_id(ns, stem)
-            conversion_mode = (
-                sections_entry.get("conversion_mode") if isinstance(sections_entry, dict) else None
-            )
             raw_sections = (
-                sections_entry.get("sections") if isinstance(sections_entry, dict) else None
+                sections_entry.get("sections") if has_md and sections_entry is not None else None
             )
             total_tokens = (
                 sum(int(s.get("approx_tokens", 0)) for s in raw_sections if isinstance(s, dict))
