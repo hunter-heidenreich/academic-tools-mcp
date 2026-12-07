@@ -8,7 +8,7 @@ resolution-markers = [
 
 [[package]]
 name = "academic-tools-mcp"
-version = "2026.11.21"
+version = "2026.12.6"
 source = { editable = "." }
 dependencies = [
     { name = "defusedxml" },
