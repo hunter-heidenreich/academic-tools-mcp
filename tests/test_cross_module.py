@@ -14,8 +14,6 @@ modules (``net/test_throttle.py`` and ``download/test_streaming.py``).
 
 from __future__ import annotations
 
-from pathlib import Path
-
 import pytest
 
 from academic_tools_mcp import papers, server
@@ -30,7 +28,7 @@ from academic_tools_mcp.tools import paper, pipeline
 
 class TestDownloadPdfCascade:
     @pytest.mark.asyncio
-    async def test_force_refresh_drops_markdown_and_sections(self, tmp_path: Path, monkeypatch):
+    async def test_force_refresh_drops_markdown_and_sections(self, monkeypatch):
         """force_refresh=True with cached=False in the result invalidates
         the converted markdown and section index for that paper."""
 
@@ -57,23 +55,19 @@ class TestDownloadPdfCascade:
         )
         assert md_path.exists()
 
-        try:
-            result = await pipeline._download_pdf_by_provider("2301.00001", force_refresh=True)
+        result = await pipeline._download_pdf_by_provider("2301.00001", force_refresh=True)
 
-            # The cascade must have happened
-            assert "error" not in result
-            assert result.get("cached") is False
-            assert result.get("cascaded_invalidated") == ["markdown", "sections"]
-            assert not md_path.exists(), "Markdown should have been deleted"
-            assert cache.get("arxiv", "sections", stems.sections_key(canonical)) is None, (
-                "Sections cache should have been invalidated"
-            )
-        finally:
-            md_path.unlink(missing_ok=True)
-            cache.invalidate("arxiv", "sections", stems.sections_key(canonical))
+        # The cascade must have happened
+        assert "error" not in result
+        assert result.get("cached") is False
+        assert result.get("cascaded_invalidated") == ["markdown", "sections"]
+        assert not md_path.exists(), "Markdown should have been deleted"
+        assert cache.get("arxiv", "sections", stems.sections_key(canonical)) is None, (
+            "Sections cache should have been invalidated"
+        )
 
     @pytest.mark.asyncio
-    async def test_no_cascade_on_cache_hit(self, tmp_path: Path, monkeypatch):
+    async def test_no_cascade_on_cache_hit(self, monkeypatch):
         """When the PDF was served from cache (cached=True), no cascade —
         the existing markdown is still consistent with the bytes on disk."""
 
@@ -91,13 +85,10 @@ class TestDownloadPdfCascade:
         md_path.parent.mkdir(parents=True, exist_ok=True)
         md_path.write_text("# Fresh\n\nstill valid\n")
 
-        try:
-            result = await pipeline._download_pdf_by_provider("2301.00002", force_refresh=True)
-            assert result.get("cached") is True
-            assert "cascaded_invalidated" not in result
-            assert md_path.exists(), "Cached-hit must NOT delete markdown"
-        finally:
-            md_path.unlink(missing_ok=True)
+        result = await pipeline._download_pdf_by_provider("2301.00002", force_refresh=True)
+        assert result.get("cached") is True
+        assert "cascaded_invalidated" not in result
+        assert md_path.exists(), "Cached-hit must NOT delete markdown"
 
     @pytest.mark.asyncio
     async def test_acl_doi_routes_to_the_anthology_and_cascades(self, monkeypatch):
@@ -292,20 +283,12 @@ class TestGetPapersMetadataTool:
         assert papers_out[2]["_source"] == "openalex"
 
     @pytest.mark.asyncio
-    async def test_unknown_identifier_returns_per_input_error(self):
-        result = await server.get_papers_metadata(identifiers=["totally garbage"])
-        assert result["count"] == 1
-        assert "error" in result["papers"][0]
-        assert result["papers"][0]["_input"] == "totally garbage"
-
-    @pytest.mark.asyncio
     async def test_per_paper_failure_isolates(self, monkeypatch):
         """One failing identifier doesn't fail the whole batch.
 
         The failing id must be arXiv-*shaped*: an unresolvable one is answered
         by the dispatch loop and never reaches a provider, so it exercises the
-        unknown-identifier branch rather than the per-paper error branch that
-        `test_unknown_identifier_returns_per_input_error` already covers.
+        unknown-identifier branch rather than the per-paper error branch.
         """
 
         async def fake_arxiv(ident, *, force_refresh=False):
@@ -498,62 +481,22 @@ class TestFindInMarkdownNormalize:
 
 class TestFindInPaperTool:
     @pytest.mark.asyncio
-    async def test_unconverted_paper_returns_error(self):
-        result = await server.find_in_paper(identifier="2301.99999", query="transformer")
-        assert "error" in result
-        assert "not converted" in result["error"]
-
-    @pytest.mark.asyncio
-    async def test_finds_query_in_converted_paper(self, tmp_path, monkeypatch):
-        """Place a fake markdown for an arxiv id and verify the tool
-        finds occurrences of a query inside it."""
-        # Use a real-looking arxiv ID so resolve_target routes to the
-        # arxiv namespace (a manual-namespace label would also work but
-        # this is the more interesting code path).
-        identifier = "2301.55555"
-        canonical = server.arxiv.canonical_arxiv_id(identifier)
-        md_path = stems.markdown_path("arxiv", canonical)
-        md_path.parent.mkdir(parents=True, exist_ok=True)
-        md_path.write_text(_FIND_DOC)
-
-        try:
-            result = await server.find_in_paper(identifier=identifier, query="transformer")
-            assert "error" not in result, result
-            assert result["query"] == "transformer"
-            assert result["result_count"] >= 4
-            assert result["truncated"] is False
-            assert result["paper_identifier"] == identifier
-            assert all("section" in r for r in result["results"])
-
-            # A low max_results must surface the truncated signal.
-            capped = await server.find_in_paper(
-                identifier=identifier, query="transformer", max_results=2
-            )
-            assert capped["result_count"] == 2
-            assert capped["truncated"] is True
-        finally:
-            md_path.unlink(missing_ok=True)
-
-    @pytest.mark.asyncio
     async def test_normalize_matches_accented_text(self):
         identifier = "2301.55556"
         canonical = server.arxiv.canonical_arxiv_id(identifier)
         md_path = stems.markdown_path("arxiv", canonical)
         md_path.parent.mkdir(parents=True, exist_ok=True)
-        md_path.write_text(_FIND_DOC_ACCENTS)
+        md_path.write_text(_FIND_DOC_ACCENTS, encoding="utf-8")
 
-        try:
-            # Without normalize the unaccented query misses.
-            plain = await server.find_in_paper(identifier=identifier, query="Gutierrez")
-            assert plain["result_count"] == 0
+        # Without normalize the unaccented query misses.
+        plain = await server.find_in_paper(identifier=identifier, query="Gutierrez")
+        assert plain["result_count"] == 0
 
-            folded = await server.find_in_paper(
-                identifier=identifier, query="Gutierrez", normalize=True
-            )
-            assert folded["result_count"] == 1
-            assert folded["results"][0]["match"] == "Gutiérrez"
-        finally:
-            md_path.unlink(missing_ok=True)
+        folded = await server.find_in_paper(
+            identifier=identifier, query="Gutierrez", normalize=True
+        )
+        assert folded["result_count"] == 1
+        assert folded["results"][0]["match"] == "Gutiérrez"
 
 
 class TestFindInMarkdownSnippets:

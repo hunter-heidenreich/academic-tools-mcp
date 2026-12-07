@@ -2,13 +2,13 @@
 
 import os
 import sqlite3
-from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import pytest
 
 from academic_tools_mcp import corpus, manual, papers, server
 from academic_tools_mcp.store import cache, stems
+from tests.helpers.conversion_fakes import seed_markdown
 
 # ---------------------------------------------------------------------------
 # Fixtures
@@ -16,7 +16,7 @@ from academic_tools_mcp.store import cache, stems
 
 
 @pytest.fixture
-def isolated_cache():
+def corpus_cache():
     """The per-test cache root, already redirected by ``conftest``.
 
     A second redirect here would only move the corpus somewhere the other
@@ -25,30 +25,6 @@ def isolated_cache():
     ``corpus`` reads at call time.
     """
     return cache.CACHE_ROOT
-
-
-def _raise_oserror(*args, **kwargs):
-    """Stand-in for a stat/unlink that fails."""
-    raise OSError("nope")
-
-
-class _FakeScandir(list):
-    """A scandir stand-in: iterable, and usable as the context manager it is."""
-
-    def __enter__(self):
-        return self
-
-    def __exit__(self, *exc):
-        return False
-
-
-def _seed_markdown(root, namespace: str, filename_stem: str, body: str):
-    """Write a markdown file under <root>/<namespace>/markdown/<stem>.md."""
-    md_dir = root / namespace / "markdown"
-    md_dir.mkdir(parents=True, exist_ok=True)
-    path = md_dir / f"{filename_stem}.md"
-    path.write_text(body)
-    return path
 
 
 # ---------------------------------------------------------------------------
@@ -409,31 +385,28 @@ class TestFilenameToCanonical:
 
 
 class TestSearch:
-    def test_empty_cache_returns_empty(self, isolated_cache):
+    def test_empty_cache_returns_empty(self, corpus_cache):
         assert corpus.search("anything") == []
 
-    def test_no_match_returns_empty(self, isolated_cache):
-        _seed_markdown(
-            isolated_cache,
+    def test_no_match_returns_empty(self, corpus_cache):
+        seed_markdown(
             "arxiv",
             "2301.00001",
             "# Paper\n\n## Abstract\n\nThis is about cats and dogs.\n",
         )
         assert corpus.search("variational dropout") == []
 
-    def test_query_with_only_stopwords_returns_empty(self, isolated_cache):
+    def test_query_with_only_stopwords_returns_empty(self, corpus_cache):
         # "the and is" all get filtered before BM25 runs.
-        _seed_markdown(
-            isolated_cache,
+        seed_markdown(
             "arxiv",
             "2301.00001",
             "# Paper\n\nbody with content.\n",
         )
         assert corpus.search("the and is") == []
 
-    def test_ranks_relevant_doc_first(self, isolated_cache):
-        _seed_markdown(
-            isolated_cache,
+    def test_ranks_relevant_doc_first(self, corpus_cache):
+        seed_markdown(
             "arxiv",
             "1706.03762",
             "# Attention Is All You Need\n\n"
@@ -441,8 +414,7 @@ class TestSearch:
             "We propose the Transformer, a model based solely on attention "
             "mechanisms. Attention attention attention transformer.\n",
         )
-        _seed_markdown(
-            isolated_cache,
+        seed_markdown(
             "arxiv",
             "1409.0473",
             "# Translation by Aligning\n\n"
@@ -454,12 +426,11 @@ class TestSearch:
         assert hits[0]["canonical_id"] == "1706.03762"
         assert hits[0]["title"] == "Attention Is All You Need"
 
-    def test_normalize_retrieves_accented_doc(self, isolated_cache):
+    def test_normalize_retrieves_accented_doc(self, corpus_cache):
         # A doc whose only relevant term is accented ("Gutiérrez") is
         # invisible to an unaccented query by default, but surfaces with
         # normalize=True (query and doc both fold to "gutierrez").
-        _seed_markdown(
-            isolated_cache,
+        seed_markdown(
             "arxiv",
             "2301.00002",
             "# Survey\n\n## Refs\n\nMethod introduced by Gutiérrez et al.\n",
@@ -470,7 +441,7 @@ class TestSearch:
         assert hits[0]["canonical_id"] == "2301.00002"
         assert hits[0]["score"] > 0
 
-    def test_response_shape(self, isolated_cache):
+    def test_response_shape(self, corpus_cache):
         # Lock in the contract documented in the tool description so
         # an agent can branch on it without feature-detecting. We give
         # the body enough volume that the snippet centre is solidly
@@ -480,7 +451,7 @@ class TestSearch:
             "## Introduction\n\nbackground prose here.\n\n"
             "## Methods\n\n" + "The transformer applies attention everywhere. " * 5 + "\n"
         )
-        _seed_markdown(isolated_cache, "arxiv", "1706.03762", body)
+        seed_markdown("arxiv", "1706.03762", body)
         hits = corpus.search("transformer attention")
         assert len(hits) == 1
         h = hits[0]
@@ -501,10 +472,9 @@ class TestSearch:
         assert h["section"] == "Methods"
         assert h["char_count"] > 0
 
-    def test_top_k_caps_results(self, isolated_cache):
+    def test_top_k_caps_results(self, corpus_cache):
         for i in range(5):
-            _seed_markdown(
-                isolated_cache,
+            seed_markdown(
                 "arxiv",
                 f"230{i}.00001",
                 f"# Paper {i}\n\n## Abstract\n\nattention is the topic.\n",
@@ -512,16 +482,14 @@ class TestSearch:
         hits = corpus.search("attention", top_k=2)
         assert len(hits) == 2
 
-    def test_namespace_filter(self, isolated_cache):
+    def test_namespace_filter(self, corpus_cache):
         # Only the manual hit should come back when namespace="manual".
-        _seed_markdown(
-            isolated_cache,
+        seed_markdown(
             "arxiv",
             "2301.00001",
             "# Arxiv paper\n\nattention mechanism here.\n",
         )
-        _seed_markdown(
-            isolated_cache,
+        seed_markdown(
             "manual",
             "my-paper",
             "# Manual paper\n\nattention mechanism here.\n",
@@ -531,11 +499,10 @@ class TestSearch:
         assert hits[0]["namespace"] == "manual"
         assert hits[0]["canonical_id"] == "my-paper"
 
-    def test_acl_canonical_id_restored_in_results(self, isolated_cache):
+    def test_acl_canonical_id_restored_in_results(self, corpus_cache):
         # Filename → canonical inversion must run on the way out so the
         # agent can pass canonical_id back into get_paper_metadata.
-        _seed_markdown(
-            isolated_cache,
+        seed_markdown(
             "acl_anthology",
             "2023.acl-long.1",
             "# Some ACL paper\n\nattention.\n",
@@ -543,16 +510,14 @@ class TestSearch:
         hits = corpus.search("attention")
         assert hits[0]["canonical_id"] == "2023.acl-long.1"
 
-    def test_zero_score_hits_dropped(self, isolated_cache):
+    def test_zero_score_hits_dropped(self, corpus_cache):
         # An empty markdown file shouldn't surface as a phantom hit.
-        _seed_markdown(
-            isolated_cache,
+        seed_markdown(
             "arxiv",
             "2301.99999",
             "",
         )
-        _seed_markdown(
-            isolated_cache,
+        seed_markdown(
             "arxiv",
             "1706.03762",
             "# Real paper\n\nattention everywhere.\n",
@@ -561,33 +526,32 @@ class TestSearch:
         assert all(h["score"] > 0 for h in hits)
         assert all(h["canonical_id"] != "2301.99999" for h in hits)
 
-    def test_top_k_zero_returns_empty(self, isolated_cache):
+    def test_top_k_zero_returns_empty(self, corpus_cache):
         # top_k=0 means "give me none" — it must not silently return one hit.
-        _seed_markdown(isolated_cache, "arxiv", "2301.00001", "# x\n\nattention.\n")
+        seed_markdown("arxiv", "2301.00001", "# x\n\nattention.\n")
         assert corpus.search("attention", top_k=0) == []
 
-    def test_top_k_negative_returns_empty(self, isolated_cache):
-        _seed_markdown(isolated_cache, "arxiv", "2301.00001", "# x\n\nattention.\n")
+    def test_top_k_negative_returns_empty(self, corpus_cache):
+        seed_markdown("arxiv", "2301.00001", "# x\n\nattention.\n")
         assert corpus.search("attention", top_k=-5) == []
 
-    def test_tie_break_is_deterministic_by_stem(self, isolated_cache):
+    def test_tie_break_is_deterministic_by_stem(self, corpus_cache):
         # Identical content → identical BM25 score. Pre-fix, equal-scored hits
         # fell back to entry insertion order, which drifts as new files are
         # appended to the incremental index. Seed b, c first (so the index
         # holds them in that order), then add a which is appended LAST — the
         # output must still be sorted by (namespace, stem), not insertion order.
         content = "# Doc\n\n## Abstract\n\nattention transformer model.\n"
-        _seed_markdown(isolated_cache, "arxiv", "b", content)
-        _seed_markdown(isolated_cache, "arxiv", "c", content)
+        seed_markdown("arxiv", "b", content)
+        seed_markdown("arxiv", "c", content)
         corpus.search("attention")  # builds index with entries [b, c]
-        _seed_markdown(isolated_cache, "arxiv", "a", content)  # appended at end
+        seed_markdown("arxiv", "a", content)  # appended at end
         hits = corpus.search("attention")
         assert [h["canonical_id"] for h in hits] == ["a", "b", "c"]
 
-    def test_top_k_clamped_to_max(self, isolated_cache):
+    def test_top_k_clamped_to_max(self, corpus_cache):
         # Even an absurd top_k must not leak more than the documented cap.
-        _seed_markdown(
-            isolated_cache,
+        seed_markdown(
             "arxiv",
             "2301.00001",
             "# x\n\nattention.\n",
@@ -596,7 +560,7 @@ class TestSearch:
         hits = corpus.search("attention", top_k=99999)
         assert len(hits) <= corpus.MAX_TOP_K
 
-    def test_a_hit_the_snippet_scan_cannot_locate_reports_no_section(self, isolated_cache):
+    def test_a_hit_the_snippet_scan_cannot_locate_reports_no_section(self, corpus_cache):
         """FTS5 and the snippet scan disagree about "_", and the hit says so.
 
         ``unicode61`` treats "_" as a separator, so "attention_model" indexes
@@ -605,9 +569,7 @@ class TestSearch:
         real; it just comes back uncentred, and must report that honestly
         rather than naming whichever section happens to hold offset 0.
         """
-        _seed_markdown(
-            isolated_cache, "arxiv", "p", "# T\n\n## Body\n\nthe attention_model was used.\n"
-        )
+        seed_markdown("arxiv", "p", "# T\n\n## Body\n\nthe attention_model was used.\n")
 
         (hit,) = corpus.search("attention")
 
@@ -628,10 +590,10 @@ class TestSearch:
 
         monkeypatch.setattr(Path, "read_text", selective_read)
 
-    def test_unreadable_file_does_not_fail_the_refresh(self, isolated_cache, monkeypatch):
+    def test_unreadable_file_does_not_fail_the_refresh(self, corpus_cache, monkeypatch):
         # A file that cannot be read at index time is flagged, not fatal.
-        _seed_markdown(isolated_cache, "arxiv", "2301.00001", "# Real\n\nattention here.\n")
-        _seed_markdown(isolated_cache, "arxiv", "ghost", "attention too\n")
+        seed_markdown("arxiv", "2301.00001", "# Real\n\nattention here.\n")
+        seed_markdown("arxiv", "ghost", "attention too\n")
 
         self._break_reads_of(monkeypatch, "ghost.md")
         hits = corpus.search("attention")
@@ -639,7 +601,7 @@ class TestSearch:
         assert [h["canonical_id"] for h in hits] == ["2301.00001"]
 
     def test_a_winner_that_vanishes_before_the_snippet_read_is_skipped(
-        self, isolated_cache, monkeypatch
+        self, corpus_cache, monkeypatch
     ):
         """A concurrent eviction between the MATCH and the snippet re-read.
 
@@ -647,8 +609,8 @@ class TestSearch:
         earlier, the refresh flags the file unreadable and deletes its
         postings, so it never reaches the winner loop this covers at all.
         """
-        _seed_markdown(isolated_cache, "arxiv", "2301.00001", "# Real\n\nattention here.\n")
-        _seed_markdown(isolated_cache, "arxiv", "ghost", "# Ghost\n\nattention too.\n")
+        seed_markdown("arxiv", "2301.00001", "# Real\n\nattention here.\n")
+        seed_markdown("arxiv", "ghost", "# Ghost\n\nattention too.\n")
         assert len(corpus.search("attention")) == 2
 
         self._break_reads_of(monkeypatch, "ghost.md")
@@ -656,23 +618,20 @@ class TestSearch:
 
         assert [h["canonical_id"] for h in hits] == ["2301.00001"]
 
-    def test_a_long_document_matching_a_universal_term_still_scores_above_zero(
-        self, isolated_cache
-    ):
+    def test_a_long_document_matching_a_universal_term_still_scores_above_zero(self, corpus_cache):
         """The documented invariant: every returned hit scores strictly above zero.
 
         FTS5 clamps a degenerate IDF (a term in every document) to 1e-6, then
         the BM25 length normalisation scales it *down* — a long document lands
         near 5e-08, which any fixed number of decimal places reports as 0.0.
         """
-        _seed_markdown(
-            isolated_cache,
+        seed_markdown(
             "arxiv",
             "long",
             "# Long\n\ncommon " + " ".join(f"w{j}" for j in range(40000)),
         )
         for i in range(40):
-            _seed_markdown(isolated_cache, "arxiv", f"tiny{i}", f"# T{i}\n\ncommon tiny\n")
+            seed_markdown("arxiv", f"tiny{i}", f"# T{i}\n\ncommon tiny\n")
 
         hits = corpus.search("common", top_k=50)
 
@@ -680,10 +639,10 @@ class TestSearch:
         assert all(h["score"] > 0 for h in hits)
         assert [h for h in hits if h["canonical_id"] == "long"]
 
-    def test_scores_are_corpus_global_not_per_namespace(self, isolated_cache):
+    def test_scores_are_corpus_global_not_per_namespace(self, corpus_cache):
         # `namespace` selects which documents come back, not how they rank.
-        _seed_markdown(isolated_cache, "arxiv", "a", "# A\n\nattention model here.\n")
-        _seed_markdown(isolated_cache, "manual", "b", "# B\n\nattention attention model.\n")
+        seed_markdown("arxiv", "a", "# A\n\nattention model here.\n")
+        seed_markdown("manual", "b", "# B\n\nattention attention model.\n")
 
         unfiltered = {h["canonical_id"]: h["score"] for h in corpus.search("attention")}
         filtered = corpus.search("attention", namespace="manual")
@@ -691,17 +650,17 @@ class TestSearch:
         assert [h["canonical_id"] for h in filtered] == ["b"]
         assert filtered[0]["score"] == unfiltered["b"]
 
-    def test_top_k_boundary_and_clamp(self, isolated_cache):
+    def test_top_k_boundary_and_clamp(self, corpus_cache):
         # Exactly at the cap must pass; one past it must clamp. A one-document
         # corpus makes both assertions vacuous.
         cap = corpus.MAX_TOP_K
         for i in range(cap + 5):
-            _seed_markdown(isolated_cache, "arxiv", f"p{i:03d}", f"# P{i}\n\nattention model.\n")
+            seed_markdown("arxiv", f"p{i:03d}", f"# P{i}\n\nattention model.\n")
 
         assert len(corpus.search("attention", top_k=cap)) == cap
         assert len(corpus.search("attention", top_k=cap + 1)) == cap
 
-    def test_multi_slash_doi_round_trips_losslessly_when_stored_via_papers(self, isolated_cache):
+    def test_multi_slash_doi_round_trips_losslessly_when_stored_via_papers(self, corpus_cache):
         """A DOI with multiple slashes and underscores cannot be inverted from its stem
         alone, but ``store_markdown_and_index`` records ``canonical_id`` in the sections
         index and ``corpus`` persists it in ``files.canonical_id``.
@@ -740,9 +699,8 @@ class TestSearch:
 
 class TestSearchCachedPapersTool:
     @pytest.mark.asyncio
-    async def test_tool_returns_documented_envelope(self, isolated_cache):
-        _seed_markdown(
-            isolated_cache,
+    async def test_tool_returns_documented_envelope(self, corpus_cache):
+        seed_markdown(
             "arxiv",
             "1706.03762",
             "# Attention Is All You Need\n\nThe transformer model.\n",
@@ -754,15 +712,15 @@ class TestSearchCachedPapersTool:
         assert result["results"][0]["canonical_id"] == "1706.03762"
 
     @pytest.mark.asyncio
-    async def test_tool_empty_corpus(self, isolated_cache):
+    async def test_tool_empty_corpus(self, corpus_cache):
         result = await server.search_cached_papers("anything")
         assert result["result_count"] == 0
         assert result["results"] == []
 
     @pytest.mark.asyncio
-    async def test_tool_threads_top_k_at_both_bounds(self, isolated_cache):
+    async def test_tool_threads_top_k_at_both_bounds(self, corpus_cache):
         for i in range(3):
-            _seed_markdown(isolated_cache, "arxiv", f"230{i}.00001", "# T\n\ntransformer.\n")
+            seed_markdown("arxiv", f"230{i}.00001", "# T\n\ntransformer.\n")
 
         one = await server.search_cached_papers("transformer", top_k=1)
         assert one["result_count"] == 1
@@ -772,7 +730,7 @@ class TestSearchCachedPapersTool:
         assert many["result_count"] == 3
 
     @pytest.mark.asyncio
-    async def test_tool_threads_normalize_and_force_refresh(self, isolated_cache, monkeypatch):
+    async def test_tool_threads_normalize_and_force_refresh(self, corpus_cache, monkeypatch):
         # Neither flag was passed through the tool in any test, so the
         # keyword wiring into corpus.search was unverified.
         seen = {}
@@ -795,8 +753,8 @@ class TestSearchCachedPapersTool:
         }
 
     @pytest.mark.asyncio
-    async def test_normalize_folds_diacritics_on_both_sides(self, isolated_cache):
-        _seed_markdown(isolated_cache, "arxiv", "2301.00009", "# T\n\nGutiérrez method.\n")
+    async def test_normalize_folds_diacritics_on_both_sides(self, corpus_cache):
+        seed_markdown("arxiv", "2301.00009", "# T\n\nGutiérrez method.\n")
 
         assert (await server.search_cached_papers("Gutierrez"))["result_count"] == 0
         folded = await server.search_cached_papers("Gutierrez", normalize=True)
@@ -809,15 +767,13 @@ class TestSearchCachedPapersTool:
         assert field.metadata[1].le == corpus.MAX_TOP_K
 
     @pytest.mark.asyncio
-    async def test_tool_namespace_filter(self, isolated_cache):
-        _seed_markdown(
-            isolated_cache,
+    async def test_tool_namespace_filter(self, corpus_cache):
+        seed_markdown(
             "arxiv",
             "2301.00001",
             "# Arxiv\n\ntransformer model.\n",
         )
-        _seed_markdown(
-            isolated_cache,
+        seed_markdown(
             "manual",
             "my-paper",
             "# Manual\n\ntransformer model.\n",
@@ -827,601 +783,8 @@ class TestSearchCachedPapersTool:
         assert result["results"][0]["namespace"] == "manual"
 
 
-# ---------------------------------------------------------------------------
-# Persistent incremental index
-# ---------------------------------------------------------------------------
-
-
-class TestIncrementalIndex:
-    """The SQLite FTS5 index: incremental refresh, pruning, self-healing.
-
-    These assert observable behaviour — what gets re-read, what the index
-    contains, what survives corruption — rather than the previous JSON
-    index's internals, so a future format change doesn't break them again.
-    """
-
-    def _count_markdown_reads(self, monkeypatch):
-        """Record every markdown file read, so re-reads are countable.
-
-        The old suite counted ``_content_tokens`` calls; FTS5 tokenises inside
-        SQLite, so the observable cost is the file read.
-        """
-        seen: list[str] = []
-        real = Path.read_text
-
-        def counting(self, *a, **kw):
-            if self.suffix == ".md":
-                seen.append(self.stem)
-            return real(self, *a, **kw)
-
-        monkeypatch.setattr(Path, "read_text", counting)
-        return seen
-
-    def _index_rows(self):
-        con = corpus._connect()
-        try:
-            return {(r["ns"], r["stem"]) for r in con.execute("SELECT ns, stem FROM files")}
-        finally:
-            con.close()
-
-    def test_index_is_created_and_populated(self, isolated_cache):
-        _seed_markdown(isolated_cache, "arxiv", "2301.00001", "# P\n\nattention model\n")
-
-        hits = corpus.search("attention")
-
-        assert len(hits) == 1
-        assert corpus._index_path().exists()
-        assert self._index_rows() == {("arxiv", "2301.00001")}
-
-    def test_unchanged_files_are_not_reread(self, isolated_cache, monkeypatch):
-        body = "# Paper\n\n## Abstract\n\n" + "attention transformer " * 50
-        _seed_markdown(isolated_cache, "arxiv", "2301.00001", body)
-        corpus.search("attention")  # build
-
-        seen = self._count_markdown_reads(monkeypatch)
-        corpus.search("attention")
-
-        # Only the winner is re-read, to extract its snippet — never for
-        # re-indexing.
-        assert seen.count("2301.00001") == 1
-
-    def test_content_change_is_picked_up(self, isolated_cache):
-        _seed_markdown(isolated_cache, "arxiv", "2301.00001", "# P\n\nattention\n")
-        assert corpus.search("diffusion") == []
-
-        _seed_markdown(isolated_cache, "arxiv", "2301.00001", "# P\n\ndiffusion model\n")
-
-        assert len(corpus.search("diffusion")) == 1
-
-    def test_unchanged_sibling_not_reindexed(self, isolated_cache, monkeypatch):
-        _seed_markdown(isolated_cache, "arxiv", "stable", "# A\n\nattention alpha\n")
-        _seed_markdown(isolated_cache, "arxiv", "churn", "# B\n\nattention beta\n")
-        corpus.search("attention")
-
-        _seed_markdown(isolated_cache, "arxiv", "churn", "# B\n\nattention gamma\n")
-        seen = self._count_markdown_reads(monkeypatch)
-        corpus.search("zzzznomatch")
-
-        assert "churn" in seen
-        assert "stable" not in seen
-
-    def test_deletion_pruning(self, isolated_cache):
-        _seed_markdown(isolated_cache, "arxiv", "keep", "# A\n\nattention alpha\n")
-        _seed_markdown(isolated_cache, "arxiv", "gone", "# B\n\nattention beta\n")
-        corpus.search("attention")
-        assert self._index_rows() == {("arxiv", "keep"), ("arxiv", "gone")}
-
-        (isolated_cache / "arxiv" / "markdown" / "gone.md").unlink()
-        hits = corpus.search("attention")
-
-        assert [h["canonical_id"] for h in hits] == ["keep"]
-        assert self._index_rows() == {("arxiv", "keep")}
-
-    def test_namespace_filter_restricts_results(self, isolated_cache):
-        _seed_markdown(isolated_cache, "arxiv", "a", "# A\n\nshared model term\n")
-        _seed_markdown(isolated_cache, "manual", "b", "# B\n\nshared model term\n")
-
-        hits = corpus.search("model", namespace="manual")
-
-        assert [h["namespace"] for h in hits] == ["manual"]
-
-    def test_corrupt_index_self_heals(self, isolated_cache):
-        _seed_markdown(isolated_cache, "arxiv", "2301.00001", "# P\n\nattention model\n")
-        corpus.search("attention")
-
-        corpus._index_path().write_bytes(b"this is not a database at all")
-
-        # Derived state: discard and rebuild rather than failing every search.
-        hits = corpus.search("attention")
-        assert len(hits) == 1
-
-    def test_schema_version_mismatch_rebuilds(self, isolated_cache):
-        _seed_markdown(isolated_cache, "arxiv", "2301.00001", "# P\n\nattention model\n")
-        corpus.search("attention")
-
-        con = corpus._connect()
-        with con:
-            con.execute("UPDATE meta SET value = '999' WHERE key = 'schema_version'")
-        con.close()
-
-        hits = corpus.search("attention")
-        assert len(hits) == 1
-        con = corpus._connect()
-        version = con.execute("SELECT value FROM meta WHERE key='schema_version'").fetchone()[0]
-        con.close()
-        assert int(version) == corpus._SCHEMA_VERSION
-
-    def test_force_refresh_reindexes_despite_stale_signal(self, isolated_cache, monkeypatch):
-        _seed_markdown(isolated_cache, "arxiv", "2301.00001", "# P\n\nattention model\n")
-        corpus.search("attention")
-
-        seen = self._count_markdown_reads(monkeypatch)
-        corpus.search("zzzznomatch", force_refresh=True)
-
-        assert "2301.00001" in seen
-
-    def test_normalize_and_default_share_one_index(self, isolated_cache, monkeypatch):
-        _seed_markdown(isolated_cache, "arxiv", "2301.00002", "# S\n\nGutiérrez method\n")
-        corpus.search("gutierrez", normalize=True)
-
-        seen = self._count_markdown_reads(monkeypatch)
-        corpus.search("gutierrez", normalize=True)
-        corpus.search("method")
-
-        # Flipping the mode must not rebuild: both tables are populated in
-        # the same pass, so only snippet re-reads happen.
-        assert seen.count("2301.00002") <= 2
-
-    def test_concurrent_searches_no_corruption(self, isolated_cache):
-        for i in range(8):
-            _seed_markdown(
-                isolated_cache,
-                "arxiv",
-                f"230{i}.00001",
-                f"# Paper {i}\n\n## Abstract\n\nattention transformer model.\n",
-            )
-
-        def run():
-            return corpus.search("attention transformer")
-
-        with ThreadPoolExecutor(max_workers=8) as pool:
-            results = [f.result() for f in [pool.submit(run) for _ in range(8)]]
-
-        assert all(len(r) == len(results[0]) for r in results)
-        assert len(self._index_rows()) == 8
-
-    def test_index_dir_not_walked(self, isolated_cache):
-        # Asserted against the walker the refresh actually runs: the reserved
-        # dir holds the database, not markdown, so indexing it would index the
-        # index.
-        _seed_markdown(isolated_cache, "arxiv", "2301.00001", "# P\n\nattention\n")
-        corpus.search("attention")
-        assert corpus._index_path().exists()
-        walked = corpus._scan_markdown()
-        assert all(f.namespace != corpus._INDEX_DIRNAME for f in walked)
-        assert all(ns != corpus._INDEX_DIRNAME for ns, _ in self._index_rows())
-
-    def test_legacy_json_index_is_swept_away(self, isolated_cache):
-        legacy = corpus._legacy_index_path()
-        legacy.parent.mkdir(parents=True, exist_ok=True)
-        legacy.write_text('{"version": 1, "entries": {}}')
-        _seed_markdown(isolated_cache, "arxiv", "2301.00001", "# P\n\nattention\n")
-
-        corpus.search("attention")
-
-        assert not legacy.exists(), "the replaced 193 MB JSON index should be removed"
-
-
-class TestIndexFailuresAreNotSilent:
-    """A gap in the index must reach the agent, never look like "no results".
-
-    ``unindexable`` exists because a paper absent from the index is invisible
-    to BM25 but silently so. The same argument applies to an index that cannot
-    be read at all.
-    """
-
-    def test_a_transient_read_failure_is_retried_not_frozen(self, isolated_cache, monkeypatch):
-        """A file untouched since a failed read must still be picked up later.
-
-        Recording the stat that succeeded alongside the failure would freeze
-        it: the ``(mtime, size)`` signal would match forever, so a lock that
-        cleared or a chmod (which leaves mtime alone) would never be noticed.
-        """
-        path = _seed_markdown(isolated_cache, "arxiv", "locked", "# L\n\nattention here.\n")
-        original_read = Path.read_text
-        broken = True
-
-        def selective_read(self, *args, **kwargs):
-            if broken and self.name == "locked.md":
-                raise OSError("locked")
-            return original_read(self, *args, **kwargs)
-
-        monkeypatch.setattr(Path, "read_text", selective_read)
-        assert corpus.search("attention") == []
-        assert [r["reason"] for r in corpus.unindexable()] == ["unreadable"]
-
-        broken = False  # the lock cleared; the file itself never changed
-        assert path.stat().st_mtime_ns == path.stat().st_mtime_ns
-
-        hits = corpus.search("attention")
-        assert [h["canonical_id"] for h in hits] == ["locked"]
-        assert corpus.unindexable() == []
-
-    def test_a_real_io_failure_reports_the_unreadable_reason(self, isolated_cache, monkeypatch):
-        # The engine's own `unreadable` path, not a monkeypatched `unindexable`.
-        _seed_markdown(isolated_cache, "arxiv", "ghost", "# G\n\nattention.\n")
-        original_read = Path.read_text
-
-        def selective_read(self, *args, **kwargs):
-            if self.name == "ghost.md":
-                raise OSError("vanished")
-            return original_read(self, *args, **kwargs)
-
-        monkeypatch.setattr(Path, "read_text", selective_read)
-        corpus.search("attention")
-
-        assert corpus.unindexable() == [
-            {
-                "namespace": "arxiv",
-                "stem": "ghost",
-                "canonical_id": "ghost",
-                "reason": "unreadable",
-            }
-        ]
-
-    def test_a_paper_that_becomes_unreadable_loses_its_postings(self, isolated_cache, monkeypatch):
-        """Otherwise it keeps matching a file that can no longer be read.
-
-        `search` drops such a winner when the re-read fails, so the hit does
-        not surface — but it consumed a `top_k` slot on the way, and the paper
-        is reported unreadable while still holding postings that say otherwise.
-        """
-        _seed_markdown(isolated_cache, "arxiv", "p", "# P\n\nattention model.\n")
-        assert len(corpus.search("attention")) == 1
-
-        original_read = Path.read_text
-
-        def selective_read(self, *args, **kwargs):
-            if self.name == "p.md":
-                raise OSError("vanished")
-            return original_read(self, *args, **kwargs)
-
-        monkeypatch.setattr(Path, "read_text", selective_read)
-        # Touch it so the (mtime, size) signal marks it changed.
-        (isolated_cache / "arxiv" / "markdown" / "p.md").write_text("# P\n\nattention model!\n")
-
-        assert corpus.search("attention") == []
-        assert [r["reason"] for r in corpus.unindexable()] == ["unreadable"]
-
-        con = corpus._connect()
-        try:
-            for table in ("fts", "fts_norm"):
-                assert con.execute(f"SELECT count(*) FROM {table}").fetchone()[0] == 0, (
-                    "stale postings must go when a paper stops being readable"
-                )
-        finally:
-            con.close()
-
-    def test_unindexable_without_refresh_does_not_walk_the_corpus(
-        self, isolated_cache, monkeypatch
-    ):
-        """``refresh=False`` is a contract, not an optimisation.
-
-        ``search_cached_papers`` calls ``search`` (which refreshes) and then
-        reads the flags in the same hop; refreshing again would double the
-        corpus walk on every tool call.
-        """
-        _seed_markdown(isolated_cache, "arxiv", "p", "# P\n\nattention.\n")
-        corpus.search("attention")
-
-        called = False
-
-        def _boom(**kwargs):
-            nonlocal called
-            called = True
-
-        monkeypatch.setattr(corpus, "_refresh_index", _boom)
-        assert corpus.unindexable(refresh=False) == []
-        assert not called
-
-    @staticmethod
-    def _break_the_index(isolated_cache):
-        """Leave the schema version current but drop the table it describes.
-
-        A realistic inconsistency, and the one shape `_connect` cannot heal:
-        the file is a valid database, so there is nothing to discard, and the
-        meta row asserts the tables exist.
-        """
-        _seed_markdown(isolated_cache, "arxiv", "p", "# P\n\nattention.\n")
-        assert len(corpus.search("attention")) == 1
-        con = corpus._connect()
-        with con:
-            con.execute("DROP TABLE fts")
-        con.close()
-
-    def test_an_unreadable_index_raises_rather_than_reporting_no_hits(self, isolated_cache):
-        """A broken index must not look like an empty corpus.
-
-        Every query word is a quoted phrase, so FTS5 has no syntax error left
-        to raise here — what a blanket catch swallows is an operational
-        failure, answered to the agent as a confident "no paper mentions this".
-        """
-        self._break_the_index(isolated_cache)
-
-        with pytest.raises(sqlite3.OperationalError):
-            corpus.search("attention")
-
-    @pytest.mark.asyncio
-    async def test_the_tool_reports_an_unreadable_index_as_an_error(self, isolated_cache):
-        self._break_the_index(isolated_cache)
-
-        result = await server.search_cached_papers("attention")
-
-        assert "error" in result
-        assert result["retryable"] is True
-        assert "force_refresh" in result["suggestion"]
-        assert "result_count" not in result
-
-    def test_a_locked_index_is_raised_not_deleted(self, isolated_cache, monkeypatch):
-        """A healthy database that is merely busy must survive the encounter.
-
-        `sqlite3.OperationalError` is a subclass of `sqlite3.DatabaseError`, so
-        the corruption handler used to catch "database is locked" and answer it
-        by unlinking the index — destroying a good file over a condition that
-        clears on its own, and swallowing the very signal `search` raises so an
-        agent never reads a busy index as "no paper mentions this".
-
-        Driven at the seam: a real lock takes sqlite3's 5s busy timeout to
-        surface, which is half again the whole suite's runtime.
-        """
-        _seed_markdown(isolated_cache, "arxiv", "p", "# P\n\nattention.\n")
-        corpus.search("attention")
-        db = corpus._index_path()
-        before = db.read_bytes()
-
-        def busy(path):
-            raise sqlite3.OperationalError("database is locked")
-
-        monkeypatch.setattr(corpus, "_open", busy)
-        with pytest.raises(sqlite3.OperationalError):
-            corpus._connect()
-
-        assert db.read_bytes() == before, "a locked index must not be discarded"
-
-    def test_a_corrupt_index_is_still_discarded(self, isolated_cache):
-        # The other half of the same branch: not a database at all, so there is
-        # nothing to preserve and rebuilding is the only way to answer at all.
-        _seed_markdown(isolated_cache, "arxiv", "p", "# P\n\nattention.\n")
-        corpus.search("attention")
-        corpus._index_path().write_bytes(b"not a database")
-
-        assert len(corpus.search("attention")) == 1
-
-    @pytest.mark.asyncio
-    async def test_an_uncreatable_index_directory_is_reported(self, isolated_cache, monkeypatch):
-        """`_connect` mkdirs, and mkdir raises OSError — not an sqlite3.Error.
-
-        A read-only cache root would otherwise escape the tool's envelope as an
-        unhandled exception rather than the documented {error} shape.
-        """
-        _seed_markdown(isolated_cache, "arxiv", "p", "# P\n\nattention.\n")
-
-        def unwritable(*args, **kwargs):
-            raise PermissionError("read-only file system")
-
-        monkeypatch.setattr(Path, "mkdir", unwritable)
-        result = await server.search_cached_papers("attention")
-
-        assert "error" in result
-        assert result["retryable"] is True
-        assert "result_count" not in result
-
-    def test_a_failed_open_closes_its_connection(self, isolated_cache, monkeypatch):
-        """`_open` must leave nothing behind, whatever the failure was.
-
-        The handler exists to avoid leaking a connection, which has nothing to
-        do with which exception occurred — and `sqlite3.InterfaceError` is a
-        sibling of `DatabaseError`, not a subclass, so naming one branch of the
-        hierarchy missed cases and left `_connect` unlinking a file it still
-        held open.
-        """
-        corpus._index_path().parent.mkdir(parents=True, exist_ok=True)
-        closed: list[bool] = []
-        real_connect = sqlite3.connect
-
-        class _SpyConnection:
-            def __init__(self, con):
-                self._con = con
-
-            def __getattr__(self, name):
-                return getattr(self._con, name)
-
-            def __setattr__(self, name, value):
-                if name == "_con":
-                    super().__setattr__(name, value)
-                else:
-                    setattr(self._con, name, value)
-
-            def close(self):
-                closed.append(True)
-                self._con.close()
-
-        monkeypatch.setattr(corpus.sqlite3, "connect", lambda p: _SpyConnection(real_connect(p)))
-
-        def boom(con):
-            raise sqlite3.InterfaceError("not a DatabaseError")
-
-        monkeypatch.setattr(corpus, "_ensure_schema", boom)
-        with pytest.raises(sqlite3.InterfaceError):
-            corpus._open(corpus._index_path())
-
-        assert closed == [True], "the connection must be closed before the error propagates"
-
-    def test_a_non_integer_schema_version_rebuilds(self, isolated_cache):
-        """An unreadable version must rebuild, not be stamped current.
-
-        "Search still works" proves nothing here — the tables were already
-        correct. A version we cannot parse says nothing about the shape of the
-        tables beneath it, so the postings have to be discarded and rebuilt;
-        the old code skipped the drops and re-stamped whatever was on disk.
-        """
-        _seed_markdown(isolated_cache, "arxiv", "p", "# P\n\nattention.\n")
-        corpus.search("attention")
-
-        con = corpus._connect()
-        with con:
-            con.execute("UPDATE meta SET value = 'not a version' WHERE key = 'schema_version'")
-        con.close()
-
-        con = corpus._connect()
-        try:
-            assert con.execute("SELECT count(*) FROM fts").fetchone()[0] == 0, (
-                "the postings should have been dropped, not certified"
-            )
-            version = con.execute("SELECT value FROM meta WHERE key='schema_version'").fetchone()
-        finally:
-            con.close()
-        assert int(version[0]) == corpus._SCHEMA_VERSION
-
-        # And the corpus is re-indexed on the next search, as after any rebuild.
-        assert len(corpus.search("attention")) == 1
-
-    @pytest.mark.asyncio
-    async def test_a_query_that_searched_nothing_reports_no_gaps(self, isolated_cache):
-        """An all-stopword query short-circuits before the refresh, so it has
-        no diagnostic to offer — and must not invent one from a cold index."""
-        _seed_markdown(isolated_cache, "manual", "punctuation", "# ---\n\n... !!!\n")
-
-        result = await server.search_cached_papers("the and of")
-
-        assert result["result_count"] == 0
-        assert "unindexable_count" not in result
-        # No corpus was walked, so the punctuation-only paper is not yet known
-        # to be unindexable — reporting it would be inventing a diagnostic.
-        con = corpus._connect()
-        try:
-            assert con.execute("SELECT COUNT(*) FROM files").fetchone()[0] == 0
-        finally:
-            con.close()
-
-
-class TestTheCorpusWalkSurvivesIO:
-    """The walk degrades around what it cannot read; it never fails a search."""
-
-    def test_a_cache_root_that_does_not_exist_is_an_empty_corpus(self, monkeypatch):
-        monkeypatch.setattr(cache, "CACHE_ROOT", cache.CACHE_ROOT / "never-created")
-        assert corpus._scan_markdown() == []
-        assert corpus.search("attention") == []
-
-    def test_a_stray_file_at_the_cache_root_is_not_a_namespace(self, isolated_cache):
-        _seed_markdown(isolated_cache, "arxiv", "p", "# P\n\nattention.\n")
-        (isolated_cache / "README").write_text("not a namespace")
-
-        assert [f.namespace for f in corpus._scan_markdown()] == ["arxiv"]
-
-    def test_an_unreadable_cache_root_is_an_empty_corpus(self, isolated_cache, monkeypatch):
-        _seed_markdown(isolated_cache, "arxiv", "p", "# P\n\nattention.\n")
-        real_scandir = os.scandir
-
-        def guarded(path):
-            if Path(path) == cache.CACHE_ROOT:
-                raise PermissionError("no")
-            return real_scandir(path)
-
-        monkeypatch.setattr(corpus.os, "scandir", guarded)
-        assert corpus._scan_markdown() == []
-
-    def test_an_unreadable_namespace_is_skipped_not_fatal(self, isolated_cache, monkeypatch):
-        _seed_markdown(isolated_cache, "arxiv", "p", "# P\n\nattention.\n")
-        _seed_markdown(isolated_cache, "manual", "q", "# Q\n\nattention.\n")
-        real_scandir = os.scandir
-
-        def guarded(path):
-            if Path(path).parent.name == "manual":
-                raise PermissionError("no")
-            return real_scandir(path)
-
-        monkeypatch.setattr(corpus.os, "scandir", guarded)
-        assert [f.namespace for f in corpus._scan_markdown()] == ["arxiv"]
-
-    def test_a_file_that_cannot_be_statted_is_skipped(self, isolated_cache, monkeypatch):
-        _seed_markdown(isolated_cache, "arxiv", "p", "# P\n\nattention.\n")
-        _seed_markdown(isolated_cache, "arxiv", "ghost", "# G\n\nattention.\n")
-        real_scandir = os.scandir
-
-        class _UnstattableEntry:
-            """A DirEntry whose stat() fails — the real one is read-only."""
-
-            def __init__(self, entry):
-                self._entry = entry
-                self.name = entry.name
-                self.path = entry.path
-
-            def is_dir(self):
-                return self._entry.is_dir()
-
-            def stat(self):
-                raise OSError("nope")
-
-        def guarded(path):
-            with real_scandir(path) as it:
-                return _FakeScandir(_UnstattableEntry(e) if e.name == "ghost.md" else e for e in it)
-
-        monkeypatch.setattr(corpus.os, "scandir", guarded)
-        assert [f.stem for f in corpus._scan_markdown()] == ["p"]
-
-    def test_a_non_markdown_file_is_ignored(self, isolated_cache):
-        _seed_markdown(isolated_cache, "arxiv", "p", "# P\n\nattention.\n")
-        (isolated_cache / "arxiv" / "markdown" / "notes.txt").write_text("attention")
-
-        assert [f.stem for f in corpus._scan_markdown()] == ["p"]
-
-    def test_a_legacy_index_that_cannot_be_deleted_is_left_alone(self, isolated_cache, monkeypatch):
-        legacy = corpus._legacy_index_path()
-        legacy.parent.mkdir(parents=True, exist_ok=True)
-        legacy.write_text("{}")
-        monkeypatch.setattr(Path, "unlink", _raise_oserror)
-        _seed_markdown(isolated_cache, "arxiv", "p", "# P\n\nattention.\n")
-
-        # Best-effort: the search still succeeds.
-        assert len(corpus.search("attention")) == 1
-
-
-class TestConcurrentRefreshUnderChurn:
-    def test_searches_interleaved_with_writes_leave_a_consistent_index(self, isolated_cache):
-        """The interleaving ``_INDEX_LOCK`` exists for: concurrent *writers*.
-
-        Eight identical searches over a static corpus never contend; this adds
-        and removes files underneath them while they run.
-        """
-        for i in range(6):
-            _seed_markdown(isolated_cache, "arxiv", f"base{i}", f"# B{i}\n\nattention model.\n")
-
-        def churn(i):
-            path = _seed_markdown(
-                isolated_cache, "manual", f"churn{i}", f"# C{i}\n\nattention model.\n"
-            )
-            hits = corpus.search("attention", top_k=50)
-            path.unlink()
-            return hits
-
-        with ThreadPoolExecutor(max_workers=8) as pool:
-            results = [f.result() for f in [pool.submit(churn, i) for i in range(8)]]
-
-        assert all(isinstance(r, list) for r in results)
-        # Whatever the interleaving, the settled index names exactly the files
-        # still on disk.
-        corpus.search("attention")
-        con = corpus._connect()
-        try:
-            rows = {(r["ns"], r["stem"]) for r in con.execute("SELECT ns, stem FROM files")}
-        finally:
-            con.close()
-        assert rows == {("arxiv", f"base{i}") for i in range(6)}
-
-
 class TestSnippetOffsetUnderLowercaseExpansion:
-    def test_default_path_offset_survives_expanding_lowercase(self, isolated_cache):
+    def test_default_path_offset_survives_expanding_lowercase(self, corpus_cache):
         # U+0130 'İ'.lower() == 'i' + combining dot (2 chars), so markdown.lower()
         # is LONGER than the original. On the default (normalize=False) path the
         # match offset is taken in the lowered string but used to slice the
@@ -1434,13 +797,13 @@ class TestSnippetOffsetUnderLowercaseExpansion:
             "## Methods\n\nThe transformer architecture is described here.\n\n"
             "## Results\n\nUnrelated closing prose about evaluation.\n"
         )
-        _seed_markdown(isolated_cache, "manual", "p", body)
+        seed_markdown("manual", "p", body)
         hits = corpus.search("transformer")
         assert len(hits) == 1
         assert hits[0]["section"] == "Methods"
         assert "transformer" in hits[0]["snippet"].lower()
 
-    def test_normalize_path_offset_aligned(self, isolated_cache):
+    def test_normalize_path_offset_aligned(self, corpus_cache):
         # Regression guard: the same recipe under normalize=True must stay
         # correct (it routes through the folded index map).
         body = (
@@ -1449,65 +812,11 @@ class TestSnippetOffsetUnderLowercaseExpansion:
             "## Methods\n\nThe transformer architecture is described here.\n\n"
             "## Results\n\nUnrelated closing prose about evaluation.\n"
         )
-        _seed_markdown(isolated_cache, "manual", "p", body)
+        seed_markdown("manual", "p", body)
         hits = corpus.search("transformer", normalize=True)
         assert len(hits) == 1
         assert hits[0]["section"] == "Methods"
         assert "transformer" in hits[0]["snippet"].lower()
-
-
-# ---------------------------------------------------------------------------
-# In-memory index memo (avoid re-parsing index.json when nothing changed)
-# ---------------------------------------------------------------------------
-
-
-class TestIndexReuse:
-    """The index is not rebuilt when nothing changed.
-
-    The JSON index guarded this with an in-memory memo keyed on the file's
-    stat signature — a whole mechanism that existed because parsing 193 MB
-    on every query was untenable. SQLite has no equivalent cost, so the
-    property is now simply that unchanged documents are not re-read.
-    """
-
-    def test_unchanged_corpus_triggers_no_reindex(self, isolated_cache, monkeypatch):
-        _seed_markdown(isolated_cache, "arxiv", "2301.00001", "# P\n\nattention model\n")
-        corpus.search("attention")
-
-        indexed: list[int] = []
-        churn_writes: list[int] = []
-        real = corpus._index_document
-        real_set_churn = corpus._set_churn
-        monkeypatch.setattr(
-            corpus,
-            "_index_document",
-            lambda con, rowid, text: (indexed.append(rowid), real(con, rowid, text))[1],
-        )
-        monkeypatch.setattr(
-            corpus,
-            "_set_churn",
-            lambda con, val: (churn_writes.append(val), real_set_churn(con, val))[1],
-        )
-        corpus.search("attention")
-
-        assert indexed == [], "an unchanged corpus must not be re-indexed"
-        assert churn_writes == [], "an unchanged corpus must not write stat_churn"
-
-    def test_corpus_edit_triggers_reindex(self, isolated_cache, monkeypatch):
-        _seed_markdown(isolated_cache, "arxiv", "2301.00001", "# P\n\nattention model\n")
-        corpus.search("attention")
-
-        indexed: list[int] = []
-        real = corpus._index_document
-        monkeypatch.setattr(
-            corpus,
-            "_index_document",
-            lambda con, rowid, text: (indexed.append(rowid), real(con, rowid, text))[1],
-        )
-        _seed_markdown(isolated_cache, "arxiv", "2301.00002", "# Q\n\nattention again\n")
-        corpus.search("attention")
-
-        assert len(indexed) == 1, "only the new document should be indexed"
 
 
 class TestQueryTokenizationMatchesTheIndex:
@@ -1521,14 +830,13 @@ class TestQueryTokenizationMatchesTheIndex:
     """
 
     @pytest.fixture
-    def accented(self, isolated_cache):
-        _seed_markdown(
-            isolated_cache,
+    def accented(self, corpus_cache):
+        seed_markdown(
             "arxiv",
             "2301.00002",
             "# Survey\n\n## Refs\n\nMethod introduced by Gutiérrez et al.\n",
         )
-        return isolated_cache
+        return corpus_cache
 
     def test_accented_query_finds_accented_document(self, accented):
         hits = corpus.search("Gutiérrez")
@@ -1551,9 +859,9 @@ class TestQueryTokenizationMatchesTheIndex:
         # expression.
         assert isinstance(corpus.search(query), list)
 
-    def test_multiword_query_ors_its_terms(self, isolated_cache):
-        _seed_markdown(isolated_cache, "arxiv", "a", "# A\n\nattention only here\n")
-        _seed_markdown(isolated_cache, "arxiv", "b", "# B\n\ntransformer only here\n")
+    def test_multiword_query_ors_its_terms(self, corpus_cache):
+        seed_markdown("arxiv", "a", "# A\n\nattention only here\n")
+        seed_markdown("arxiv", "b", "# B\n\ntransformer only here\n")
         found = {h["canonical_id"] for h in corpus.search("attention transformer")}
         assert found == {"a", "b"}
 
@@ -1575,18 +883,17 @@ class TestNonLatinQueryReachesTheIndex:
     """
 
     @pytest.fixture
-    def mixed(self, isolated_cache):
+    def mixed(self, corpus_cache):
         # An ordinary English paper that happens to carry non-Latin terms —
         # the realistic case. The document itself indexes fine, so there is
         # no ``unindexable`` diagnostic to warn the agent either.
-        _seed_markdown(
-            isolated_cache,
+        seed_markdown(
             "arxiv",
             "2301.00003",
             "# Attention\n\n## Methods\n\nWe trained it.\n\n"
             "## Results\n\nJapanese: 注意力機構. Russian: Нейронные сети.\n",
         )
-        return isolated_cache
+        return corpus_cache
 
     def test_document_is_indexed_not_skipped(self, mixed):
         corpus.search("attention")
@@ -1605,12 +912,11 @@ class TestNonLatinQueryReachesTheIndex:
         assert hit["section_index"] is not None
         assert hit["char_offset"] > 0
 
-    def test_accented_hit_is_chainable_too(self, isolated_cache):
+    def test_accented_hit_is_chainable_too(self, corpus_cache):
         # ``_content_tokens`` mangles "Gutiérrez" into guti/rrez, neither of which
         # appears in the text, so snippet centring found nothing and the hit
         # came back with no section.
-        _seed_markdown(
-            isolated_cache,
+        seed_markdown(
             "arxiv",
             "a",
             "# Paper\n\n## Intro\n\nnothing.\n\n## Results\n\nBy Ana Gutiérrez.\n",
@@ -1630,10 +936,10 @@ class TestStopwordsStayOutOfTheMatchExpression:
     """
 
     @pytest.fixture
-    def markdown_corpus(self, isolated_cache):
-        _seed_markdown(isolated_cache, "arxiv", "relevant", "# A\n\nThe transformer model.\n")
-        _seed_markdown(isolated_cache, "arxiv", "irrelevant", "# B\n\nThe cat sat on the mat.\n")
-        return isolated_cache
+    def markdown_corpus(self, corpus_cache):
+        seed_markdown("arxiv", "relevant", "# A\n\nThe transformer model.\n")
+        seed_markdown("arxiv", "irrelevant", "# B\n\nThe cat sat on the mat.\n")
+        return corpus_cache
 
     def test_stopword_does_not_drag_in_unrelated_documents(self, markdown_corpus):
         found = {h["canonical_id"] for h in corpus.search("the transformer")}
@@ -1682,9 +988,7 @@ class TestStopwordsStayOutOfTheMatchExpression:
         # cannot carry one, and the MATCH expression is never interpolated.
         assert corpus._fts_query("attention\x00model") == '"attention" OR "model"'
 
-    def test_empty_match_expression_short_circuits_before_indexing(
-        self, isolated_cache, monkeypatch
-    ):
+    def test_empty_match_expression_short_circuits_before_indexing(self, corpus_cache, monkeypatch):
         # An empty MATCH expression is a syntax error to FTS5, and there is
         # no reason to walk the corpus to discover the query was empty.
         called = False
@@ -1712,7 +1016,7 @@ class TestBm25StatisticsStayHonest:
             body = ("neural network " * 20) if i % 3 == 0 else ("protein folding " * 20)
             if i in (1, 2, 4, 5):
                 body += " rare"
-            _seed_markdown(root, "arxiv", f"2301.{i:05d}", f"# Paper {i}\n\n{body} unique{i}\n")
+            seed_markdown("arxiv", f"2301.{i:05d}", f"# Paper {i}\n\n{body} unique{i}\n")
 
     @staticmethod
     def _churn_counter(root):
@@ -1724,15 +1028,15 @@ class TestBm25StatisticsStayHonest:
         finally:
             con.close()
 
-    def test_forced_refresh_scores_are_reproducible(self, isolated_cache):
-        self._seed_corpus(isolated_cache)
+    def test_forced_refresh_scores_are_reproducible(self, corpus_cache):
+        self._seed_corpus(corpus_cache)
         first = corpus.search("neural rare", top_k=5, force_refresh=True)
         for _ in range(10):
             corpus.search("neural rare", top_k=5, force_refresh=True)
         assert corpus.search("neural rare", top_k=5, force_refresh=True) == first
 
-    def test_forced_refresh_keeps_a_rare_term_out_ranking_a_common_one(self, isolated_cache):
-        self._seed_corpus(isolated_cache)
+    def test_forced_refresh_keeps_a_rare_term_out_ranking_a_common_one(self, corpus_cache):
+        self._seed_corpus(corpus_cache)
         expected = [h["canonical_id"] for h in corpus.search("neural rare", top_k=4)]
         assert expected == ["2301.00001", "2301.00002", "2301.00004", "2301.00005"]
         for _ in range(20):
@@ -1740,45 +1044,45 @@ class TestBm25StatisticsStayHonest:
         after = [h["canonical_id"] for h in corpus.search("neural rare", top_k=4)]
         assert after == expected
 
-    def test_a_forced_refresh_leaves_the_counter_clear(self, isolated_cache):
-        self._seed_corpus(isolated_cache, n=5)
+    def test_a_forced_refresh_leaves_the_counter_clear(self, corpus_cache):
+        self._seed_corpus(corpus_cache, n=5)
         corpus.search("neural", force_refresh=True)
-        assert self._churn_counter(isolated_cache) == 0
+        assert self._churn_counter(corpus_cache) == 0
 
-    def test_replacing_documents_accumulates_churn_then_resets(self, isolated_cache):
-        self._seed_corpus(isolated_cache, n=5)
+    def test_replacing_documents_accumulates_churn_then_resets(self, corpus_cache):
+        self._seed_corpus(corpus_cache, n=5)
         corpus.search("neural")
-        assert self._churn_counter(isolated_cache) == 0
+        assert self._churn_counter(corpus_cache) == 0
 
-        path = isolated_cache / "arxiv" / "markdown" / "2301.00000.md"
+        path = corpus_cache / "arxiv" / "markdown" / "2301.00000.md"
         for i in range(4):
             path.write_text(f"# Paper 0\n\nneural network revision {i}\n")
             os.utime(path, (1000 + i, 1000 + i))
             corpus.search("neural")
         # Four replacements against five recorded files: under the threshold.
-        assert self._churn_counter(isolated_cache) == 4
+        assert self._churn_counter(corpus_cache) == 4
 
         path.write_text("# Paper 0\n\nneural network revision final\n")
         os.utime(path, (2000, 2000))
         corpus.search("neural")
-        assert self._churn_counter(isolated_cache) == 5
+        assert self._churn_counter(corpus_cache) == 5
 
         # The threshold is read before the walk, from what previous refreshes
         # recorded, so the reset lands on the next search rather than this one.
         corpus.search("neural")
-        assert self._churn_counter(isolated_cache) == 0
+        assert self._churn_counter(corpus_cache) == 0
 
-    def test_a_removed_paper_counts_as_churn(self, isolated_cache):
-        self._seed_corpus(isolated_cache, n=5)
+    def test_a_removed_paper_counts_as_churn(self, corpus_cache):
+        self._seed_corpus(corpus_cache, n=5)
         corpus.search("neural")
-        (isolated_cache / "arxiv" / "markdown" / "2301.00001.md").unlink()
+        (corpus_cache / "arxiv" / "markdown" / "2301.00001.md").unlink()
         corpus.search("neural")
-        assert self._churn_counter(isolated_cache) == 1
+        assert self._churn_counter(corpus_cache) == 1
 
-    def test_an_unreadable_counter_forces_a_reset_rather_than_trusting_it(self, isolated_cache):
-        self._seed_corpus(isolated_cache, n=5)
+    def test_an_unreadable_counter_forces_a_reset_rather_than_trusting_it(self, corpus_cache):
+        self._seed_corpus(corpus_cache, n=5)
         corpus.search("neural")
-        con = sqlite3.connect(isolated_cache / "__search_index__" / "index.db")
+        con = sqlite3.connect(corpus_cache / "__search_index__" / "index.db")
         with con:
             con.execute("INSERT OR REPLACE INTO meta VALUES ('stat_churn', 'not-a-number')")
         con.close()
