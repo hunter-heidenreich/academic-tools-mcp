@@ -46,15 +46,6 @@ NAMESPACE = "openalex"
 # Agent-facing provider name; every site that names us reads it.
 LABEL = "OpenAlex"
 
-# JSON body: a malformed/truncated 200 is transient, never a miss.
-_PARSE_ERRORS = http.JSON_PARSE_ERRORS
-
-
-def _parse_error_dict() -> dict[str, Any]:
-    """Fresh structured error for an unparseable OpenAlex response."""
-    return http.parse_error_dict(LABEL)
-
-
 # A 10x margin under OpenAlex's documented 100 req/sec: the credit budget binds long
 # before the rate does. The concurrency cap lets a reference-graph traversal run lookups
 # in parallel (OpenAlex documents no concurrency limit); the burst cap, as with every
@@ -135,36 +126,23 @@ async def _throttled_search_get(url: str, **kwargs: Any) -> httpx.Response:
 
 
 def _warm_work_mappings(work: dict[str, Any], *, doi: str | None = None) -> dict[str, Any]:
-    """Cross-warm ``work_ids`` and ``pmids`` mappings from a full OpenAlex work object.
+    """Cross-warm ``work_ids``, ``pmids``, and ``pmcids`` mappings from a full OpenAlex work object.
 
     Every path that receives a full work (``search_works``, ``get_work``,
     ``get_works_batch``, ``resolve_pmid``, ``resolve_work_id``) warms these view
-    entities so a follow-up resolution by OpenAlex work ID or PMID costs no HTTP
-    request.
+    entities so a follow-up resolution by OpenAlex work ID, PMID, or PMCID costs
+    no HTTP request.
     """
     canonical_doi_val = doi if doi is not None else _canonical_from_response_doi(work.get("doi"))
     raw_id = work.get("id")
     openalex_id = raw_id if isinstance(raw_id, str) else None
     mapping = {"doi": canonical_doi_val, "openalex_id": openalex_id}
-    if (
-        isinstance(openalex_id, str)
-        and (w_key := canonical_work_id(openalex_id))
-        and _WORK_ID_RE.match(w_key)
-    ):
+    if (w_key := _extract_batch_work_id(work)) is not None:
         cache.warm(NAMESPACE, "work_ids", w_key, mapping, max_age_seconds=_POSITIVE_TTL_SECONDS)
-    if isinstance(ids := work.get("ids"), dict):
-        if isinstance(raw_pmid := ids.get("pmid"), str):
-            pmid_key = normalize_pmid(raw_pmid)
-            if _PMID_RE.match(pmid_key):
-                cache.warm(
-                    NAMESPACE, "pmids", pmid_key, mapping, max_age_seconds=_POSITIVE_TTL_SECONDS
-                )
-        if isinstance(raw_pmcid := ids.get("pmcid"), str):
-            pmcid_key = canonical_pmcid(raw_pmcid)
-            if _PMCID_RE.match(pmcid_key):
-                cache.warm(
-                    NAMESPACE, "pmcids", pmcid_key, mapping, max_age_seconds=_POSITIVE_TTL_SECONDS
-                )
+    if (pmid_key := _extract_batch_pmid(work)) is not None:
+        cache.warm(NAMESPACE, "pmids", pmid_key, mapping, max_age_seconds=_POSITIVE_TTL_SECONDS)
+    if (pmcid_key := _extract_batch_pmcid(work)) is not None:
+        cache.warm(NAMESPACE, "pmcids", pmcid_key, mapping, max_age_seconds=_POSITIVE_TTL_SECONDS)
     return mapping
 
 
@@ -180,114 +158,9 @@ def _traded_ids(work: dict[str, Any]) -> dict[str, Any]:
     doi = doinorm.canonical(work_doi) if isinstance(work_doi, str) and work_doi else None
     if doi:
         cache.warm(NAMESPACE, "works", doi, work, max_age_seconds=_POSITIVE_TTL_SECONDS)
-    elif (
-        isinstance(raw_id := work.get("id"), str)
-        and (w_key := canonical_work_id(raw_id))
-        and _WORK_ID_RE.match(w_key)
-    ):
+    elif (w_key := _extract_batch_work_id(work)) is not None:
         cache.put(NAMESPACE, "works", w_key, work)
     return _warm_work_mappings(work, doi=doi)
-
-
-async def resolve_pmid(pmid: str, *, force_refresh: bool = False) -> dict[str, Any]:
-    """Trade a PMID for the paper's DOI, so no paper caches twice.
-
-    Returns ``{doi, openalex_id}`` — ``doi`` ``None`` when OpenAlex indexes the
-    work without one — or the shared ``{error, ...}`` contract. The fetch warms
-    ``works`` under that DOI, so the ``get_work`` that follows costs no request;
-    a 404 negative-caches under the PMID.
-    """
-    canonical = normalize_pmid(pmid)
-
-    async def _fetch() -> dict[str, Any]:
-        # ``safe=""``: a PMID has no path structure, so a stray slash is an escape.
-        api_pmid = quote(canonical, safe="")
-        return await _fetch_singleton(
-            entity="pmids",
-            url=f"{OPENALEX_BASE_URL}/works/pmid:{api_pmid}",
-            bare=canonical,
-            canonical=canonical,
-            not_found_error=f"No work found for PMID: {pmid}",
-            store=_traded_ids,
-        )
-
-    return await cache.cached_lookup(
-        single_flight=_single_flight,
-        namespace=NAMESPACE,
-        entity="pmids",
-        canonical=canonical,
-        positive_ttl=_POSITIVE_TTL_SECONDS,
-        fetch=_fetch,
-        force_refresh=force_refresh,
-        sf_key=("pmid", canonical),
-    )
-
-
-async def resolve_pmcid(pmcid: str, *, force_refresh: bool = False) -> dict[str, Any]:
-    """Trade a PMCID for the paper's DOI (or OpenAlex work ID when DOI-less).
-
-    Same contract as :func:`resolve_pmid`: calls ``/works/pmcid:PMC...``, warms
-    ``works`` and sibling ID caches, and caches the mapping under ``pmcids``.
-    """
-    normalized = normalize_pmcid(pmcid)
-    canonical = canonical_pmcid(pmcid)
-
-    async def _fetch() -> dict[str, Any]:
-        api_pmcid = quote(normalized, safe="")
-        return await _fetch_singleton(
-            entity="pmcids",
-            url=f"{OPENALEX_BASE_URL}/works/pmcid:{api_pmcid}",
-            bare=normalized,
-            canonical=canonical,
-            not_found_error=f"No work found for PMCID: {pmcid}",
-            store=_traded_ids,
-        )
-
-    return await cache.cached_lookup(
-        single_flight=_single_flight,
-        namespace=NAMESPACE,
-        entity="pmcids",
-        canonical=canonical,
-        positive_ttl=_POSITIVE_TTL_SECONDS,
-        fetch=_fetch,
-        force_refresh=force_refresh,
-        sf_key=("pmcid", canonical),
-    )
-
-
-async def resolve_work_id(work_id: str, *, force_refresh: bool = False) -> dict[str, Any]:
-    """Trade an OpenAlex work ID for the paper's DOI, so no paper caches twice.
-
-    Same contract as :func:`resolve_pmid`, for the id every OpenCitations graph row and
-    every ``search_openalex`` hit carries — including the rows that carry no DOI, which
-    is what made them unchainable. ``{doi, openalex_id}``, ``doi`` ``None`` for a work
-    OpenAlex indexes without one, or the shared ``{error, ...}`` contract.
-    """
-    canonical = canonical_work_id(work_id)
-
-    async def _fetch() -> dict[str, Any]:
-        # ``safe=""``: a work ID has no path structure, so a stray slash is an escape.
-        # No ``openalex:`` prefix — OpenAlex resolves the bare id under ``/works/``.
-        api_id = quote(canonical, safe="")
-        return await _fetch_singleton(
-            entity="work_ids",
-            url=f"{OPENALEX_BASE_URL}/works/{api_id}",
-            bare=canonical,
-            canonical=canonical,
-            not_found_error=f"No work found for OpenAlex ID: {work_id}",
-            store=_traded_ids,
-        )
-
-    return await cache.cached_lookup(
-        single_flight=_single_flight,
-        namespace=NAMESPACE,
-        entity="work_ids",
-        canonical=canonical,
-        positive_ttl=_POSITIVE_TTL_SECONDS,
-        fetch=_fetch,
-        force_refresh=force_refresh,
-        sf_key=("work_id", canonical),
-    )
 
 
 async def _fetch_singleton(
@@ -297,9 +170,11 @@ async def _fetch_singleton(
     bare: str,
     canonical: str,
     not_found_error: str,
+    sf_key: tuple[str, str],
+    force_refresh: bool,
     store: Callable[[dict[str, Any]], dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
-    """GET one OpenAlex singleton endpoint, applying the shared caching decisions.
+    """Cached single-flight GET for one OpenAlex singleton endpoint.
 
     The body every entity getter shares, so the 404-before-``raise_for_status``
     ordering, the negative-cache write, the shape guard and the uncached
@@ -315,32 +190,113 @@ async def _fetch_singleton(
     occupy two entries on two TTL clocks. Runs after the shape guard, so it is
     handed a dict with an ``id``. Default: cache the body verbatim.
     """
-    if not bare or not http.addresses_a_record(url):
-        # Bad identifier: refused before a request is spent, so nothing is cached.
-        return http.not_found(not_found_error)
 
-    try:
-        # Zero credits, so a spent budget must not refuse it.
-        response = await _throttled_get(url, params=_build_params(), metered=False)
+    async def _fetch() -> dict[str, Any]:
+        if not bare or not http.addresses_a_record(url):
+            # Bad identifier: refused before a request is spent, so nothing is cached.
+            return http.not_found(not_found_error)
 
-        if response.status_code == 404:
-            err = http.not_found(not_found_error)
-            cache.put_negative(NAMESPACE, entity, canonical, err)
-            return err
+        try:
+            # Zero credits, so a spent budget must not refuse it.
+            response = await _throttled_get(url, params=_build_params(), metered=False)
 
-        response.raise_for_status()
-        data = response.json()
-    except _PARSE_ERRORS:
-        return _parse_error_dict()
-    except http.HTTPX_ERRORS as e:
-        return http.error_dict(LABEL, e)
+            if response.status_code == 404:
+                err = http.not_found(not_found_error)
+                cache.put_negative(NAMESPACE, entity, canonical, err)
+                return err
 
-    if not isinstance(data, dict) or "id" not in data:
-        return _parse_error_dict()
+            response.raise_for_status()
+            data = response.json()
+        except http.JSON_PARSE_ERRORS:
+            return http.parse_error_dict(LABEL)
+        except http.HTTPX_ERRORS as e:
+            return http.error_dict(LABEL, e)
 
-    record = store(data) if store is not None else data
-    cache.put(NAMESPACE, entity, canonical, record)
-    return record
+        if not isinstance(data, dict) or "id" not in data:
+            return http.parse_error_dict(LABEL)
+
+        record = store(data) if store is not None else data
+        cache.put(NAMESPACE, entity, canonical, record)
+        return record
+
+    return await cache.cached_lookup(
+        single_flight=_single_flight,
+        namespace=NAMESPACE,
+        entity=entity,
+        canonical=canonical,
+        positive_ttl=_POSITIVE_TTL_SECONDS,
+        fetch=_fetch,
+        force_refresh=force_refresh,
+        sf_key=sf_key,
+    )
+
+
+async def resolve_pmid(pmid: str, *, force_refresh: bool = False) -> dict[str, Any]:
+    """Trade a PMID for the paper's DOI, so no paper caches twice.
+
+    Returns ``{doi, openalex_id}`` — ``doi`` ``None`` when OpenAlex indexes the
+    work without one — or the shared ``{error, ...}`` contract. The fetch warms
+    ``works`` under that DOI, so the ``get_work`` that follows costs no request;
+    a 404 negative-caches under the PMID.
+    """
+    canonical = normalize_pmid(pmid)
+    # ``safe=""``: a PMID has no path structure, so a stray slash is an escape.
+    api_pmid = quote(canonical, safe="")
+    return await _fetch_singleton(
+        entity="pmids",
+        url=f"{OPENALEX_BASE_URL}/works/pmid:{api_pmid}",
+        bare=canonical,
+        canonical=canonical,
+        not_found_error=f"No work found for PMID: {pmid}",
+        sf_key=("pmid", canonical),
+        force_refresh=force_refresh,
+        store=_traded_ids,
+    )
+
+
+async def resolve_pmcid(pmcid: str, *, force_refresh: bool = False) -> dict[str, Any]:
+    """Trade a PMCID for the paper's DOI (or OpenAlex work ID when DOI-less).
+
+    Same contract as :func:`resolve_pmid`: calls ``/works/pmcid:PMC...``, warms
+    ``works`` and sibling ID caches, and caches the mapping under ``pmcids``.
+    """
+    normalized = normalize_pmcid(pmcid)
+    canonical = canonical_pmcid(pmcid)
+    api_pmcid = quote(normalized, safe="")
+    return await _fetch_singleton(
+        entity="pmcids",
+        url=f"{OPENALEX_BASE_URL}/works/pmcid:{api_pmcid}",
+        bare=normalized,
+        canonical=canonical,
+        not_found_error=f"No work found for PMCID: {pmcid}",
+        sf_key=("pmcid", canonical),
+        force_refresh=force_refresh,
+        store=_traded_ids,
+    )
+
+
+async def resolve_work_id(work_id: str, *, force_refresh: bool = False) -> dict[str, Any]:
+    """Trade an OpenAlex work ID for the paper's DOI, so no paper caches twice.
+
+    Same contract as :func:`resolve_pmid`, for the id every OpenCitations graph row and
+    every ``search_openalex`` hit carries — including the rows that carry no DOI, which
+    is what made them unchainable. ``{doi, openalex_id}``, ``doi`` ``None`` for a work
+    OpenAlex indexes without one, or the shared ``{error, ...}`` contract.
+    """
+    canonical = canonical_work_id(work_id)
+    # ``safe=""``: a work ID has no path structure, so a stray slash is an escape.
+    # No ``openalex:`` prefix — OpenAlex resolves the bare id under ``/works/``.
+    api_id = quote(canonical, safe="")
+    return await _fetch_singleton(
+        entity="work_ids",
+        url=f"{OPENALEX_BASE_URL}/works/{api_id}",
+        bare=canonical,
+        canonical=canonical,
+        not_found_error=f"No work found for OpenAlex ID: {work_id}",
+        sf_key=("work_id", canonical),
+        force_refresh=force_refresh,
+        store=_traded_ids,
+    )
 
 
 async def get_author(author_id: str, *, force_refresh: bool = False) -> dict[str, Any]:
@@ -350,27 +306,16 @@ async def get_author(author_id: str, *, force_refresh: bool = False) -> dict[str
     drops both cache halves first — h_index and works_count drift.
     """
     canonical = canonical_author_id(author_id)
-
-    async def _fetch() -> dict[str, Any]:
-        bare_id = _normalize_author_id(author_id)
-        # Neither shape holds a `/`, which `quote(safe="")` would hide from the URL guard.
-        return await _fetch_singleton(
-            entity="authors",
-            url=f"{OPENALEX_BASE_URL}/authors/{_author_path_id(bare_id)}",
-            bare="" if "/" in bare_id else bare_id,
-            canonical=canonical,
-            not_found_error=f"No author found for ID: {author_id}",
-        )
-
-    return await cache.cached_lookup(
-        single_flight=_single_flight,
-        namespace=NAMESPACE,
+    bare_id = _normalize_author_id(author_id)
+    # Neither shape holds a `/`, which `quote(safe="")` would hide from the URL guard.
+    return await _fetch_singleton(
         entity="authors",
+        url=f"{OPENALEX_BASE_URL}/authors/{_author_path_id(bare_id)}",
+        bare="" if "/" in bare_id else bare_id,
         canonical=canonical,
-        positive_ttl=_POSITIVE_TTL_SECONDS,
-        fetch=_fetch,
-        force_refresh=force_refresh,
+        not_found_error=f"No author found for ID: {author_id}",
         sf_key=("author", canonical),
+        force_refresh=force_refresh,
     )
 
 
@@ -381,27 +326,16 @@ async def get_institution(institution_id: str, *, force_refresh: bool = False) -
     drops both cache halves first — works_count and cited_by_count drift.
     """
     canonical = canonical_institution_id(institution_id)
-
-    async def _fetch() -> dict[str, Any]:
-        bare_id = _normalize_institution_id(institution_id)
-        # Neither shape holds a `/`, which `quote(safe="")` would hide from the URL guard.
-        return await _fetch_singleton(
-            entity="institutions",
-            url=f"{OPENALEX_BASE_URL}/institutions/{_institution_path_id(bare_id)}",
-            bare="" if "/" in bare_id else bare_id,
-            canonical=canonical,
-            not_found_error=f"No institution found for ID: {institution_id}",
-        )
-
-    return await cache.cached_lookup(
-        single_flight=_single_flight,
-        namespace=NAMESPACE,
+    bare_id = _normalize_institution_id(institution_id)
+    # Neither shape holds a `/`, which `quote(safe="")` would hide from the URL guard.
+    return await _fetch_singleton(
         entity="institutions",
+        url=f"{OPENALEX_BASE_URL}/institutions/{_institution_path_id(bare_id)}",
+        bare="" if "/" in bare_id else bare_id,
         canonical=canonical,
-        positive_ttl=_POSITIVE_TTL_SECONDS,
-        fetch=_fetch,
-        force_refresh=force_refresh,
+        not_found_error=f"No institution found for ID: {institution_id}",
         sf_key=("institution", canonical),
+        force_refresh=force_refresh,
     )
 
 
@@ -420,54 +354,26 @@ async def get_work(doi: str, *, force_refresh: bool = False) -> dict[str, Any]:
     """
     if is_work_id(doi):
         canonical = canonical_work_id(doi)
-
-        async def _fetch_by_work_id() -> dict[str, Any]:
-            api_id = quote(canonical, safe="")
-            return await _fetch_singleton(
-                entity="works",
-                url=f"{OPENALEX_BASE_URL}/works/{api_id}",
-                bare=canonical,
-                canonical=canonical,
-                not_found_error=f"No work found for OpenAlex ID: {doi}",
-                store=_store_work,
-            )
-
-        return await cache.cached_lookup(
-            single_flight=_single_flight,
-            namespace=NAMESPACE,
-            entity="works",
-            canonical=canonical,
-            positive_ttl=_POSITIVE_TTL_SECONDS,
-            fetch=_fetch_by_work_id,
-            force_refresh=force_refresh,
-            sf_key=("work", canonical),
-        )
-
-    canonical = canonical_doi(doi)
-
-    async def _fetch() -> dict[str, Any]:
+        bare = canonical
+        url = f"{OPENALEX_BASE_URL}/works/{quote(canonical, safe='')}"
+        not_found_error = f"No work found for OpenAlex ID: {doi}"
+    else:
+        canonical = canonical_doi(doi)
+        bare = doinorm.normalize(doi)
         # Percent-encode so a ``#``/``?`` in the DOI can't truncate the request to the
         # wrong record; the DOI's own slash stays literal and ``doi:`` is added outside.
-        bare_doi = doinorm.normalize(doi)
-        api_doi = f"doi:{quote(bare_doi, safe='/')}"
-        return await _fetch_singleton(
-            entity="works",
-            url=f"{OPENALEX_BASE_URL}/works/{api_doi}",
-            bare=bare_doi,
-            canonical=canonical,
-            not_found_error=f"No work found for DOI: {doi}",
-            store=_store_work,
-        )
+        url = f"{OPENALEX_BASE_URL}/works/doi:{quote(bare, safe='/')}"
+        not_found_error = f"No work found for DOI: {doi}"
 
-    return await cache.cached_lookup(
-        single_flight=_single_flight,
-        namespace=NAMESPACE,
+    return await _fetch_singleton(
         entity="works",
+        url=url,
+        bare=bare,
         canonical=canonical,
-        positive_ttl=_POSITIVE_TTL_SECONDS,
-        fetch=_fetch,
-        force_refresh=force_refresh,
+        not_found_error=not_found_error,
         sf_key=("work", canonical),
+        force_refresh=force_refresh,
+        store=_store_work,
     )
 
 
@@ -487,18 +393,18 @@ async def _get_results_page(
         response = await fetch()
         response.raise_for_status()
         data = response.json()
-    except _PARSE_ERRORS:
-        return _parse_error_dict()
+    except http.JSON_PARSE_ERRORS:
+        return http.parse_error_dict(LABEL)
     except http.HTTPX_ERRORS as e:
         return http.error_dict(LABEL, e)
 
     # A wrong shape here either raises out of the provider or reads as an empty
     # result set, and "no matches" ends the agent's search.
     if not isinstance(data, dict):
-        return _parse_error_dict()
+        return http.parse_error_dict(LABEL)
     results = data.get("results")
     if not isinstance(results, list):
-        return _parse_error_dict()
+        return http.parse_error_dict(LABEL)
     return {
         "items": [item for item in results if isinstance(item, dict)],
         "total_results": _meta_count(data),
@@ -509,11 +415,7 @@ def _warm_work_item(item: dict[str, Any]) -> None:
     """Warm the singleton ``works`` cache (and ID mappings) from one OpenAlex work dict."""
     if canonical := _canonical_from_response_doi(item.get("doi")):
         cache.warm(NAMESPACE, "works", canonical, item, max_age_seconds=_POSITIVE_TTL_SECONDS)
-    elif (
-        isinstance(raw_id := item.get("id"), str)
-        and (w_key := canonical_work_id(raw_id))
-        and _WORK_ID_RE.match(w_key)
-    ):
+    elif (w_key := _extract_batch_work_id(item)) is not None:
         cache.warm(NAMESPACE, "works", w_key, item, max_age_seconds=_POSITIVE_TTL_SECONDS)
     _warm_work_mappings(item, doi=canonical)
 
@@ -757,22 +659,22 @@ async def _fetch_filter_chunk_uncoalesced(
         response = await _throttled_get(f"{OPENALEX_BASE_URL}/works", params=params)
         response.raise_for_status()
         data = response.json()
-    except _PARSE_ERRORS:
+    except http.JSON_PARSE_ERRORS:
         # Invariant: one fresh dict per key — ``dict.fromkeys`` would alias one
         # object across the chunk, so a caller mutating its error corrupts all of them.
-        return {c: _parse_error_dict() for c in chunk}
+        return {c: http.parse_error_dict(LABEL) for c in chunk}
     except http.HTTPX_ERRORS as e:
         return {c: http.error_dict(LABEL, e) for c in chunk}
 
     if not isinstance(data, dict):
-        return {c: _parse_error_dict() for c in chunk}
+        return {c: http.parse_error_dict(LABEL) for c in chunk}
 
     # No ``or []`` ahead of the guard: it turns a falsy wrong shape — and a body with no
     # ``results`` at all — into an empty page, which the accounting below then reads as
     # every key in the chunk being definitively absent.
     results = data.get("results")
     if not isinstance(results, list):
-        return {c: _parse_error_dict() for c in chunk}
+        return {c: http.parse_error_dict(LABEL) for c in chunk}
 
     chunk_set = set(chunk)
     seen_in_chunk: set[str] = set()
@@ -810,14 +712,18 @@ async def _fetch_filter_chunk_uncoalesced(
     return out
 
 
-async def _fetch_chunk(
+async def _fetch_filter_chunk(
     chunk: list[str],
     *,
+    entity: str,
+    filter_key: str,
+    not_found_label: str,
+    store_work_item: Callable[[dict[str, Any], set[str]], tuple[str, dict[str, Any]] | None],
     force_refresh: bool = False,
 ) -> dict[str, dict[str, Any]]:
-    """Fetch one ``/works?filter=doi:a|b|c`` chunk, coalesced by single-flight.
+    """Fetch one ``/works?filter=<filter_key>:a|b|c`` chunk, coalesced by single-flight.
 
-    Returns ``{canonical: work_or_error}`` for every DOI in ``chunk``; the
+    Returns ``{canonical: item_or_error}`` for every key in ``chunk``; the
     single-flight key sorts it, so argument order can't defeat coalescing.
 
     **Deliberately not deep-copied**, unlike ``cache.cached_lookup``: the aliasing
@@ -827,38 +733,32 @@ async def _fetch_chunk(
     """
     # ``force_refresh`` rides in the key and nowhere else: the caller has already
     # invalidated, so all that is left is not coalescing with a plain call.
-    sf_key = ("works_batch", tuple(sorted(chunk)), force_refresh)
+    sf_key = (f"{entity}_batch", tuple(sorted(chunk)), force_refresh)
 
     async def _runner() -> dict[str, dict[str, Any]]:
-        # Bypasses ``cache.cached_lookup``, so it books its own misses — one per DOI.
+        # Bypasses ``cache.cached_lookup``, so it books its own misses — one per key.
         for _ in chunk:
             stats.incr(NAMESPACE, "cache_misses")
-        return await _fetch_chunk_uncoalesced(chunk)
+        return await _fetch_filter_chunk_uncoalesced(
+            chunk,
+            entity=entity,
+            filter_key=filter_key,
+            not_found_label=not_found_label,
+            store_work_item=store_work_item,
+        )
 
     return await _single_flight.do(sf_key, _runner)
 
 
-async def _fetch_chunk_uncoalesced(chunk: list[str]) -> dict[str, dict[str, Any]]:
-    """The actual batch GET + result mapping for one DOI chunk."""
-
-    def _store_doi_work(
-        work: dict[str, Any], chunk_set: set[str]
-    ) -> tuple[str, dict[str, Any]] | None:
-        work_canonical = _canonical_from_response_doi(work.get("doi"))
-        if work_canonical is not None:
-            cache.put(NAMESPACE, "works", work_canonical, work)
-            _warm_work_mappings(work, doi=work_canonical)
-        if work_canonical is None or work_canonical not in chunk_set:
-            return None
-        return work_canonical, work
-
-    return await _fetch_filter_chunk_uncoalesced(
-        chunk,
-        entity="works",
-        filter_key="doi",
-        not_found_label="DOI",
-        store_work_item=_store_doi_work,
-    )
+def _store_doi_work(work: dict[str, Any], chunk_set: set[str]) -> tuple[str, dict[str, Any]] | None:
+    """Cache and warm one batch-fetched work keyed by DOI."""
+    work_canonical = _canonical_from_response_doi(work.get("doi"))
+    if work_canonical is not None:
+        cache.put(NAMESPACE, "works", work_canonical, work)
+        _warm_work_mappings(work, doi=work_canonical)
+    if work_canonical is None or work_canonical not in chunk_set:
+        return None
+    return work_canonical, work
 
 
 async def get_works_batch(
@@ -903,7 +803,17 @@ async def get_works_batch(
     # ``return_exceptions=False`` is safe: every task converts its own failures already.
     results = await asyncio.gather(
         *(get_work(c, force_refresh=force_refresh) for c in unsafe_misses),
-        *(_fetch_chunk(chunk, force_refresh=force_refresh) for chunk in chunks),
+        *(
+            _fetch_filter_chunk(
+                chunk,
+                entity="works",
+                filter_key="doi",
+                not_found_label="DOI",
+                store_work_item=_store_doi_work,
+                force_refresh=force_refresh,
+            )
+            for chunk in chunks
+        ),
     )
     for canonical, result in zip(unsafe_misses, results[: len(unsafe_misses)], strict=True):
         out[canonical] = result
@@ -913,74 +823,6 @@ async def get_works_batch(
     # Input order, not resolution order; total by construction — every canonical is a
     # cache hit or lands in one fan-out branch.
     return {c: out[c] for c in canonicals_in_order}
-
-
-async def _fetch_id_chunk(
-    chunk: list[str],
-    *,
-    entity: str,
-    filter_key: str,
-    extract_key: Callable[[dict[str, Any]], str | None],
-    not_found_label: str,
-    force_refresh: bool = False,
-) -> dict[str, dict[str, Any]]:
-    """Fetch one ``/works?filter=<filter_key>:a|b|c`` chunk, coalesced by single-flight."""
-    sf_key = (f"{entity}_batch", tuple(sorted(chunk)), force_refresh)
-
-    async def _runner() -> dict[str, dict[str, Any]]:
-        for _ in chunk:
-            stats.incr(NAMESPACE, "cache_misses")
-        return await _fetch_id_chunk_uncoalesced(
-            chunk,
-            entity=entity,
-            filter_key=filter_key,
-            extract_key=extract_key,
-            not_found_label=not_found_label,
-        )
-
-    return await _single_flight.do(sf_key, _runner)
-
-
-async def _fetch_id_chunk_uncoalesced(
-    chunk: list[str],
-    *,
-    entity: str,
-    filter_key: str,
-    extract_key: Callable[[dict[str, Any]], str | None],
-    not_found_label: str,
-) -> dict[str, dict[str, Any]]:
-    """The actual batch GET + mapping extraction for one PMID or work-ID chunk."""
-
-    def _store_id_work(
-        work: dict[str, Any], chunk_set: set[str]
-    ) -> tuple[str, dict[str, Any]] | None:
-        key = extract_key(work)
-        has_work_id = (
-            isinstance(raw_id := work.get("id"), str)
-            and bool(w_key := canonical_work_id(raw_id))
-            and bool(_WORK_ID_RE.match(w_key))
-        )
-        mapping = (
-            _traded_ids(work)
-            if (
-                key is not None
-                or _canonical_from_response_doi(work.get("doi")) is not None
-                or has_work_id
-            )
-            else None
-        )
-        if key is None or key not in chunk_set or mapping is None:
-            return None
-        cache.put(NAMESPACE, entity, key, mapping)
-        return key, mapping
-
-    return await _fetch_filter_chunk_uncoalesced(
-        chunk,
-        entity=entity,
-        filter_key=filter_key,
-        not_found_label=not_found_label,
-        store_work_item=_store_id_work,
-    )
 
 
 async def _resolve_ids_batch(
@@ -994,7 +836,7 @@ async def _resolve_ids_batch(
     not_found_label: str,
     force_refresh: bool = False,
 ) -> dict[str, dict[str, Any]]:
-    """Shared batch resolver for PMIDs and OpenAlex work IDs."""
+    """Shared batch resolver for PMIDs, PMCIDs, and OpenAlex work IDs."""
     canonicals_in_order = list(dict.fromkeys(canonicalize(i) for i in identifiers))
     out, misses = _partition_batch_cache(
         entity,
@@ -1009,14 +851,32 @@ async def _resolve_ids_batch(
         for start in range(0, len(misses), _BATCH_CHUNK_SIZE)
     ]
 
+    def _store_id_work(
+        work: dict[str, Any], chunk_set: set[str]
+    ) -> tuple[str, dict[str, Any]] | None:
+        key = extract_key(work)
+        mapping = (
+            _traded_ids(work)
+            if (
+                key is not None
+                or _canonical_from_response_doi(work.get("doi")) is not None
+                or _extract_batch_work_id(work) is not None
+            )
+            else None
+        )
+        if key is None or key not in chunk_set or mapping is None:
+            return None
+        cache.put(NAMESPACE, entity, key, mapping)
+        return key, mapping
+
     results = await asyncio.gather(
         *(
-            _fetch_id_chunk(
+            _fetch_filter_chunk(
                 chunk,
                 entity=entity,
                 filter_key=filter_key,
-                extract_key=extract_key,
                 not_found_label=not_found_label,
+                store_work_item=_store_id_work,
                 force_refresh=force_refresh,
             )
             for chunk in chunks

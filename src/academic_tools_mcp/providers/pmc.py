@@ -6,7 +6,6 @@ seconds-fast structured markdown path as bioRxiv's JATS XML, reusing
 MinerU/Marker conversion.
 """
 
-import re
 from typing import Any
 from urllib.parse import quote
 
@@ -17,7 +16,7 @@ from ..net import clients, http
 from ..net.throttle import Throttle
 from ..store import cache, singleflight
 from ..util import doinorm, useragent
-from ..util.jsonshape import as_dict
+from ..util.jsonshape import as_dict, non_empty_str
 from . import openalex
 
 NAMESPACE = "pmc"
@@ -36,8 +35,6 @@ _MAX_PENDING = 4
 
 # A paper absent from PMC Open Access stays absent; 24h avoids repeating misses.
 _NEG_TTL_SECONDS = 86400.0
-
-_PMCID_RE = re.compile(r"\bPMC(\d+)\b", re.IGNORECASE)
 
 _single_flight = singleflight.SingleFlight()
 
@@ -62,18 +59,13 @@ async def _throttled_get(url: str, **kwargs: Any) -> httpx.Response:
 
 def normalize_pmcid(raw: str) -> str | None:
     """Extract a canonical ``PMC<digits>`` ID from a bare ID or PMC URL, else ``None``."""
-    match = _PMCID_RE.search(raw.strip())
-    if match is None:
-        return None
-    return f"PMC{match.group(1)}"
+    return openalex.normalize_pmcid(raw) if openalex.is_pmcid(raw) else None
 
 
 def extract_pmcid(work: dict[str, Any]) -> str | None:
     """Extract a canonical PMCID from an OpenAlex work dict's ``ids.pmcid``, else ``None``."""
-    raw = as_dict(work.get("ids")).get("pmcid")
-    if not isinstance(raw, str) or not raw:
-        return None
-    return normalize_pmcid(raw)
+    raw = non_empty_str(as_dict(work.get("ids")).get("pmcid"))
+    return normalize_pmcid(raw) if raw is not None else None
 
 
 def _canonical_key(identifier: str) -> str:
@@ -102,27 +94,32 @@ async def get_jats(identifier: str, *, force_refresh: bool = False) -> dict[str,
         return neg
 
     async def _fetch() -> dict[str, Any]:
+        if (
+            not force_refresh
+            and (neg := cache.get_negative(NAMESPACE, "jats", canonical)) is not None
+        ):
+            return neg
+
+        def _not_found(msg: str) -> dict[str, Any]:
+            err = http.not_found(msg)
+            cache.put_negative(NAMESPACE, "jats", canonical, err, ttl_seconds=_NEG_TTL_SECONDS)
+            return err
+
         work = await openalex.get_work(identifier, force_refresh=force_refresh)
         if "error" in work:
             if work.get("not_found") is True:
-                err = http.not_found(f"No PMC JATS full text for: {identifier}")
-                cache.put_negative(NAMESPACE, "jats", canonical, err, ttl_seconds=_NEG_TTL_SECONDS)
-                return err
+                return _not_found(f"No PMC JATS full text for: {identifier}")
             return work
 
         pmcid = extract_pmcid(work)
         if pmcid is None:
-            err = http.not_found(f"No PMCID recorded in OpenAlex for: {identifier}")
-            cache.put_negative(NAMESPACE, "jats", canonical, err, ttl_seconds=_NEG_TTL_SECONDS)
-            return err
+            return _not_found(f"No PMCID recorded in OpenAlex for: {identifier}")
 
         url = f"{_BASE_URL}/{quote(pmcid, safe='')}/fullTextXML"
         try:
             response = await _throttled_get(url, timeout=_JATS_TIMEOUT_SECONDS)
             if response.status_code == 404:
-                err = http.not_found(f"{LABEL}: no open-access JATS full text for {pmcid}")
-                cache.put_negative(NAMESPACE, "jats", canonical, err, ttl_seconds=_NEG_TTL_SECONDS)
-                return err
+                return _not_found(f"{LABEL}: no open-access JATS full text for {pmcid}")
             response.raise_for_status()
         except http.HTTPX_ERRORS as e:
             return http.error_dict(LABEL, e)

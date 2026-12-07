@@ -11,7 +11,7 @@ from urllib.parse import quote
 
 from ..net import http
 from ..util import doinorm, orcidnorm
-from ..util.jsonshape import non_neg_int as _non_neg_int
+from ..util.jsonshape import as_dict, non_empty_str, non_neg_int as _non_neg_int
 
 
 def canonical_doi(doi: str) -> str:
@@ -44,10 +44,7 @@ def best_pdf_url(work: dict[str, Any]) -> str | None:
         ("primary_location", "pdf_url"),
         ("open_access", "oa_url"),
     ):
-        obj = work.get(obj_key)
-        if not isinstance(obj, dict):
-            continue
-        url = _usable_http_url(obj.get(url_key))
+        url = _usable_http_url(as_dict(work.get(obj_key)).get(url_key))
         if url is not None:
             return url
     return None
@@ -264,8 +261,6 @@ def normalize_pmcid(pmcid: str) -> str:
     Idempotent.
     """
     value = pmcid.strip()
-    if m := _PMCID_URL_RE.match(value):
-        return f"PMC{m.group(1)[3:]}"
     had_prefix = False
     for prefix in ("pmcid:", "pmc:"):
         stripped = _strip_repeated_prefix(value, prefix)
@@ -310,15 +305,13 @@ def _canonical_from_response_doi(work_doi: Any) -> str | None:
 
 def _meta_count(data: dict[str, Any]) -> int | None:
     """The non-negative integer ``meta.count`` from a list response, or ``None``."""
-    meta = data.get("meta")
-    return _non_neg_int(meta.get("count")) if isinstance(meta, dict) else None
+    return _non_neg_int(as_dict(data.get("meta")).get("count"))
 
 
 def _extract_batch_pmid(work: dict[str, Any]) -> str | None:
     """The normalized bare PMID from an OpenAlex work's ``ids.pmid``, or None."""
-    ids = work.get("ids")
-    raw_pmid = ids.get("pmid") if isinstance(ids, dict) else None
-    if not isinstance(raw_pmid, str) or not raw_pmid:
+    raw_pmid = non_empty_str(as_dict(work.get("ids")).get("pmid"))
+    if raw_pmid is None:
         return None
     normalized = normalize_pmid(raw_pmid)
     return normalized if _PMID_RE.match(normalized) else None
@@ -326,8 +319,8 @@ def _extract_batch_pmid(work: dict[str, Any]) -> str | None:
 
 def _extract_batch_work_id(work: dict[str, Any]) -> str | None:
     """The canonical bare work ID from an OpenAlex work's ``id``, or None."""
-    raw_id = work.get("id")
-    if not isinstance(raw_id, str) or not raw_id:
+    raw_id = non_empty_str(work.get("id"))
+    if raw_id is None:
         return None
     canonical = canonical_work_id(raw_id)
     return canonical if _WORK_ID_RE.match(canonical) else None
@@ -335,9 +328,8 @@ def _extract_batch_work_id(work: dict[str, Any]) -> str | None:
 
 def _extract_batch_pmcid(work: dict[str, Any]) -> str | None:
     """The canonical bare PMCID from an OpenAlex work's ``ids.pmcid``, or None."""
-    ids = work.get("ids")
-    raw_pmcid = ids.get("pmcid") if isinstance(ids, dict) else None
-    if not isinstance(raw_pmcid, str) or not raw_pmcid:
+    raw_pmcid = non_empty_str(as_dict(work.get("ids")).get("pmcid"))
+    if raw_pmcid is None:
         return None
     canonical = canonical_pmcid(raw_pmcid)
     return canonical if _PMCID_RE.match(canonical) else None

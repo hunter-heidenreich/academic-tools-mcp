@@ -1,5 +1,6 @@
 """Crossref client. Title search and metadata, with a tighter pace for search."""
 
+from collections.abc import Awaitable, Callable
 from typing import Any
 from urllib.parse import quote
 
@@ -9,7 +10,7 @@ from ..net import clients, http
 from ..net.throttle import SubGap, Throttle
 from ..store import cache, singleflight
 from ..util import config, doinorm, useragent
-from ..util.jsonshape import str_or_none as _str_or_none
+from ..util.jsonshape import dict_list, non_empty_str, str_or_none as _str_or_none
 from .crossref_parse import (
     RETRACTION_UPDATE_TYPES as RETRACTION_UPDATE_TYPES,
     _message_of,
@@ -28,14 +29,6 @@ NAMESPACE = "crossref"
 
 # Agent-facing provider name; every site that names us reads it.
 LABEL = "Crossref"
-
-_PARSE_ERRORS = http.JSON_PARSE_ERRORS
-
-
-def _parse_error_dict() -> dict[str, Any]:
-    """Fresh structured error for an unparseable Crossref response."""
-    return http.parse_error_dict(LABEL)
-
 
 # A ceiling `_observe_pool` promotes to, never a starting point: the rate we take
 # must follow the identity Crossref *confirms* it received.
@@ -195,8 +188,8 @@ async def search_works(
 
         response.raise_for_status()
         data = response.json()
-    except _PARSE_ERRORS:
-        return _parse_error_dict()
+    except http.JSON_PARSE_ERRORS:
+        return http.parse_error_dict(LABEL)
     except http.HTTPX_ERRORS as e:
         return http.error_dict(LABEL, e)
 
@@ -204,28 +197,92 @@ async def search_works(
     # set, and "no papers match" ends the agent's search.
     message = _message_of(data)
     if message is None:
-        return _parse_error_dict()
+        return http.parse_error_dict(LABEL)
 
     # No ``or []`` ahead of the guard: it turns a falsy wrong shape — and a ``message``
     # with no ``items`` at all — into "no papers match", which ends the agent's search.
-    items = message.get("items")
-    if not isinstance(items, list):
-        return _parse_error_dict()
-    items = [item for item in items if isinstance(item, dict)]
+    raw_items = message.get("items")
+    if not isinstance(raw_items, list):
+        return http.parse_error_dict(LABEL)
+    items = dict_list(raw_items)
 
     # A hit has the same shape as /works/{doi}, so a later get_work — the graph tools and
     # paper.py's fallback_crossref, never get_paper_metadata's main path — is free.
     for item in items:
-        doi = item.get("DOI")
-        # isinstance, not truthiness: a non-string DOI reaches doinorm.normalize
-        # and raises AttributeError, which no except clause here catches.
-        if not isinstance(doi, str) or not doi:
+        doi = non_empty_str(item.get("DOI"))
+        if doi is None:
             continue
         cache.warm(
             NAMESPACE, "works", canonical_doi(doi), item, max_age_seconds=_POSITIVE_TTL_SECONDS
         )
 
     return {"items": items, "total_results": message.get("total-results")}
+
+
+async def _fetch_doi_entity(
+    doi: str,
+    *,
+    entity: str,
+    suffix: str = "",
+    extract: Callable[[Any], dict[str, Any] | None],
+    bad_id_message: str,
+    on_404: Callable[[], Awaitable[str]] | None = None,
+    force_refresh: bool,
+    sf_key: Any = None,
+) -> dict[str, Any]:
+    """Fetch one DOI-keyed Crossref entity (``/works/{doi}`` or ``/works/{doi}/agency``)."""
+    canonical = canonical_doi(doi)
+
+    async def _fetch() -> dict[str, Any]:
+        bare_doi = doinorm.normalize(doi)
+        # Percent-encoded so a reserved character can't truncate the request to the
+        # wrong record; the DOI's own slash stays literal.
+        work_url = f"{CROSSREF_BASE_URL}/works/{quote(bare_doi, safe='/')}"
+        # Checked on ``work_url`` rather than ``work_url + suffix``: when ``suffix`` is
+        # ``/agency``, it is the trailing segment, so a ``.``/``..`` in the DOI must be
+        # caught before appending it.
+        if not http.addresses_a_record(work_url):
+            return http.not_found(bad_id_message)
+
+        try:
+            response = await _throttled_get(f"{work_url}{suffix}", params=_build_params())
+
+            if response.status_code == 404:
+                msg = await on_404() if on_404 is not None else bad_id_message
+                err = http.not_found(msg)
+                cache.put_negative(NAMESPACE, entity, canonical, err)
+                return err
+
+            response.raise_for_status()
+            data = response.json()
+        except http.JSON_PARSE_ERRORS:
+            return http.parse_error_dict(LABEL)
+        except http.HTTPX_ERRORS as e:
+            return http.error_dict(LABEL, e)
+
+        record = extract(data)
+        if record is None:
+            return http.parse_error_dict(LABEL)
+        cache.put(NAMESPACE, entity, canonical, record)
+        return record
+
+    return await cache.cached_lookup(
+        single_flight=_single_flight,
+        namespace=NAMESPACE,
+        entity=entity,
+        canonical=canonical,
+        positive_ttl=_POSITIVE_TTL_SECONDS,
+        fetch=_fetch,
+        force_refresh=force_refresh,
+        sf_key=sf_key,
+    )
+
+
+def _agency_of(data: Any) -> dict[str, Any] | None:
+    """The ``message.agency`` dict from a Crossref ``/agency`` response, or ``None``."""
+    message = _message_of(data)
+    agency = message.get("agency") if message is not None else None
+    return agency if isinstance(agency, dict) else None
 
 
 async def get_agency(doi: str, *, force_refresh: bool = False) -> dict[str, Any]:
@@ -235,50 +292,16 @@ async def get_agency(doi: str, *, force_refresh: bool = False) -> dict[str, Any]
     ``datacite`` covers most datasets, software and Zenodo records, which nothing here
     indexes. Cached under its own entity: the answer changes only on re-registration.
     """
-    canonical = canonical_doi(doi)
-
-    async def _fetch() -> dict[str, Any]:
-        bare_doi = doinorm.normalize(doi)
-        url = f"{CROSSREF_BASE_URL}/works/{quote(bare_doi, safe='/')}/agency"
-
-        # `/agency` is this path's last segment, so the shortening `addresses_a_record`
-        # tests for has to be looked for in the DOI instead.
-        if not http.addresses_a_record(f"{CROSSREF_BASE_URL}/works/{quote(bare_doi, safe='/')}"):
-            return http.not_found(f"No agency found on Crossref for DOI: {doi}")
-
-        try:
-            response = await _throttled_get(url, params=_build_params())
-
-            if response.status_code == 404:
-                err = http.not_found(f"No agency found on Crossref for DOI: {doi}")
-                cache.put_negative(NAMESPACE, "agency", canonical, err)
-                return err
-
-            response.raise_for_status()
-            data = response.json()
-        except _PARSE_ERRORS:
-            return _parse_error_dict()
-        except http.HTTPX_ERRORS as e:
-            return http.error_dict(LABEL, e)
-
-        message = _message_of(data)
-        agency = message.get("agency") if message is not None else None
-        if not isinstance(agency, dict):
-            return _parse_error_dict()
-        cache.put(NAMESPACE, "agency", canonical, agency)
-        return agency
-
-    return await cache.cached_lookup(
-        single_flight=_single_flight,
-        namespace=NAMESPACE,
+    return await _fetch_doi_entity(
+        doi,
         entity="agency",
-        canonical=canonical,
-        positive_ttl=_POSITIVE_TTL_SECONDS,
-        fetch=_fetch,
+        suffix="/agency",
+        extract=_agency_of,
+        bad_id_message=f"No agency found on Crossref for DOI: {doi}",
         force_refresh=force_refresh,
         # Explicit: `get_work` calls this from inside its own slot under the bare DOI,
         # and a shared key would await the future it is itself leading.
-        sf_key=("agency", canonical),
+        sf_key=("agency", canonical_doi(doi)),
     )
 
 
@@ -303,54 +326,17 @@ async def get_work(doi: str, *, force_refresh: bool = False) -> dict[str, Any]:
     (the response's ``message``); ``force_refresh=True`` drops both cache halves first —
     for a reference list that may have grown, or to retry an identifier that 404'd.
     """
-    canonical = canonical_doi(doi)
 
-    async def _fetch() -> dict[str, Any]:
-        bare_doi = doinorm.normalize(doi)
-        # Percent-encoded so a reserved character can't truncate the request to the
-        # wrong record; the DOI's own slash stays literal.
-        url = f"{CROSSREF_BASE_URL}/works/{quote(bare_doi, safe='/')}"
+    async def _work_not_found() -> str:
+        # The agency turns "we don't have it" into "nobody here ever will" for a
+        # DataCite DOI, and rides the same negative entry, so it is paid once per DOI.
+        return _not_found_message(doi, await _agency_label(doi))
 
-        if not http.addresses_a_record(url):
-            # A `.`/`..` segment shortens the path to the /works *collection*, whose 200
-            # carries a work-list under a dict `message`: it clears the ladder below and
-            # would cache as this DOI's work. Nothing cached — no request was spent.
-            # No agency lookup: that names a registrar for a DOI Crossref answered about,
-            # and no request was made here.
-            return http.not_found(_not_found_message(doi, None))
-
-        try:
-            response = await _throttled_get(url, params=_build_params())
-
-            if response.status_code == 404:
-                # Definitive, hence both the negative entry and the flag tools/graph.py forwards.
-                # The agency turns "we don't have it" into "nobody here ever will" for a
-                # DataCite DOI, and rides the same entry, so it is paid once per DOI.
-                err = http.not_found(_not_found_message(doi, await _agency_label(doi)))
-                cache.put_negative(NAMESPACE, "works", canonical, err)
-                return err
-
-            response.raise_for_status()
-            data = response.json()
-        except _PARSE_ERRORS:
-            # Transient, not "not found" — uncached, so a retry re-fetches.
-            return _parse_error_dict()
-        except http.HTTPX_ERRORS as e:
-            return http.error_dict(LABEL, e)
-
-        # Wrong shape, not an empty work: never positive-cached for the TTL.
-        work = _message_of(data)
-        if work is None:
-            return _parse_error_dict()
-        cache.put(NAMESPACE, "works", canonical, work)
-        return work
-
-    return await cache.cached_lookup(
-        single_flight=_single_flight,
-        namespace=NAMESPACE,
+    return await _fetch_doi_entity(
+        doi,
         entity="works",
-        canonical=canonical,
-        positive_ttl=_POSITIVE_TTL_SECONDS,
-        fetch=_fetch,
+        extract=_message_of,
+        bad_id_message=_not_found_message(doi, None),
+        on_404=_work_not_found,
         force_refresh=force_refresh,
     )

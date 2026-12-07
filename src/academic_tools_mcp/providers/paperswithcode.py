@@ -37,13 +37,6 @@ _BASE_URL = "https://paperswithcode.co/api/v1"
 # The public paper page, for a link the agent can hand a reader.
 PAPER_PAGE_URL = "https://paperswithcode.co/paper/{}"
 
-_PARSE_ERRORS = http.JSON_PARSE_ERRORS
-
-
-def _parse_error_dict() -> dict[str, Any]:
-    """Fresh structured error for an unparseable Papers with Code response."""
-    return http.parse_error_dict(LABEL)
-
 
 def _get_client() -> httpx.AsyncClient:
     """The pooled AsyncClient. Configured here or nowhere — see ``clients.get_client``."""
@@ -137,13 +130,9 @@ def canonical_slug(value: str) -> str:
 
 def _id(value: Any) -> str | None:
     """An ID as a string. Documented as one, but a bare integer is accepted too."""
-    if isinstance(value, str) and value:
-        return value
+    if (text := _str(value)) is not None:
+        return text
     return str(value) if _int(value) is not None else None
-
-
-def _list(value: Any) -> list[Any]:
-    return value if isinstance(value, list) else []
 
 
 def _is_scalar_metric(value: Any) -> bool:
@@ -328,6 +317,7 @@ def _task_of(data: Any) -> dict[str, Any] | None:
     name = _str(data.get("name"))
     if task_id is None or name is None:
         return None
+    trends = data.get("research_trends")
     return {
         "task_id": task_id,
         "name": name,
@@ -342,7 +332,9 @@ def _task_of(data: Any) -> dict[str, Any] | None:
         "evaluation_count": _int(data.get("evaluation_count")),
         # Element shape is undocumented; keep strings and objects.
         "research_trends": [
-            trend for trend in _list(data.get("research_trends")) if isinstance(trend, (str, dict))
+            trend
+            for trend in (trends if isinstance(trends, list) else ())
+            if isinstance(trend, (str, dict))
         ],
     }
 
@@ -404,35 +396,50 @@ async def _fetch_record(
     *,
     entity: str,
     canonical: str,
+    ttl: float,
     parse: Callable[[Any], dict[str, Any] | None],
     not_found_error: str,
     params: dict[str, Any] | None = None,
     search_gate: bool = False,
+    force_refresh: bool = False,
 ) -> dict[str, Any]:
-    """GET, parse and cache: the fetch body every getter below shares.
+    """Cached single-flight GET, parse and cache: the fetch body every getter below shares.
 
     ``parse`` returns the dict to cache, or ``None`` for a wrong shape (retryable,
     uncached). A 404 is negative-cached under ``entity``.
     """
-    get = _throttled_search_get if search_gate else _throttled_get
-    try:
-        response = await get(url, params=params)
-        if response.status_code == 404:
-            err = http.not_found(not_found_error)
-            cache.put_negative(NAMESPACE, entity, canonical, err)
-            return err
-        response.raise_for_status()
-        data = response.json()
-    except _PARSE_ERRORS:
-        return _parse_error_dict()
-    except http.HTTPX_ERRORS as e:
-        return http.error_dict(LABEL, e)
 
-    record = parse(data)
-    if record is None:
-        return _parse_error_dict()
-    cache.put(NAMESPACE, entity, canonical, record)
-    return record
+    async def _fetch() -> dict[str, Any]:
+        get = _throttled_search_get if search_gate else _throttled_get
+        try:
+            response = await get(url, params=params)
+            if response.status_code == 404:
+                err = http.not_found(not_found_error)
+                cache.put_negative(NAMESPACE, entity, canonical, err)
+                return err
+            response.raise_for_status()
+            data = response.json()
+        except http.JSON_PARSE_ERRORS:
+            return http.parse_error_dict(LABEL)
+        except http.HTTPX_ERRORS as e:
+            return http.error_dict(LABEL, e)
+
+        record = parse(data)
+        if record is None:
+            return http.parse_error_dict(LABEL)
+        cache.put(NAMESPACE, entity, canonical, record)
+        return record
+
+    return await cache.cached_lookup(
+        single_flight=_single_flight,
+        namespace=NAMESPACE,
+        entity=entity,
+        canonical=canonical,
+        positive_ttl=ttl,
+        fetch=_fetch,
+        force_refresh=force_refresh,
+        sf_key=(entity, canonical),
+    )
 
 
 async def get_paper(arxiv_id: str, *, force_refresh: bool = False) -> dict[str, Any]:
@@ -444,35 +451,26 @@ async def get_paper(arxiv_id: str, *, force_refresh: bool = False) -> dict[str, 
     canonical = arxiv.base_arxiv_id(arxiv_id)
     not_found_error = f"Papers with Code has no record for arXiv ID: {arxiv_id}"
 
-    async def _fetch() -> dict[str, Any]:
-        # The request-side shape check: nothing but an arXiv ID (never `..` or empty)
-        # reaches the URL. Uncached, since no request was made.
-        if not arxiv.is_arxiv_id(canonical):
-            return http.not_found(not_found_error)
-        # The request keeps the caller's case (`math.GT/...`); safe="" keeps an
-        # old-style ID's slash inside one path segment.
-        bare = arxiv.strip_version(arxiv.normalize_arxiv_id(arxiv_id))
-        url = f"{_BASE_URL}/papers/arxiv/{quote(bare, safe='')}"
-        if not http.addresses_a_record(url):
-            return http.not_found(not_found_error)
-        return await _fetch_record(
-            url,
-            params={"include_resources": "true"},
-            entity="papers",
-            canonical=canonical,
-            parse=_paper_of,
-            not_found_error=not_found_error,
-        )
+    # The request-side shape check: nothing but an arXiv ID (never `..` or empty)
+    # reaches the URL. Uncached, since no request was made.
+    if not arxiv.is_arxiv_id(canonical):
+        return http.not_found(not_found_error)
+    # The request keeps the caller's case (`math.GT/...`); safe="" keeps an
+    # old-style ID's slash inside one path segment.
+    bare = arxiv.strip_version(arxiv.normalize_arxiv_id(arxiv_id))
+    url = f"{_BASE_URL}/papers/arxiv/{quote(bare, safe='')}"
+    if not http.addresses_a_record(url):
+        return http.not_found(not_found_error)
 
-    return await cache.cached_lookup(
-        single_flight=_single_flight,
-        namespace=NAMESPACE,
+    return await _fetch_record(
+        url,
+        params={"include_resources": "true"},
         entity="papers",
         canonical=canonical,
-        positive_ttl=_POSITIVE_TTL_SECONDS,
-        fetch=_fetch,
+        ttl=_POSITIVE_TTL_SECONDS,
+        parse=_paper_of,
+        not_found_error=not_found_error,
         force_refresh=force_refresh,
-        sf_key=("papers", canonical),
     )
 
 
@@ -499,27 +497,16 @@ async def _evaluation_page(
     """One cached page of ``/evaluations/``, keyed on its full query."""
     query = {**params, "page": page, "page_size": page_size}
     canonical = json.dumps(query, sort_keys=True)
-
-    async def _fetch() -> dict[str, Any]:
-        return await _fetch_record(
-            f"{_BASE_URL}/evaluations/",
-            params=query,
-            entity="evaluations",
-            canonical=canonical,
-            parse=_parse_evaluation_page,
-            not_found_error=not_found_error,
-            search_gate=True,
-        )
-
-    return await cache.cached_lookup(
-        single_flight=_single_flight,
-        namespace=NAMESPACE,
+    return await _fetch_record(
+        f"{_BASE_URL}/evaluations/",
+        params=query,
         entity="evaluations",
         canonical=canonical,
-        positive_ttl=_POSITIVE_TTL_SECONDS,
-        fetch=_fetch,
+        ttl=_POSITIVE_TTL_SECONDS,
+        parse=_parse_evaluation_page,
+        not_found_error=not_found_error,
+        search_gate=True,
         force_refresh=force_refresh,
-        sf_key=("evaluations", canonical),
     )
 
 
@@ -553,29 +540,20 @@ async def _get_singleton(
     canonical = canonical_slug(identifier)
     not_found_error = f"Papers with Code has no {kind}: {identifier}"
 
-    async def _fetch() -> dict[str, Any]:
-        # canonical_slug emits only [a-z0-9-], so the one path that escapes is an empty
-        # slug, which would list the whole collection. Uncached: no request made.
-        url = f"{_BASE_URL}/{entity}/{canonical}"
-        if not canonical or not http.addresses_a_record(url):
-            return http.not_found(not_found_error)
-        return await _fetch_record(
-            url,
-            entity=entity,
-            canonical=canonical,
-            parse=parse,
-            not_found_error=not_found_error,
-        )
+    # canonical_slug emits only [a-z0-9-], so the one path that escapes is an empty
+    # slug, which would list the whole collection. Uncached: no request made.
+    url = f"{_BASE_URL}/{entity}/{canonical}"
+    if not canonical or not http.addresses_a_record(url):
+        return http.not_found(not_found_error)
 
-    return await cache.cached_lookup(
-        single_flight=_single_flight,
-        namespace=NAMESPACE,
+    return await _fetch_record(
+        url,
         entity=entity,
         canonical=canonical,
-        positive_ttl=ttl,
-        fetch=_fetch,
+        ttl=ttl,
+        parse=parse,
+        not_found_error=not_found_error,
         force_refresh=force_refresh,
-        sf_key=(entity, canonical),
     )
 
 
@@ -672,25 +650,13 @@ async def search(
     if end_date:
         params["end_date"] = end_date
     canonical = json.dumps(params, sort_keys=True)
-
-    async def _fetch() -> dict[str, Any]:
-        return await _fetch_record(
-            f"{_BASE_URL}/papers/search",
-            params=params,
-            entity="searches",
-            canonical=canonical,
-            parse=_parse_search_page,
-            not_found_error=f"No search results page {page} for: {query}",
-            search_gate=True,
-        )
-
-    return await cache.cached_lookup(
-        single_flight=_single_flight,
-        namespace=NAMESPACE,
+    return await _fetch_record(
+        f"{_BASE_URL}/papers/search",
+        params=params,
         entity="searches",
         canonical=canonical,
-        positive_ttl=_SEARCH_TTL_SECONDS,
-        fetch=_fetch,
-        force_refresh=False,
-        sf_key=("searches", canonical),
+        ttl=_SEARCH_TTL_SECONDS,
+        parse=_parse_search_page,
+        not_found_error=f"No search results page {page} for: {query}",
+        search_gate=True,
     )

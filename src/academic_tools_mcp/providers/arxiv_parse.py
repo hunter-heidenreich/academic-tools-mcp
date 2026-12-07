@@ -136,29 +136,26 @@ def _is_error_entry(entry: ET.Element) -> bool:
     return id_el is not None and "api/errors" in (id_el.text or "")
 
 
+def _child_text(el: ET.Element, tag: str, ns: str = _ATOM_NS) -> str | None:
+    """Stripped text of ``el``'s first ``{ns}tag`` child, or ``None`` when absent/empty."""
+    child = el.find(f"{{{ns}}}{tag}")
+    return child.text.strip() if child is not None and child.text else None
+
+
 def _total_results(root: ET.Element) -> int | None:
     """A feed's ``opensearch:totalResults``, or ``None`` when absent or not a count.
 
     ``isdecimal``, not ``isdigit``: a superscript passes ``isdigit`` and raises in ``int()``.
     """
-    total_el = root.find(f"{{{_OPENSEARCH_NS}}}totalResults")
-    text = total_el.text.strip() if total_el is not None and total_el.text else ""
+    text = _child_text(root, "totalResults", _OPENSEARCH_NS) or ""
     return int(text) if text.isdecimal() else None
 
 
 def _parse_entry(entry: ET.Element) -> dict[str, Any]:
     """Parse a single Atom <entry> element into a dict."""
-
-    def _text(tag: str, ns: str = _ATOM_NS) -> str | None:
-        el = entry.find(f"{{{ns}}}{tag}")
-        if el is not None and el.text:
-            return el.text.strip()
-        return None
-
     authors = []
     for author_el in entry.findall(f"{{{_ATOM_NS}}}author"):
-        name_el = author_el.find(f"{{{_ATOM_NS}}}name")
-        name = name_el.text.strip() if name_el is not None and name_el.text else ""
+        name = _child_text(author_el, "name") or ""
         affiliations = [
             aff.text.strip() for aff in author_el.findall(f"{{{_ARXIV_NS}}}affiliation") if aff.text
         ]
@@ -181,25 +178,25 @@ def _parse_entry(entry: ET.Element) -> dict[str, Any]:
     primary_cat_el = entry.find(f"{{{_ARXIV_NS}}}primary_category")
     primary_category = primary_cat_el.get("term", "") if primary_cat_el is not None else ""
 
-    raw_id = _text("id") or ""
+    raw_id = _child_text(entry, "id") or ""
 
     # Titles and abstracts arrive hard-wrapped; collapse the newlines.
-    raw_title = _text("title") or ""
-    raw_summary = _text("summary") or ""
+    raw_title = _child_text(entry, "title") or ""
+    raw_summary = _child_text(entry, "summary") or ""
 
     return {
         "id": raw_id,
         "title": " ".join(raw_title.split()),
         "summary": " ".join(raw_summary.split()),
-        "published": _text("published") or "",
-        "updated": _text("updated") or "",
+        "published": _child_text(entry, "published") or "",
+        "updated": _child_text(entry, "updated") or "",
         "authors": authors,
         "categories": categories,
         "primary_category": primary_category,
         "links": links,
-        "comment": _text("comment", _ARXIV_NS),
-        "journal_ref": _text("journal_ref", _ARXIV_NS),
-        "doi": _text("doi", _ARXIV_NS),
+        "comment": _child_text(entry, "comment", _ARXIV_NS),
+        "journal_ref": _child_text(entry, "journal_ref", _ARXIV_NS),
+        "doi": _child_text(entry, "doi", _ARXIV_NS),
     }
 
 
@@ -219,21 +216,17 @@ def _parse_versions(root: ET.Element) -> dict[str, Any] | None:
     if raw is None:
         return None
 
-    def _text(el: ET.Element, tag: str) -> str | None:
-        child = el.find(f"{{{_ARXIV_RAW_NS}}}{tag}")
-        return child.text.strip() if child is not None and child.text else None
-
     versions = [
         {
             "version": v.get("version") or None,
-            "date": _iso_utc(_text(v, "date")),
-            "size": _text(v, "size"),
+            "date": _iso_utc(_child_text(v, "date", _ARXIV_RAW_NS)),
+            "size": _child_text(v, "size", _ARXIV_RAW_NS),
         }
         for v in raw.findall(f"{{{_ARXIV_RAW_NS}}}version")
     ]
     return {
-        "arxiv_id": _text(raw, "id") or "",
-        "submitter": _text(raw, "submitter"),
-        "license": _text(raw, "license"),
+        "arxiv_id": _child_text(raw, "id", _ARXIV_RAW_NS) or "",
+        "submitter": _child_text(raw, "submitter", _ARXIV_RAW_NS),
+        "license": _child_text(raw, "license", _ARXIV_RAW_NS),
         "versions": versions,
     }
