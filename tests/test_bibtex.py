@@ -83,124 +83,67 @@ def _biorxiv_paper(**overrides):
 
 
 class TestExtractLastName:
-    def test_simple(self):
-        assert _extract_last_name("John Smith") == "smith"
-
-    def test_particle(self):
-        assert _extract_last_name("Derek van Tilborg") == "vantilborg"
-
-    def test_multiple_particles(self):
-        assert _extract_last_name("Maria de la Cruz") == "delacruz"
-
-    def test_single_name(self):
-        assert _extract_last_name("Madonna") == "madonna"
-
-    def test_accented(self):
-        assert _extract_last_name("François Müller") == "muller"
-
-    def test_middle_name(self):
-        assert _extract_last_name("Andrew J. Ballard") == "ballard"
-
-    def test_non_decomposable_oslash(self):
-        # ø does not decompose under NFKD; must be transliterated, not retained.
-        key = _extract_last_name("Lars Løkke")
-        assert key == "lokke"
+    @pytest.mark.parametrize(
+        ("name", "expected"),
+        [
+            ("John Smith", "smith"),
+            ("Derek van Tilborg", "vantilborg"),
+            ("Maria de la Cruz", "delacruz"),
+            ("Madonna", "madonna"),
+            ("François Müller", "muller"),
+            ("Andrew J. Ballard", "ballard"),
+            # Non-decomposable characters under NFKD must be transliterated.
+            ("Lars Løkke", "lokke"),
+            ("Lech Wałęsa", "walesa"),
+            ("Hans Straße", "strasse"),
+            # Punctuation illegal in a BibTeX key is stripped.
+            ("Conor O'Brien", "obrien"),
+            ("Irene Joliot-Curie", "joliotcurie"),
+        ],
+    )
+    def test_extract_last_name(self, name, expected):
+        key = _extract_last_name(name)
+        assert key == expected
         assert key.isascii()
-
-    def test_non_decomposable_lstroke(self):
-        # ł (no NFKD decomposition) + ę (decomposes to e + ogonek).
-        key = _extract_last_name("Lech Wałęsa")
-        assert key == "walesa"
-        assert key.isascii()
-
-    def test_non_decomposable_eszett(self):
-        key = _extract_last_name("Hans Straße")
-        assert key == "strasse"
-        assert key.isascii()
-
-    def test_apostrophe_stripped(self):
-        # Apostrophe is illegal in a BibTeX key.
-        key = _extract_last_name("Conor O'Brien")
-        assert key == "obrien"
-        assert re.fullmatch(r"[a-z0-9]+", key)
-
-    def test_hyphen_stripped(self):
-        # Hyphen is illegal in a BibTeX key.
-        key = _extract_last_name("Irene Joliot-Curie")
-        assert key == "joliotcurie"
         assert re.fullmatch(r"[a-z0-9]+", key)
 
 
 class TestFormatAuthorsBibtex:
-    def test_single_author(self):
-        authorships = [{"author": {"display_name": "John Smith"}}]
-        assert _format_authors_bibtex(authorships) == "Smith, John"
-
-    def test_multiple_authors(self):
-        authorships = [
-            {"author": {"display_name": "John Smith"}},
-            {"author": {"display_name": "Jane Doe"}},
-        ]
-        assert _format_authors_bibtex(authorships) == "Smith, John and Doe, Jane"
-
-    def test_particle_author(self):
-        authorships = [{"author": {"display_name": "Derek van Tilborg"}}]
-        assert _format_authors_bibtex(authorships) == "van Tilborg, Derek"
-
-    def test_empty_name_skipped(self):
-        authorships = [
-            {"author": {"display_name": "John Smith"}},
-            {"author": {"display_name": ""}},
-        ]
-        assert _format_authors_bibtex(authorships) == "Smith, John"
-
-    def test_three_part_particle(self):
-        authorships = [{"author": {"display_name": "Ludwig van den Berg"}}]
-        assert _format_authors_bibtex(authorships) == "van den Berg, Ludwig"
+    @pytest.mark.parametrize(
+        ("names", "expected"),
+        [
+            (["John Smith"], "Smith, John"),
+            (["John Smith", "Jane Doe"], "Smith, John and Doe, Jane"),
+            (["Derek van Tilborg"], "van Tilborg, Derek"),
+            (["John Smith", ""], "Smith, John"),
+            (["Ludwig van den Berg"], "van den Berg, Ludwig"),
+        ],
+    )
+    def test_format_authors(self, names, expected):
+        authorships = [{"author": {"display_name": n}} for n in names]
+        assert _format_authors_bibtex(authorships) == expected
 
 
 class TestGenerateKey:
-    def test_standard(self):
-        work = {
-            "authorships": [{"author": {"display_name": "John Smith"}}],
-            "publication_year": 2022,
-            "title": "A Novel Approach to Testing",
-        }
-        assert _generate_key(work) == "smith2022novel"
-
-    def test_particle_author(self):
-        work = {
-            "authorships": [{"author": {"display_name": "Derek van Tilborg"}}],
-            "publication_year": 2022,
-            "title": "Exposing the Limitations",
-        }
-        assert _generate_key(work) == "vantilborg2022exposing"
-
-    def test_no_authors(self):
-        work = {
-            "authorships": [],
-            "publication_year": 2022,
+    @pytest.mark.parametrize(
+        ("authors", "year", "title", "expected"),
+        [
+            (["John Smith"], 2022, "A Novel Approach to Testing", "smith2022novel"),
+            (["Derek van Tilborg"], 2022, "Exposing the Limitations", "vantilborg2022exposing"),
             # "Some" is a quantifier, so the key lands on the noun.
-            "title": "Some Paper",
-        }
-        assert _generate_key(work) == "unknown2022paper"
-
-    def test_skips_articles_in_title(self):
+            ([], 2022, "Some Paper", "unknown2022paper"),
+            (["Jane Doe"], 2021, "The Art of Programming", "doe2021art"),
+            (["Augustin Žídek"], 2021, "Protein Folding", "zidek2021protein"),
+        ],
+    )
+    def test_generate_key(self, authors, year, title, expected):
         work = {
-            "authorships": [{"author": {"display_name": "Jane Doe"}}],
-            "publication_year": 2021,
-            "title": "The Art of Programming",
-        }
-        assert _generate_key(work) == "doe2021art"
-
-    def test_accented_author_produces_ascii_key(self):
-        work = {
-            "authorships": [{"author": {"display_name": "Augustin Žídek"}}],
-            "publication_year": 2021,
-            "title": "Protein Folding",
+            "authorships": [{"author": {"display_name": n}} for n in authors],
+            "publication_year": year,
+            "title": title,
         }
         key = _generate_key(work)
-        assert key == "zidek2021protein"
+        assert key == expected
         assert key.isascii()
 
 
@@ -215,21 +158,23 @@ class TestGenerateBibtex:
         assert "year={2022}" in bib
         assert "doi={10.1234/test}" in bib
 
-    def test_preprint(self):
-        bib = generate_bibtex(_work(type="preprint"))
-        assert bib.startswith("@misc{")
-        assert "journal=" not in bib
-
-    def test_inproceedings(self):
-        bib = generate_bibtex(_work(type="conference-paper"))
-        assert bib.startswith("@inproceedings{")
-        assert "booktitle={Test Journal}" in bib
-        assert "journal=" not in bib
-
-    def test_book_chapter(self):
-        bib = generate_bibtex(_work(type="book-chapter"))
-        assert bib.startswith("@incollection{")
-        assert "booktitle={Test Journal}" in bib
+    @pytest.mark.parametrize(
+        ("work_type", "prefix", "present", "absent"),
+        [
+            ("preprint", "@misc{", (), ("journal=",)),
+            ("conference-paper", "@inproceedings{", ("booktitle={Test Journal}",), ("journal=",)),
+            ("book-chapter", "@incollection{", ("booktitle={Test Journal}",), ()),
+            ("report", "@techreport{", ("institution={Test Journal}",), ("journal=",)),
+            ("something-new", "@misc{", (), ()),
+        ],
+    )
+    def test_entry_type_and_venue_field(self, work_type, prefix, present, absent):
+        bib = generate_bibtex(_work(type=work_type))
+        assert bib.startswith(prefix)
+        for snippet in present:
+            assert snippet in bib
+        for snippet in absent:
+            assert snippet not in bib
 
     def test_dissertation(self):
         work = _work(
@@ -244,14 +189,6 @@ class TestGenerateBibtex:
         bib = generate_bibtex(work)
         assert bib.startswith("@phdthesis{")
         assert "school={MIT}" in bib
-
-    def test_unknown_type_falls_back_to_misc(self):
-        bib = generate_bibtex(_work(type="something-new"))
-        assert bib.startswith("@misc{")
-
-    def test_special_chars_escaped(self):
-        bib = generate_bibtex(_work(title="ML & Drug Discovery: 100% Effective"))
-        assert r"ML \& Drug Discovery: 100\% Effective" in bib
 
     def test_no_pages_when_missing(self):
         bib = generate_bibtex(
@@ -270,15 +207,22 @@ class TestGenerateBibtex:
         assert "eprint={1706.03762}" in bib
         assert "archiveprefix={arXiv}" in bib
 
-    def test_techreport(self):
-        bib = generate_bibtex(_work(type="report"))
-        assert bib.startswith("@techreport{")
-        assert "institution={Test Journal}" in bib
-        assert "journal=" not in bib
-
-    def test_underscore_and_hash_escaped(self):
-        bib = generate_bibtex(_work(title="A_B #1 Study"))
-        assert r"A\_B \#1 Study" in bib
+    @pytest.mark.parametrize(
+        ("overrides", "expected"),
+        [
+            (
+                {"title": "ML & Drug Discovery: 100% Effective"},
+                r"ML \& Drug Discovery: 100\% Effective",
+            ),
+            ({"title": "A_B #1 Study"}, r"A\_B \#1 Study"),
+            ({"title": "A {NaCl} study"}, "A NaCl study"),
+            ({"doi": "https://doi.org/10.1234/foo_bar"}, r"doi={10.1234/foo\_bar}"),
+        ],
+    )
+    def test_special_chars_escaped(self, overrides, expected):
+        bib = generate_bibtex(_work(**overrides))
+        assert expected in bib
+        assert bib.count("{") == bib.count("}")
 
     def test_dollar_backslash_caret_tilde_neutralized(self):
         bib = generate_bibtex(_work(title=r"Cost $5 and 50\50 a^b x~y"))
@@ -291,20 +235,17 @@ class TestGenerateBibtex:
         # Braces stay balanced across the whole entry.
         assert bib.count("{") == bib.count("}")
 
-    def test_literal_braces_in_title_stripped(self):
-        bib = generate_bibtex(_work(title="A {NaCl} study"))
-        assert bib.count("{") == bib.count("}")
-        assert "A NaCl study" in bib
-
-    def test_doi_underscore_escaped(self):
-        bib = generate_bibtex(_work(doi="https://doi.org/10.1234/foo_bar"))
-        assert r"doi={10.1234/foo\_bar}" in bib
-
 
 class TestGenerateArxivBibtex:
-    def test_preprint_is_misc(self):
+    def test_default_preprint_fields(self):
         bib = generate_arxiv_bibtex(_arxiv_paper())
-        assert bib.startswith("@misc{")
+        assert bib.startswith("@misc{vaswani2017attention,")
+        assert "eprint={1706.03762}" in bib
+        # ID is 1706.03762v7, eprint strips the version suffix.
+        assert "v7" not in bib.split("eprint=")[1].split(",")[0]
+        assert "archiveprefix={arXiv}" in bib
+        assert "primaryclass={cs.CL}" in bib
+        assert "doi=" not in bib
 
     def test_published_is_article(self):
         bib = generate_arxiv_bibtex(
@@ -313,40 +254,16 @@ class TestGenerateArxivBibtex:
         assert bib.startswith("@article{")
         assert "journal={Advances in Neural Information Processing Systems 30 (2017)}" in bib
 
-    def test_has_eprint_field(self):
-        bib = generate_arxiv_bibtex(_arxiv_paper())
-        assert "eprint={1706.03762}" in bib
-
-    def test_has_archiveprefix(self):
-        bib = generate_arxiv_bibtex(_arxiv_paper())
-        assert "archiveprefix={arXiv}" in bib
-
-    def test_has_primaryclass(self):
-        bib = generate_arxiv_bibtex(_arxiv_paper())
-        assert "primaryclass={cs.CL}" in bib
-
-    def test_key_generation(self):
-        bib = generate_arxiv_bibtex(_arxiv_paper())
-        assert bib.startswith("@misc{vaswani2017attention,")
-
     def test_doi_included_when_present(self):
         bib = generate_arxiv_bibtex(_arxiv_paper(doi="10.48550/arXiv.1706.03762"))
         assert "doi={10.48550/arXiv.1706.03762}" in bib
-
-    def test_no_doi_when_absent(self):
-        bib = generate_arxiv_bibtex(_arxiv_paper())
-        assert "doi=" not in bib
 
     def test_special_chars_escaped(self):
         bib = generate_arxiv_bibtex(_arxiv_paper(title="ML & Drug Discovery: 100% Effective"))
         assert r"ML \& Drug Discovery: 100\% Effective" in bib
 
     def test_particle_author(self):
-        paper = _arxiv_paper(
-            authors=[
-                {"name": "Ludwig van den Berg", "affiliations": []},
-            ]
-        )
+        paper = _arxiv_paper(authors=[{"name": "Ludwig van den Berg", "affiliations": []}])
         bib = generate_arxiv_bibtex(paper)
         assert "author={van den Berg, Ludwig}" in bib
 
@@ -356,12 +273,6 @@ class TestGenerateArxivBibtex:
         assert "unknown2017" in bib
         assert "author=" not in bib
 
-    def test_eprint_strips_version(self):
-        bib = generate_arxiv_bibtex(_arxiv_paper())
-        # ID is 1706.03762v7, eprint should be 1706.03762
-        assert "eprint={1706.03762}" in bib
-        assert "v7" not in bib.split("eprint=")[1].split(",")[0]
-
 
 # ---------------------------------------------------------------------------
 # bioRxiv BibTeX
@@ -369,87 +280,84 @@ class TestGenerateArxivBibtex:
 
 
 class TestGenerateBiorxivBibtex:
-    def test_preprint_is_misc(self):
-        bib = generate_biorxiv_bibtex(_biorxiv_paper())
-        assert bib.startswith("@misc{")
-
-    def test_published_is_article(self):
-        bib = generate_biorxiv_bibtex(_biorxiv_paper(published_doi="10.1038/s41586-024-00001-1"))
-        assert bib.startswith("@article{")
-
-    def test_published_uses_journal_doi(self):
-        bib = generate_biorxiv_bibtex(_biorxiv_paper(published_doi="10.1038/s41586-024-00001-1"))
-        assert "doi={10.1038/s41586-024-00001-1}" in bib
-
-    def test_preprint_has_publisher(self):
-        bib = generate_biorxiv_bibtex(_biorxiv_paper())
-        assert "publisher={bioRxiv}" in bib
-
-    def test_medrxiv_publisher(self):
-        bib = generate_biorxiv_bibtex(_biorxiv_paper(server="medrxiv"))
-        assert "publisher={medRxiv}" in bib
-
-    def test_preprint_has_doi(self):
-        bib = generate_biorxiv_bibtex(_biorxiv_paper())
-        assert "doi={10.1101/2024.01.01.573838}" in bib
-
-    def test_preprint_has_howpublished(self):
-        bib = generate_biorxiv_bibtex(_biorxiv_paper())
-        assert r"\url{https://doi.org/10.1101/2024.01.01.573838}" in bib
-
-    def test_key_generation(self):
+    def test_default_preprint_fields(self):
         bib = generate_biorxiv_bibtex(_biorxiv_paper())
         assert bib.startswith("@misc{fujii2024great,")
-
-    def test_year_from_date(self):
-        bib = generate_biorxiv_bibtex(_biorxiv_paper())
+        assert "publisher={bioRxiv}" in bib
+        assert "doi={10.1101/2024.01.01.573838}" in bib
+        assert r"\url{https://doi.org/10.1101/2024.01.01.573838}" in bib
         assert "year={2024}" in bib
 
-    def test_special_chars_escaped(self):
-        bib = generate_biorxiv_bibtex(_biorxiv_paper(title="Drug & Target: 100% Binding"))
-        assert r"Drug \& Target: 100\% Binding" in bib
-
-    def test_published_names_the_journal(self):
-        bib = generate_biorxiv_bibtex(
-            _biorxiv_paper(
-                published_doi="10.1038/s41422-020-0305-x", published_journal="Cell Research"
-            )
-        )
-        assert "journal={Cell Research}" in bib
-
-    def test_published_without_a_journal_name_omits_the_field(self):
-        bib = generate_biorxiv_bibtex(
-            _biorxiv_paper(published_doi="10.1038/x", published_journal=None)
-        )
-        assert "journal=" not in bib
-
-    def test_a_preprint_never_carries_a_journal(self):
-        bib = generate_biorxiv_bibtex(_biorxiv_paper(published_journal="Stale Journal"))
-        assert "journal=" not in bib
-
-    def test_journal_name_is_escaped(self):
-        bib = generate_biorxiv_bibtex(
-            _biorxiv_paper(published_doi="10.1038/x", published_journal="Genes & Development")
-        )
-        assert r"journal={Genes \& Development}" in bib
-
-    def test_published_year_and_key_come_from_the_journal_date(self):
-        bib = generate_biorxiv_bibtex(
-            _biorxiv_paper(published_doi="10.1038/x", published_date="2025-02-03")
-        )
-        assert bib.startswith("@article{fujii2025great,")
-        assert "year={2025}" in bib
-
-    def test_published_without_a_journal_date_keeps_the_preprint_year(self):
-        bib = generate_biorxiv_bibtex(
-            _biorxiv_paper(published_doi="10.1038/x", published_date=None)
-        )
-        assert "year={2024}" in bib
-
-    def test_no_authors(self):
-        bib = generate_biorxiv_bibtex(_biorxiv_paper(authors=[]))
-        assert "unknown2024" in bib
-        assert "author=" not in bib
+    @pytest.mark.parametrize(
+        ("overrides", "prefix", "present", "absent"),
+        [
+            ({"server": "medrxiv"}, "@misc{", ("publisher={medRxiv}",), ()),
+            (
+                {"published_doi": "10.1038/s41586-024-00001-1"},
+                "@article{",
+                ("doi={10.1038/s41586-024-00001-1}",),
+                (),
+            ),
+            (
+                {
+                    "published_doi": "10.1038/s41422-020-0305-x",
+                    "published_journal": "Cell Research",
+                },
+                "@article{",
+                ("journal={Cell Research}",),
+                (),
+            ),
+            (
+                {"published_doi": "10.1038/x", "published_journal": None},
+                "@article{",
+                (),
+                ("journal=",),
+            ),
+            (
+                {"published_journal": "Stale Journal"},
+                "@misc{",
+                (),
+                ("journal=",),
+            ),
+            (
+                {"published_doi": "10.1038/x", "published_journal": "Genes & Development"},
+                "@article{",
+                (r"journal={Genes \& Development}",),
+                (),
+            ),
+            (
+                {"published_doi": "10.1038/x", "published_date": "2025-02-03"},
+                "@article{fujii2025great,",
+                ("year={2025}",),
+                (),
+            ),
+            (
+                {"published_doi": "10.1038/x", "published_date": None},
+                "@article{",
+                ("year={2024}",),
+                (),
+            ),
+            (
+                {"title": "Drug & Target: 100% Binding"},
+                "@misc{",
+                (r"Drug \& Target: 100\% Binding",),
+                (),
+            ),
+            (
+                {"authors": []},
+                "@misc{unknown2024",
+                (),
+                ("author=",),
+            ),
+        ],
+    )
+    def test_field_overrides(self, overrides, prefix, present, absent):
+        bib = generate_biorxiv_bibtex(_biorxiv_paper(**overrides))
+        assert bib.startswith(prefix)
+        for snippet in present:
+            assert snippet in bib
+        for snippet in absent:
+            assert snippet not in bib
 
 
 class TestCorporateAuthors:
@@ -752,71 +660,59 @@ class TestNullAndMissingFields:
         assert "None" not in key
         assert key == "smithtest"
 
-    def test_null_author_object(self):
-        bib = generate_bibtex(_work(authorships=[{"author": None}]))
-        assert "author=" not in bib
+    @pytest.mark.parametrize(
+        ("authorships", "expected_author"),
+        [
+            ([{"author": None}], None),
+            ([{"author": {"display_name": None}}], None),
+            (
+                [{"author": {"display_name": None}}, {"author": {"display_name": "Jane Doe"}}],
+                "author={Doe, Jane}",
+            ),
+        ],
+    )
+    def test_null_author_fields(self, authorships, expected_author):
+        bib = generate_bibtex(_work(authorships=authorships))
+        if expected_author is None:
+            assert "author=" not in bib
+        else:
+            assert expected_author in bib
 
-    def test_null_display_name(self):
-        bib = generate_bibtex(_work(authorships=[{"author": {"display_name": None}}]))
-        assert "author=" not in bib
-
-    def test_one_null_name_among_real_ones(self):
-        bib = generate_bibtex(
-            _work(
-                authorships=[
-                    {"author": {"display_name": None}},
-                    {"author": {"display_name": "Jane Doe"}},
-                ]
-            )
-        )
-        assert "author={Doe, Jane}" in bib
-
-    def test_null_authorships_with_dissertation(self):
-        # The school lookup walks authorships outside the truthiness guard.
-        bib = generate_bibtex(_work(type="dissertation", authorships=None))
+    @pytest.mark.parametrize("authorships", [None, [None]])
+    def test_dissertation_survives_null_authorships(self, authorships):
+        """Both a null list and a null element of the list must not raise."""
+        bib = generate_bibtex(_work(type="dissertation", authorships=authorships))
         assert bib.startswith("@phdthesis{unknown2022test,")
         assert "school=" not in bib
 
-    def test_dissertation_survives_a_null_authorship_element(self):
-        """A null *element* of the list, not a null list — the shape
-        `_author_display_name`'s `authorship or {}` guard exists for."""
-        bib = generate_bibtex(_work(type="dissertation", authorships=[None]))
-        assert bib.startswith("@phdthesis{unknown2022test,")
-        assert "school=" not in bib
-
-    def test_dissertation_survives_a_null_institution_element(self):
-        bib = generate_bibtex(
-            _work(
-                type="dissertation",
-                authorships=[
-                    {"author": {"display_name": "Jane Doe"}, "institutions": [None]},
-                    {"author": {"display_name": "J S"}, "institutions": [{"display_name": "MIT"}]},
-                ],
-            )
-        )
+    @pytest.mark.parametrize(
+        "authorships",
+        [
+            [
+                {"author": {"display_name": "Jane Doe"}, "institutions": [None]},
+                {"author": {"display_name": "J S"}, "institutions": [{"display_name": "MIT"}]},
+            ],
+            [
+                {"author": {"display_name": "Jane Doe"}, "institutions": None},
+                {"author": {"display_name": "J R"}, "institutions": [{"display_name": None}]},
+                {"author": {"display_name": "J S"}, "institutions": [{"display_name": "MIT"}]},
+            ],
+        ],
+    )
+    def test_dissertation_skips_null_or_nameless_institutions(self, authorships):
+        bib = generate_bibtex(_work(type="dissertation", authorships=authorships))
         assert "school={MIT}" in bib
 
-    def test_dissertation_skips_institutions_without_a_name(self):
-        bib = generate_bibtex(
-            _work(
-                type="dissertation",
-                authorships=[
-                    {"author": {"display_name": "Jane Doe"}, "institutions": None},
-                    {"author": {"display_name": "J R"}, "institutions": [{"display_name": None}]},
-                    {"author": {"display_name": "J S"}, "institutions": [{"display_name": "MIT"}]},
-                ],
-            )
-        )
-        assert "school={MIT}" in bib
-
-    def test_integer_page_numbers(self):
+    @pytest.mark.parametrize(
+        ("biblio", "expected"),
+        [
+            ({"first_page": 10, "last_page": 20}, "pages={10--20}"),
+            ({"first_page": 10}, "pages={10}"),
+        ],
+    )
+    def test_integer_page_numbers(self, biblio, expected):
         # OpenAlex biblio values are strings, but an int must not raise.
-        bib = generate_bibtex(_work(biblio={"first_page": 10, "last_page": 20}))
-        assert "pages={10--20}" in bib
-
-    def test_integer_first_page_alone(self):
-        bib = generate_bibtex(_work(biblio={"first_page": 10}))
-        assert "pages={10}" in bib
+        assert expected in generate_bibtex(_work(biblio=biblio))
 
     def test_null_containers(self):
         bib = generate_bibtex(
@@ -1161,12 +1057,21 @@ class TestGenerateCrossrefBibtex:
         work = {"type": crossref_type, "title": ["A Study"], "DOI": "10.1234/x"}
         assert bibtex.generate_crossref_bibtex(work, year=2020).startswith(f"@{entry_type}{{")
 
-    def test_venue_field_follows_the_entry_type(self):
-        base = {"title": ["T"], "container-title": ["Nature"], "DOI": "10.1234/x"}
-        article = bibtex.generate_crossref_bibtex({**base, "type": "journal-article"}, year=2020)
-        proc = bibtex.generate_crossref_bibtex({**base, "type": "proceedings-article"}, year=2020)
-        assert "journal={Nature}" in article
-        assert "booktitle={Nature}" in proc
+    @pytest.mark.parametrize(
+        ("crossref_type", "expected"),
+        [
+            ("journal-article", "journal={Nature}"),
+            ("proceedings-article", "booktitle={Nature}"),
+        ],
+    )
+    def test_venue_field_follows_the_entry_type(self, crossref_type, expected):
+        work = {
+            "type": crossref_type,
+            "title": ["T"],
+            "container-title": ["Nature"],
+            "DOI": "10.1234/x",
+        }
+        assert expected in bibtex.generate_crossref_bibtex(work, year=2020)
 
     def test_thesis_takes_its_school_from_institution(self):
         """Crossref's real shape: a list of objects, not the strings elsewhere.
@@ -1229,32 +1134,52 @@ class TestGenerateCrossrefBibtex:
         work = {"type": "journal-article", "title": ["T"], "page": page}
         assert "pages=" not in bibtex.generate_crossref_bibtex(work, year=2020)
 
-    def test_report_names_its_institution_from_the_venue_or_publisher(self):
+    @pytest.mark.parametrize(
+        ("extra", "expected"),
+        [
+            ({"container-title": ["NBER Working Papers"]}, "institution={NBER Working Papers}"),
+            ({"publisher": "NBER"}, "institution={NBER}"),
+        ],
+    )
+    def test_report_names_its_institution_from_the_venue_or_publisher(self, extra, expected):
         """A techreport's issuer is a `container-title` for some deposits and a
         `publisher` for others; either alone leaves the entry unattributed."""
-        by_venue = {"type": "report", "title": ["T"], "container-title": ["NBER Working Papers"]}
-        by_publisher = {"type": "report", "title": ["T"], "publisher": "NBER"}
-        assert "institution={NBER Working Papers}" in bibtex.generate_crossref_bibtex(
-            by_venue, year=2020
-        )
-        assert "institution={NBER}" in bibtex.generate_crossref_bibtex(by_publisher, year=2020)
+        work = {"type": "report", "title": ["T"], **extra}
+        assert expected in bibtex.generate_crossref_bibtex(work, year=2020)
 
-    def test_preprint_gets_a_locator_since_it_has_no_venue(self):
-        work = {"type": "posted-content", "title": ["T"], "DOI": "10.1101/2024.01.01.123"}
-        entry = bibtex.generate_crossref_bibtex(work, year=2024)
-        assert r"howpublished={\url{https://doi.org/10.1101/2024.01.01.123}}" in entry
-
-    def test_an_arxiv_preprint_gets_eprint_not_a_url(self):
-        work = {"type": "posted-content", "title": ["T"], "DOI": "10.48550/arXiv.2301.00001"}
-        entry = bibtex.generate_crossref_bibtex(work, year=2023)
-        assert "eprint={2301.00001}" in entry
-        assert "archiveprefix={arXiv}" in entry
-        assert "howpublished" not in entry
-
-    def test_a_non_preprint_gets_no_locator(self):
-        """Same rule as `generate_bibtex`: the block keys on the work type."""
-        work = {"type": "journal-article", "title": ["T"], "DOI": "10.1234/x"}
-        assert "howpublished" not in bibtex.generate_crossref_bibtex(work, year=2020)
+    @pytest.mark.parametrize(
+        ("work_type", "doi", "year", "present", "absent"),
+        [
+            (
+                "posted-content",
+                "10.1101/2024.01.01.123",
+                2024,
+                (r"howpublished={\url{https://doi.org/10.1101/2024.01.01.123}}",),
+                (),
+            ),
+            (
+                "posted-content",
+                "10.48550/arXiv.2301.00001",
+                2023,
+                ("eprint={2301.00001}", "archiveprefix={arXiv}"),
+                ("howpublished",),
+            ),
+            (
+                "journal-article",
+                "10.1234/x",
+                2020,
+                (),
+                ("howpublished",),
+            ),
+        ],
+    )
+    def test_preprint_locator_fields(self, work_type, doi, year, present, absent):
+        work = {"type": work_type, "title": ["T"], "DOI": doi}
+        entry = bibtex.generate_crossref_bibtex(work, year=year)
+        for snippet in present:
+            assert snippet in entry
+        for snippet in absent:
+            assert snippet not in entry
 
     def test_key_falls_back_when_there_is_no_author_or_year(self):
         work = {"type": "journal-article", "title": ["The Study of Things"]}

@@ -13,6 +13,7 @@ import pytest
 from academic_tools_mcp import corpus, papers
 from academic_tools_mcp.store import stems
 from academic_tools_mcp.tools import search as search_tools
+from tests.helpers.conversion_fakes import c_ctype_locale
 
 
 class TestConverterTemplateErrors:
@@ -110,46 +111,24 @@ class TestCancellationKillsTheConverter:
         # Must not signal a pid that may have been recycled.
         await papers.convert._kill_process_group(proc)
 
+    @pytest.mark.parametrize(
+        ("env_var", "mode"),
+        [
+            pytest.param("PDF_CONVERTER", "full", id="full"),
+            pytest.param("PDF_FAST_CONVERTER", "fast", id="fast"),
+        ],
+    )
     @pytest.mark.asyncio
-    async def test_cancelling_a_conversion_kills_the_subprocess(self, monkeypatch, tmp_path):
-        pdf = tmp_path / "p.pdf"
-        pdf.write_bytes(b"%PDF-1.4\n")
-        monkeypatch.setenv("PDF_CONVERTER", "sleep 60")
-
-        started: list[object] = []
-        real_exec = asyncio.create_subprocess_exec
-
-        async def spy(*args, **kwargs):
-            proc = await real_exec(*args, **kwargs)
-            started.append(proc)
-            return proc
-
-        monkeypatch.setattr(asyncio, "create_subprocess_exec", spy)
-
-        task = asyncio.create_task(papers.convert_pdf(pdf, "manual", "p"))
-        for _ in range(200):
-            await asyncio.sleep(0.01)
-            if started:
-                break
-        assert started, "converter never started"
-        task.cancel()
-        with pytest.raises(asyncio.CancelledError):
-            await task
-
-        proc = started[0]
-        assert proc.returncode is not None, "converter was orphaned on cancellation"
-        assert proc.returncode in (-signal.SIGKILL, signal.SIGKILL, 137, -9)
-
-    @pytest.mark.asyncio
-    async def test_cancelling_a_fast_extraction_kills_the_subprocess(self, monkeypatch, tmp_path):
-        """The fast path owns a second copy of the cancellation handler.
-
-        It runs outside the global conversion lock, so nothing else would stop
-        an orphaned extractor from holding the per-paper lock's work open.
+    async def test_cancelling_a_conversion_kills_the_subprocess(
+        self, monkeypatch, tmp_path, env_var, mode
+    ):
+        """Both conversion paths own a cancellation handler; the fast path runs
+        outside the global conversion lock, so an orphaned extractor would hold
+        the per-paper lock's work open.
         """
         pdf = tmp_path / "p.pdf"
         pdf.write_bytes(b"%PDF-1.4\n")
-        monkeypatch.setenv("PDF_FAST_CONVERTER", "sleep 60")
+        monkeypatch.setenv(env_var, "sleep 60")
 
         started: list[object] = []
         real_exec = asyncio.create_subprocess_exec
@@ -161,18 +140,18 @@ class TestCancellationKillsTheConverter:
 
         monkeypatch.setattr(asyncio, "create_subprocess_exec", spy)
 
-        task = asyncio.create_task(papers.convert_pdf(pdf, "manual", "p", mode="fast"))
+        task = asyncio.create_task(papers.convert_pdf(pdf, "manual", "p", mode=mode))
         for _ in range(200):
             await asyncio.sleep(0.01)
             if started:
                 break
-        assert started, "fast extractor never started"
+        assert started, f"{mode} converter never started"
         task.cancel()
         with pytest.raises(asyncio.CancelledError):
             await task
 
         proc = started[0]
-        assert proc.returncode is not None, "fast extractor was orphaned on cancellation"
+        assert proc.returncode is not None, f"{mode} converter was orphaned on cancellation"
         assert proc.returncode in (-signal.SIGKILL, signal.SIGKILL, 137, -9)
 
 
@@ -187,13 +166,11 @@ class TestFindInPaperReadHardening:
         return md
 
     @pytest.mark.asyncio
-    async def test_non_ascii_is_read_under_a_c_locale(self, converted, monkeypatch):
+    async def test_non_ascii_is_read_under_a_c_locale(self, converted):
         # Under LC_ALL=C an implicit read_text() raises UnicodeDecodeError
         # straight out of the tool instead of returning the {error} contract.
-        monkeypatch.setenv("LC_ALL", "C")
-        monkeypatch.setenv("LANG", "C")
-
-        result = await search_tools.find_in_paper("paper-x", "Schrödinger")
+        with c_ctype_locale():
+            result = await search_tools.find_in_paper("paper-x", "Schrödinger")
 
         assert "error" not in result
         assert result["result_count"] == 1
