@@ -20,6 +20,7 @@ function-scoped async fixture would be reused across examples.
 """
 
 import asyncio
+import ipaddress
 import math
 from datetime import UTC, datetime, timedelta
 from email.utils import format_datetime
@@ -108,6 +109,16 @@ class _AlwaysRetryable:
         return _response_with(self._retry_after, status=self._status)
 
 
+def _record_sleep(monkeypatch: pytest.MonkeyPatch) -> list[float]:
+    slept: list[float] = []
+
+    async def fake_sleep(seconds: float) -> None:
+        slept.append(seconds)
+
+    monkeypatch.setattr(http.asyncio, "sleep", fake_sleep)
+    return slept
+
+
 @settings(suppress_health_check=[HealthCheck.function_scoped_fixture], max_examples=50)
 @given(
     retry_after=st.one_of(st.none(), _RETRY_AFTER_VALUES),
@@ -126,12 +137,7 @@ def test_every_sleep_sits_between_the_backoff_floor_and_the_ceiling(
     sleep or, for a cooldown the server asked to exceed it, by handing the
     response back unslept.
     """
-    slept: list[float] = []
-
-    async def fake_sleep(seconds):
-        slept.append(seconds)
-
-    monkeypatch.setattr(http.asyncio, "sleep", fake_sleep)
+    slept = _record_sleep(monkeypatch)
 
     client = _AlwaysRetryable(retry_after)
     asyncio.run(
@@ -165,12 +171,7 @@ def test_backoff_is_non_decreasing_across_attempts(monkeypatch, backoff, max_att
     shrinking gap would defeat it.
     """
     assume(backoff * 2 ** (max_attempts - 2) <= http._MAX_SLOT_SLEEP_SECONDS)
-    slept: list[float] = []
-
-    async def fake_sleep(seconds):
-        slept.append(seconds)
-
-    monkeypatch.setattr(http.asyncio, "sleep", fake_sleep)
+    slept = _record_sleep(monkeypatch)
 
     # No Retry-After, so the backoff term alone drives the sleep.
     client = _AlwaysRetryable(None)
@@ -180,3 +181,21 @@ def test_backoff_is_non_decreasing_across_attempts(monkeypatch, backoff, max_att
 
     assert slept == sorted(slept)
     assert slept[0] == pytest.approx(min(backoff, http._MAX_SLOT_SLEEP_SECONDS))
+
+
+@given(st.ip_addresses())
+def test_ip_literal_matches_global_unicast_definition(
+    ip: ipaddress.IPv4Address | ipaddress.IPv6Address,
+) -> None:
+    host = f"[{ip}]" if isinstance(ip, ipaddress.IPv6Address) else str(ip)
+    url = f"https://{host}/paper.pdf"
+    expected = (
+        ip.is_global
+        and not ip.is_private
+        and not ip.is_loopback
+        and not ip.is_link_local
+        and not ip.is_multicast
+        and not ip.is_unspecified
+        and not ip.is_reserved
+    )
+    assert http.is_public_http_url(url) is expected

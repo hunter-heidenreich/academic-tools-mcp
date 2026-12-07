@@ -265,6 +265,47 @@ def _stub_doi_index(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPa
     monkeypatch.setattr(acl, "anthology_id_for_doi", _not_hosted)
 
 
+def pytest_configure(config: pytest.Config) -> None:
+    config.addinivalue_line(
+        "markers",
+        "real_retry_sleep: use the real asyncio.sleep in net.http.get_with_retry",
+    )
+
+
+class _AsyncioNoSleepProxy:
+    """Module proxy for ``net.http.asyncio`` so zeroing retry sleep never mutates
+    the global ``asyncio.sleep`` used by throttle/cache/cancellation tests."""
+
+    def __init__(self, real_asyncio: ModuleType, sleep: Any) -> None:
+        self._real = real_asyncio
+        self.sleep = sleep
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._real, name)
+
+
+@pytest.fixture(autouse=True)
+def _no_retry_sleep(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Skip retry backoff sleeps in ``net.http.get_with_retry``.
+
+    Rebinds ``http.asyncio`` to a thin proxy rather than mutating the global
+    ``asyncio.sleep``, so tests exercising real sleeps (throttle pacing,
+    cancellation, single-flight coalescing) keep real wall-clock ``asyncio.sleep``.
+    Tests asserting on recorded retry delays still override ``http.asyncio.sleep``
+    directly; tests wanting real wall-clock retry sleeps mark themselves
+    ``real_retry_sleep``.
+    """
+    if request.node.get_closest_marker("real_retry_sleep") is not None:
+        return
+
+    from academic_tools_mcp.net import http
+
+    async def _instant_sleep(_delay: float) -> None:
+        return None
+
+    monkeypatch.setattr(http, "asyncio", _AsyncioNoSleepProxy(http.asyncio, _instant_sleep))
+
+
 # ---------------------------------------------------------------------------
 # Opt-in conversion fixtures
 #
