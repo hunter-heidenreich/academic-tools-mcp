@@ -226,6 +226,15 @@ class TestOaDownload:
         assert not _oa_dest().exists()
 
     @pytest.mark.asyncio
+    async def test_malformed_open_access_field_degrades_gracefully(self, monkeypatch):
+        _stub_get_work(monkeypatch, {"open_access": "closed"})
+        result = await openaccess.download_pdf(_DOI)
+        assert "error" in result
+        assert "oa_status=None" in result["error"]
+        assert result["retryable"] is False
+        assert not _oa_dest().exists()
+
+    @pytest.mark.asyncio
     async def test_not_in_openalex_propagates_error(self, monkeypatch):
         # Mirrors openalex.get_work's real 404 payload, not_found flag included
         # — that flag is what marks the miss definitive.

@@ -23,7 +23,7 @@ from ..net import clients
 from ..net.throttle import Throttle
 from ..providers import openalex
 from ..store import singleflight
-from ..util import useragent
+from ..util import jsonshape, useragent
 from . import protocol, streaming
 
 NAMESPACE = "oa_download"
@@ -95,7 +95,7 @@ async def _resolve_and_download(
 
     url = openalex.best_pdf_url(work)
     if not url:
-        oa_status = (work.get("open_access") or {}).get("oa_status")
+        oa_status = jsonshape.as_dict(work.get("open_access")).get("oa_status")
         return {
             "error": (
                 f"No open-access PDF URL available for {identifier!r} "

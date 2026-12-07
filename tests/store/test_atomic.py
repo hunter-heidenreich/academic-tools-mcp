@@ -179,3 +179,18 @@ def test_copy_no_torn_file_on_failure(tmp_path, monkeypatch):
 
     assert not dst.exists()
     assert list(tmp_path.glob("*.tmp")) == []
+
+
+def test_staged_write_uncommitted_exit_unlinks_temp(tmp_path):
+    """Exiting staged_write without calling commit() closes and unlinks the
+    sibling temp file and leaves the destination absent."""
+    dst = tmp_path / "nested" / "aborted.bin"
+    with atomic.staged_write(dst, mode="wb") as stage:
+        stage.file.write(b"partial")
+        assert stage.path.exists()
+        assert stage.path.parent == dst.parent
+        assert stage.path.suffix == ".tmp"
+
+    assert not dst.exists()
+    assert not stage.path.exists()
+    assert list(dst.parent.glob("*.tmp")) == []

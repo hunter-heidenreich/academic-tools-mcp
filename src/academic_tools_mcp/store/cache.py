@@ -208,6 +208,15 @@ def warm(
 # recover which one the writer chose.
 
 
+def _is_expired_negative(entry: dict[str, Any], now: float) -> bool:
+    """Whether a negative entry's ``_expires_at`` is missing, malformed, or past ``now``."""
+    # Exactly at expiry is still live, matching get()'s `age > max_age` boundary.
+    expires_at = entry.get("_expires_at", 0)
+    return (
+        not isinstance(expires_at, (int, float)) or isinstance(expires_at, bool) or expires_at < now
+    )
+
+
 def get_negative(namespace: str, entity: str, identifier: str) -> dict[str, Any] | None:
     """Return the cached negative result if present and unexpired, else None.
 
@@ -219,9 +228,7 @@ def get_negative(namespace: str, entity: str, identifier: str) -> dict[str, Any]
     entry = _read_entry(path)
     if entry is None:
         return None
-    # Exactly at expiry is still live, matching get()'s `age > max_age` boundary.
-    expires_at = entry.get("_expires_at", 0)
-    if not isinstance(expires_at, (int, float)) or expires_at < time.time():
+    if _is_expired_negative(entry, time.time()):
         _unlink_quietly(path)
         return None
     stats.incr(namespace, "negative_hits")
@@ -361,12 +368,7 @@ def gc_expired_negatives() -> int:
             if not path.exists():
                 removed += 1
             continue
-        expires_at = entry.get("_expires_at", 0)
-        if (
-            not isinstance(expires_at, (int, float))
-            or isinstance(expires_at, bool)
-            or expires_at < now
-        ):
+        if _is_expired_negative(entry, now):
             _unlink_quietly(path)
             if not path.exists():
                 removed += 1
