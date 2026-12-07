@@ -9,7 +9,7 @@ import asyncio
 import contextlib
 from collections.abc import AsyncGenerator, Callable
 from contextlib import asynccontextmanager
-from typing import Annotated, Any, Literal, TypeVar
+from typing import Annotated, Any, Literal, NamedTuple, TypeVar
 
 from fastmcp import FastMCP
 from mcp.types import ToolAnnotations
@@ -274,19 +274,67 @@ async def resolve_paper_identifier(
     return await _trade_hosted_doi(identifier), None
 
 
+class _NonDoiTrade(NamedTuple):
+    predicate: Callable[[str], bool]
+    resolver_attr: str
+    refile: Callable[[str, str], int]
+    error_suggestion: str
+    missing_label: Callable[[str, Any], str]
+
+
+_NON_DOI_TRADES: tuple[_NonDoiTrade, ...] = (
+    _NonDoiTrade(
+        openalex.is_pmid,
+        "resolve_pmid",
+        manual.refile_pmid_stems,
+        "Check the PMID on pubmed.ncbi.nlm.nih.gov, or pass the paper's DOI "
+        "directly. Only papers OpenAlex has indexed resolve by PMID.",
+        lambda identifier, raw_id: f"PMID {openalex.normalize_pmid(identifier)} ({raw_id})",
+    ),
+    _NonDoiTrade(
+        openalex.is_pmcid,
+        "resolve_pmcid",
+        manual.refile_pmcid_stems,
+        "Check the PMCID on pmc.ncbi.nlm.nih.gov, or pass the paper's DOI "
+        "or PMID directly. Only papers OpenAlex has indexed resolve by PMCID.",
+        lambda identifier, raw_id: f"{openalex.normalize_pmcid(identifier)} ({raw_id})",
+    ),
+    _NonDoiTrade(
+        openalex.is_work_id,
+        "resolve_work_id",
+        manual.refile_work_id_stems,
+        "Check the ID on openalex.org, or pass the paper's DOI directly. Only "
+        "works OpenAlex still indexes under that ID resolve.",
+        lambda identifier, _raw_id: openalex.normalize_work_id(identifier),
+    ),
+)
+
+
+def is_openalex_traded_id(identifier: str) -> bool:
+    """Whether *identifier* is a PMID, PMCID, or OpenAlex work ID traded via OpenAlex."""
+    return any(trade.predicate(identifier) for trade in _NON_DOI_TRADES)
+
+
 async def _trade_non_doi(
     identifier: str, *, force_refresh: bool
 ) -> tuple[str, dict[str, Any] | None]:
     """The PMID, PMCID, and OpenAlex-work-ID trades, in one order every caller shares.
 
     The shapes are disjoint: a PMID or PMCID is traded once (to its DOI or
-    OpenAlex work ID) and never re-traded as a work ID.
+    OpenAlex work ID) and never re-traded as a work ID. Resolvers are looked up
+    on ``openalex`` at call time so monkeypatches in tests intercept them.
     """
-    if openalex.is_pmid(identifier):
-        return await resolve_pmid_identifier(identifier, force_refresh=force_refresh)
-    if openalex.is_pmcid(identifier):
-        return await resolve_pmcid_identifier(identifier, force_refresh=force_refresh)
-    return await resolve_work_id_identifier(identifier, force_refresh=force_refresh)
+    for trade in _NON_DOI_TRADES:
+        if trade.predicate(identifier):
+            resolver = getattr(openalex, trade.resolver_attr)
+            return await _resolve_openalex_trade(
+                identifier,
+                resolved=await resolver(identifier, force_refresh=force_refresh),
+                refile=trade.refile,
+                error_suggestion=trade.error_suggestion,
+                missing_label=trade.missing_label,
+            )
+    return identifier, None
 
 
 async def _trade_hosted_doi(identifier: str) -> str:
@@ -309,9 +357,9 @@ async def _resolve_openalex_trade(
     resolved: dict[str, Any],
     refile: Callable[[str, str], int],
     error_suggestion: str,
-    missing_label: Callable[[Any], str],
+    missing_label: Callable[[str, Any], str],
 ) -> tuple[str, dict[str, Any] | None]:
-    """Complete a PMID or OpenAlex work-ID trade from an ``openalex.resolve_*`` result."""
+    """Complete a PMID, PMCID, or OpenAlex work-ID trade from an ``openalex.resolve_*`` result."""
     if "error" in resolved:
         return identifier, enrich_error(resolved, error_suggestion)
 
@@ -325,7 +373,7 @@ async def _resolve_openalex_trade(
             return bare_work_id, None
         return identifier, {
             **http.not_found(
-                f"OpenAlex indexes {missing_label(raw_id)} without a "
+                f"OpenAlex indexes {missing_label(identifier, raw_id)} without a "
                 "DOI or usable OpenAlex work ID."
             ),
             "suggestion": (
@@ -336,74 +384,6 @@ async def _resolve_openalex_trade(
 
     await _repair_import(refile, identifier, doi)
     return doi, None
-
-
-async def resolve_pmid_identifier(
-    identifier: str, *, force_refresh: bool = False
-) -> tuple[str, dict[str, Any] | None]:
-    """Trade a PMID for its DOI; pass every other identifier through untouched.
-
-    Returns ``(identifier, None)`` or ``(identifier, error)``.
-    """
-    if not openalex.is_pmid(identifier):
-        return identifier, None
-
-    return await _resolve_openalex_trade(
-        identifier,
-        resolved=await openalex.resolve_pmid(identifier, force_refresh=force_refresh),
-        refile=manual.refile_pmid_stems,
-        error_suggestion=(
-            "Check the PMID on pubmed.ncbi.nlm.nih.gov, or pass the paper's DOI "
-            "directly. Only papers OpenAlex has indexed resolve by PMID."
-        ),
-        missing_label=lambda raw_id: f"PMID {openalex.normalize_pmid(identifier)} ({raw_id})",
-    )
-
-
-async def resolve_pmcid_identifier(
-    identifier: str, *, force_refresh: bool = False
-) -> tuple[str, dict[str, Any] | None]:
-    """Trade a PMCID for its DOI (or normalized OpenAlex work ID when DOI-less).
-
-    Returns ``(identifier, None)`` or ``(identifier, error)``.
-    """
-    if not openalex.is_pmcid(identifier):
-        return identifier, None
-
-    return await _resolve_openalex_trade(
-        identifier,
-        resolved=await openalex.resolve_pmcid(identifier, force_refresh=force_refresh),
-        refile=manual.refile_pmcid_stems,
-        error_suggestion=(
-            "Check the PMCID on pmc.ncbi.nlm.nih.gov, or pass the paper's DOI "
-            "or PMID directly. Only papers OpenAlex has indexed resolve by PMCID."
-        ),
-        missing_label=lambda raw_id: f"{openalex.normalize_pmcid(identifier)} ({raw_id})",
-    )
-
-
-async def resolve_work_id_identifier(
-    identifier: str, *, force_refresh: bool = False
-) -> tuple[str, dict[str, Any] | None]:
-    """Trade an OpenAlex work ID for its DOI (or normalized work ID when DOI-less).
-
-    Returns ``(identifier, None)`` or ``(identifier, error)``. Sibling of
-    :func:`resolve_pmid_identifier`, kept separate so each trade's error names the
-    identifier the caller actually passed.
-    """
-    if not openalex.is_work_id(identifier):
-        return identifier, None
-
-    return await _resolve_openalex_trade(
-        identifier,
-        resolved=await openalex.resolve_work_id(identifier, force_refresh=force_refresh),
-        refile=manual.refile_work_id_stems,
-        error_suggestion=(
-            "Check the ID on openalex.org, or pass the paper's DOI directly. Only "
-            "works OpenAlex still indexes under that ID resolve."
-        ),
-        missing_label=lambda _raw_id: openalex.normalize_work_id(identifier),
-    )
 
 
 def reject_non_doi(doi: str, *, subject: str) -> dict[str, Any] | None:
@@ -428,19 +408,22 @@ def reject_non_doi(doi: str, *, subject: str) -> dict[str, Any] | None:
 
 
 async def resolve_doi_identifier(
-    doi: str, *, subject: str, force_refresh: bool = False
+    doi: str, *, subject: str, force_refresh: bool = False, allow_work_id: bool = False
 ) -> tuple[str, dict[str, Any] | None]:
     """Canonical DOI for a DOI-only tool, or the error that ends the call.
 
     The one entry every such tool takes, so the non-DOI trades and the rejection keep
     one order across all of them — resolving first is what makes the ``pmid`` and
     ``openalex`` ids the graph tools hand out on every OpenCitations row ones they also
-    take. An Anthology ID trades for the DOI on its record.
+    take. An Anthology ID trades for the DOI on its record. When ``allow_work_id`` is
+    true, a DOI-less OpenAlex work ID passes through as its canonical work ID.
     """
     doi, trade_error = await _trade_non_doi(doi, force_refresh=force_refresh)
     if trade_error is not None:
         return doi, trade_error
     if openalex.is_work_id(doi):
+        if allow_work_id:
+            return openalex.normalize_work_id(doi), None
         return doi, {
             **http.not_found(f"OpenAlex indexes {doi} without a DOI. {subject} are DOI-only."),
             "suggestion": (
@@ -612,6 +595,28 @@ def openalex_arxiv_id(work: dict[str, Any]) -> str | None:
     return None
 
 
+def format_openalex_work_triage(work: dict[str, Any]) -> dict[str, Any]:
+    """Extract lean triage fields from one OpenAlex work (shared by search and citations)."""
+    authorships = dict_list(work.get("authorships"))
+    first_author = (
+        as_dict(authorships[0].get("author")).get("display_name") if authorships else None
+    )
+    raw_doi = work.get("doi")
+    return {
+        "doi": doinorm.normalize(raw_doi) if isinstance(raw_doi, str) else None,
+        "openalex_id": work.get("id"),
+        "pmid": openalex_pmid(work),
+        "pmcid": openalex_pmcid(work),
+        "arxiv_id": openalex_arxiv_id(work),
+        "title": work.get("title"),
+        "first_author": first_author,
+        "author_count": len(authorships),
+        "publication_year": work.get("publication_year"),
+        "cited_by_count": work.get("cited_by_count"),
+        "is_oa": as_dict(work.get("open_access")).get("is_oa"),
+    }
+
+
 FOLLOW_PUBLISHED = Annotated[
     bool,
     Field(
@@ -665,11 +670,6 @@ CONVERT_MODE = Annotated[
 SECTIONS_FORCE_REFRESH = Annotated[
     bool,
     Field(description="Re-parse cached markdown into sections (local, no network)."),
-]
-
-AUTHORS_PAGE = Annotated[
-    int,
-    Field(description="1-based page number.", ge=1),
 ]
 
 AUTHORS_PAGE_SIZE = Annotated[

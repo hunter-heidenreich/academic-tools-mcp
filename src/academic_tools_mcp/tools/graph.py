@@ -14,17 +14,13 @@ from ..app import (
     READ_ONLY_NETWORK_ANNOTATIONS,
     REF_SOURCE,
     enrich_error,
+    format_openalex_work_triage,
     mcp,
-    openalex_arxiv_id,
-    openalex_pmcid,
-    openalex_pmid,
     page_bounds,
     resolve_doi_identifier,
-    resolve_paper_identifier,
 )
 from ..providers import crossref, openalex, opencitations
-from ..util import doinorm
-from ..util.jsonshape import as_dict, as_int, dict_list
+from ..util.jsonshape import as_int, dict_list
 
 # Every graph call goes through one DOI resolver; this names the tools in its refusal.
 _SUBJECT = "Reference and citation graphs"
@@ -336,28 +332,6 @@ async def get_paper_citations_count(
     return {"doi": doi, "count": count, "pageable": pageable, "sources": sources}
 
 
-def _format_openalex_citing_work(work: dict[str, Any]) -> dict[str, Any]:
-    """Extract lean triage fields from one OpenAlex citing work."""
-    authorships = dict_list(work.get("authorships"))
-    first_author = (
-        as_dict(authorships[0].get("author")).get("display_name") if authorships else None
-    )
-    raw_doi = work.get("doi")
-    return {
-        "doi": doinorm.normalize(raw_doi) if isinstance(raw_doi, str) else None,
-        "openalex_id": work.get("id"),
-        "pmid": openalex_pmid(work),
-        "pmcid": openalex_pmcid(work),
-        "arxiv_id": openalex_arxiv_id(work),
-        "title": work.get("title"),
-        "first_author": first_author,
-        "author_count": len(authorships),
-        "publication_year": work.get("publication_year"),
-        "cited_by_count": work.get("cited_by_count"),
-        "is_oa": as_dict(work.get("open_access")).get("is_oa"),
-    }
-
-
 async def _openalex_citations_page(
     identifier: str,
     *,
@@ -367,20 +341,17 @@ async def _openalex_citations_page(
     force_refresh: bool,
 ) -> dict[str, Any]:
     """Resolve *identifier* to an OpenAlex work ID and page its citing works."""
-    routed, trade_error = await resolve_paper_identifier(identifier, force_refresh=force_refresh)
-    if trade_error is not None:
-        return trade_error
+    resolved, bad = await resolve_doi_identifier(
+        identifier, subject=_SUBJECT, force_refresh=force_refresh, allow_work_id=True
+    )
+    if bad is not None:
+        return bad
 
-    if openalex.is_work_id(routed):
-        work_id = openalex.normalize_work_id(routed)
-        echoed_id = openalex.canonical_work_id(routed)
+    if openalex.is_work_id(resolved):
+        work_id = openalex.normalize_work_id(resolved)
+        echoed_id = openalex.canonical_work_id(resolved)
     else:
-        canonical_doi, bad = await resolve_doi_identifier(
-            routed, subject=_SUBJECT, force_refresh=force_refresh
-        )
-        if bad is not None:
-            return bad
-        work = await openalex.get_work(canonical_doi, force_refresh=force_refresh)
+        work = await openalex.get_work(resolved, force_refresh=force_refresh)
         if "error" in work:
             return enrich_error(
                 work,
@@ -390,11 +361,11 @@ async def _openalex_citations_page(
         raw_id = work.get("id")
         if not isinstance(raw_id, str) or not openalex.is_work_id(raw_id):
             return {
-                "error": f"OpenAlex work for {canonical_doi} has no usable work ID.",
+                "error": f"OpenAlex work for {resolved} has no usable work ID.",
                 "suggestion": "Try source='opencitations' instead.",
             }
         work_id = openalex.normalize_work_id(raw_id)
-        echoed_id = canonical_doi
+        echoed_id = resolved
 
     response = await openalex.get_citing_works(work_id, page=page, per_page=page_size, sort=sort)
     if "error" in response:
@@ -403,7 +374,7 @@ async def _openalex_citations_page(
             "Retry if OpenAlex is temporarily unavailable, or try source='opencitations'.",
         )
 
-    items = [_format_openalex_citing_work(w) for w in response.get("items", [])]
+    items = [format_openalex_work_triage(w) for w in response.get("items", [])]
     total = response.get("total_results") or 0
     _, end = page_bounds(page, page_size)
     return {

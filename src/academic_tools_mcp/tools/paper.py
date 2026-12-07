@@ -9,18 +9,19 @@ from pydantic import Field
 from .. import manual
 from ..app import (
     AUTHOR_ID,
-    AUTHORS_PAGE,
     AUTHORS_PAGE_SIZE,
     DOI,
     FALLBACK_CROSSREF,
     FOLLOW_PUBLISHED,
     FORCE_REFRESH,
     INSTITUTION_ID,
+    PAGE,
     PAPER_ID,
     PREPRINT_ID,
     READ_ONLY_NETWORK_ANNOTATIONS,
     crossref_date,
     enrich_error,
+    is_openalex_traded_id,
     mcp,
     page_bounds,
     resolve_doi_identifier,
@@ -85,19 +86,20 @@ _ARXIV_METADATA_HINT = "Check the arXiv ID format (e.g. 2301.00001) or use searc
 
 _BIORXIV_METADATA_HINT = "Check the DOI format (10.1101/...) or use search_crossref_by_title."
 
-_ACL_METADATA_HINT = "Check the Anthology ID on aclanthology.org (e.g. P16-1160, 2023.acl-long.1)."
-
-_OPENALEX_METADATA_HINT = (
-    "Check the DOI format or use search_crossref_by_title to find the correct DOI."
-)
-
 # Must stay total over ``MetadataSource``: subscripted on the error path, where a
 # KeyError would surface late.
 _METADATA_HINT_BY_SOURCE: dict[manual.MetadataSource, str] = {
     "arxiv": _ARXIV_METADATA_HINT,
     "biorxiv": _BIORXIV_METADATA_HINT,
-    "acl_anthology": _ACL_METADATA_HINT,
-    "openalex": _OPENALEX_METADATA_HINT,
+    "acl_anthology": "Check the Anthology ID on aclanthology.org (e.g. P16-1160, 2023.acl-long.1).",
+    "openalex": "Check the DOI format or use search_crossref_by_title to find the correct DOI.",
+}
+
+_BIBTEX_GENERATORS: dict[manual.MetadataSource, Callable[[dict[str, Any]], str]] = {
+    "arxiv": generate_arxiv_bibtex,
+    "biorxiv": generate_biorxiv_bibtex,
+    "acl_anthology": generate_acl_bibtex,
+    "openalex": generate_bibtex,
 }
 
 
@@ -115,11 +117,7 @@ async def _fetch_source(
     top is uniform across them, as is the bioRxiv → OpenAlex fallback: a hit returns
     ``source == "openalex"``, its work marked ``biorxiv_unavailable``.
     """
-    was_non_doi = (
-        openalex.is_pmid(identifier)
-        or openalex.is_pmcid(identifier)
-        or openalex.is_work_id(identifier)
-    )
+    was_non_doi = is_openalex_traded_id(identifier)
     identifier, pmid_error = await resolve_paper_identifier(identifier, force_refresh=force_refresh)
     if pmid_error is not None:
         return None, None, pmid_error
@@ -248,6 +246,27 @@ def _provider_error(
     return result
 
 
+async def _finish_paper_dispatch(
+    source: manual.MetadataSource,
+    canonical_id: str | None,
+    obj: dict[str, Any],
+    *,
+    force_refresh: bool,
+    fallback_crossref: bool,
+    on_crossref: Callable[[dict[str, Any], str | None], dict[str, Any]],
+    on_source: Callable[[manual.MetadataSource, str | None, dict[str, Any]], dict[str, Any]],
+) -> dict[str, Any]:
+    """Run Crossref fallback, error enrichment, and formatting for a fetched paper."""
+    cr, cr_retryable = await _crossref_fallback(
+        source, canonical_id, obj, fallback_crossref=fallback_crossref, force_refresh=force_refresh
+    )
+    if cr is not None:
+        return on_crossref(cr, canonical_id)
+    if "error" in obj:
+        return _provider_error(obj, source, crossref_retryable=cr_retryable)
+    return _flag_fallback(on_source(source, canonical_id, obj), obj)
+
+
 async def _dispatch_paper_tool(
     identifier: str,
     *,
@@ -260,14 +279,15 @@ async def _dispatch_paper_tool(
     source, canonical_id, obj = await _fetch_source(identifier, force_refresh=force_refresh)
     if source is None:
         return obj
-    cr, cr_retryable = await _crossref_fallback(
-        source, canonical_id, obj, fallback_crossref=fallback_crossref, force_refresh=force_refresh
+    return await _finish_paper_dispatch(
+        source,
+        canonical_id,
+        obj,
+        force_refresh=force_refresh,
+        fallback_crossref=fallback_crossref,
+        on_crossref=on_crossref,
+        on_source=on_source,
     )
-    if cr is not None:
-        return on_crossref(cr, canonical_id)
-    if "error" in obj:
-        return _provider_error(obj, source, crossref_retryable=cr_retryable)
-    return _flag_fallback(on_source(source, canonical_id, obj), obj)
 
 
 @mcp.tool(annotations=READ_ONLY_NETWORK_ANNOTATIONS)
@@ -319,15 +339,15 @@ async def get_paper_metadata(
             force_refresh=force_refresh,
         )
 
-    cr, cr_retryable = await _crossref_fallback(
-        source, canonical_id, obj, fallback_crossref=fallback_crossref, force_refresh=force_refresh
+    return await _finish_paper_dispatch(
+        source,
+        canonical_id,
+        obj,
+        force_refresh=force_refresh,
+        fallback_crossref=fallback_crossref,
+        on_crossref=format_crossref_metadata,
+        on_source=lambda s, cid, o: format_metadata_by_source(s, o, cid),
     )
-    if cr is not None:
-        return format_crossref_metadata(cr, canonical_id)
-
-    if "error" in obj:
-        return _provider_error(obj, source, crossref_retryable=cr_retryable)
-    return _flag_fallback(format_metadata_by_source(source, obj, canonical_id), obj)
 
 
 @mcp.tool(annotations=READ_ONLY_NETWORK_ANNOTATIONS)
@@ -455,6 +475,19 @@ async def get_papers_metadata(
     )
     by_source = {plan.source: plan for plan in plans}
 
+    def _format_slot(
+        source: manual.MetadataSource,
+        canonical: str | None,
+        obj: dict[str, Any],
+        ident: str,
+    ) -> dict[str, Any]:
+        # dict(): batch entries aren't deep-copied and two spellings of one id share the one entry.
+        if "error" in obj:
+            return {"_input": ident, **enrich_error(dict(obj), _METADATA_HINT_BY_SOURCE[source])}
+        formatted = _flag_fallback(format_metadata_by_source(source, obj, canonical), obj)
+        formatted["_input"] = ident
+        return formatted
+
     singleton_sem = asyncio.Semaphore(2)
 
     async def _singleton_one(slot: int, routed: str, ident: str) -> None:
@@ -466,71 +499,40 @@ async def get_papers_metadata(
             # Guards the hint lookup against a None key regardless.
             results[slot] = {"_input": ident, **obj}
             return
-        if "error" in obj:
-            results[slot] = {
-                "_input": ident,
-                **enrich_error(obj, _METADATA_HINT_BY_SOURCE[source]),
-            }
-            return
-        formatted = _flag_fallback(format_metadata_by_source(source, obj, canonical), obj)
-        formatted["_input"] = ident
-        results[slot] = formatted
+        results[slot] = _format_slot(source, canonical, obj, ident)
 
-    pmid_idents = [ident for ident in identifiers if openalex.is_pmid(ident)]
-    pmcid_idents = [
-        ident for ident in identifiers if not openalex.is_pmid(ident) and openalex.is_pmcid(ident)
-    ]
-    work_id_idents = [
-        ident
-        for ident in identifiers
-        if not openalex.is_pmid(ident)
-        and not openalex.is_pmcid(ident)
-        and openalex.is_work_id(ident)
-    ]
-    prebatched_pmids = (
-        len(pmid_idents) > 1
-        and getattr(openalex.resolve_pmid, "__module__", "") == openalex.__name__
+    # Classify each identifier into at most one OpenAlex ID bucket (order matches
+    # app._NON_DOI_TRADES) and prebatch any bucket with >1 item when its singleton
+    # resolver has not been monkeypatched in tests.
+    prebatch_specs: tuple[
+        tuple[Callable[[str], bool], Callable[..., Any], Callable[..., Awaitable[Any]]], ...
+    ] = (
+        (openalex.is_pmid, openalex.resolve_pmid, openalex.resolve_pmids_batch),
+        (openalex.is_pmcid, openalex.resolve_pmcid, openalex.resolve_pmcids_batch),
+        (openalex.is_work_id, openalex.resolve_work_id, openalex.resolve_work_ids_batch),
     )
-    prebatched_pmcids = (
-        len(pmcid_idents) > 1
-        and getattr(openalex.resolve_pmcid, "__module__", "") == openalex.__name__
-    )
-    prebatched_work_ids = (
-        len(work_id_idents) > 1
-        and getattr(openalex.resolve_work_id, "__module__", "") == openalex.__name__
-    )
+    buckets: list[list[str]] = [[] for _ in prebatch_specs]
+    for ident in identifiers:
+        for bucket, (pred, _, _) in zip(buckets, prebatch_specs, strict=True):
+            if pred(ident):
+                bucket.append(ident)
+                break
+
+    prebatched_idents: set[str] = set()
     prebatch_coros = []
-    if prebatched_pmids:
-        prebatch_coros.append(
-            openalex.resolve_pmids_batch(pmid_idents, force_refresh=force_refresh)
-        )
-    if prebatched_pmcids:
-        prebatch_coros.append(
-            openalex.resolve_pmcids_batch(pmcid_idents, force_refresh=force_refresh)
-        )
-    if prebatched_work_ids:
-        prebatch_coros.append(
-            openalex.resolve_work_ids_batch(work_id_idents, force_refresh=force_refresh)
-        )
+    for bucket, (_, singleton_fn, batch_fn) in zip(buckets, prebatch_specs, strict=True):
+        if len(bucket) > 1 and getattr(singleton_fn, "__module__", "") == openalex.__name__:
+            prebatched_idents.update(bucket)
+            prebatch_coros.append(batch_fn(bucket, force_refresh=force_refresh))
     if prebatch_coros:
         await asyncio.gather(*prebatch_coros)
 
     resolve_sem = asyncio.Semaphore(4)
 
     async def _resolve_one(ident: str) -> tuple[str, dict[str, Any] | None]:
-        is_prebatched = (
-            (prebatched_pmids and openalex.is_pmid(ident))
-            or (prebatched_pmcids and not openalex.is_pmid(ident) and openalex.is_pmcid(ident))
-            or (
-                prebatched_work_ids
-                and not openalex.is_pmid(ident)
-                and not openalex.is_pmcid(ident)
-                and openalex.is_work_id(ident)
-            )
-        )
         async with resolve_sem:
             return await resolve_paper_identifier(
-                ident, force_refresh=force_refresh and not is_prebatched
+                ident, force_refresh=force_refresh and ident not in prebatched_idents
             )
 
     # First and concurrently: routing is by shape, and a PMID has none until it is
@@ -561,18 +563,13 @@ async def get_papers_metadata(
         for slot, routed, ident in plan.pending:
             canonical = plan.canonical(routed)
             obj = batch.get(canonical)
-            # The batch getters are total, so `is None` means a test stub. dict(): batch
-            # entries aren't deep-copied and two spellings of one id share the one entry.
-            if obj is None or "error" in obj:
-                err = obj or {"error": plan.missing(routed)}
-                results[slot] = {
-                    "_input": ident,
-                    **enrich_error(dict(err), _METADATA_HINT_BY_SOURCE[plan.source]),
-                }
-                continue
-            formatted = _flag_fallback(format_metadata_by_source(plan.source, obj, canonical), obj)
-            formatted["_input"] = ident
-            results[slot] = formatted
+            # The batch getters are total, so `is None` means a test stub.
+            results[slot] = _format_slot(
+                plan.source,
+                canonical,
+                obj if obj is not None else {"error": plan.missing(routed)},
+                ident,
+            )
 
     await asyncio.gather(*singleton_tasks, *(_run_batch(plan) for plan in plans))
 
@@ -590,7 +587,7 @@ async def get_papers_metadata(
 @mcp.tool(annotations=READ_ONLY_NETWORK_ANNOTATIONS)
 async def get_paper_authors(
     identifier: PAPER_ID,
-    page: AUTHORS_PAGE = 1,
+    page: PAGE = 1,
     page_size: AUTHORS_PAGE_SIZE = 25,
     force_refresh: FORCE_REFRESH = False,
     fallback_crossref: FALLBACK_CROSSREF = False,
@@ -688,12 +685,6 @@ async def get_paper_bibtex(
 
     Returns ``{_source, _canonical_id, bibtex}``.
     """
-    generators: dict[manual.MetadataSource, Callable[[dict[str, Any]], str]] = {
-        "arxiv": generate_arxiv_bibtex,
-        "biorxiv": generate_biorxiv_bibtex,
-        "acl_anthology": generate_acl_bibtex,
-        "openalex": generate_bibtex,
-    }
     return await _dispatch_paper_tool(
         identifier,
         force_refresh=force_refresh,
@@ -706,7 +697,7 @@ async def get_paper_bibtex(
         on_source=lambda source, cid, obj: {
             "_source": source,
             "_canonical_id": cid,
-            "bibtex": generators[source](obj),
+            "bibtex": _BIBTEX_GENERATORS[source](obj),
         },
     )
 

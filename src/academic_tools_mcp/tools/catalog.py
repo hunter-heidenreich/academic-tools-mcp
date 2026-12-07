@@ -13,6 +13,7 @@ from ..app import (
     FORCE_REFRESH,
     READ_ONLY_NETWORK_ANNOTATIONS,
     enrich_error,
+    is_openalex_traded_id,
     mcp,
     openalex_arxiv_id,
     resolve_paper_identifier,
@@ -78,11 +79,7 @@ async def _resolve_to_arxiv_id(
     """
     if arxiv.is_arxiv_id(identifier):
         return identifier, None
-    was_non_doi = (
-        openalex.is_pmid(identifier)
-        or openalex.is_pmcid(identifier)
-        or openalex.is_work_id(identifier)
-    )
+    was_non_doi = is_openalex_traded_id(identifier)
     routed, trade_err = await resolve_paper_identifier(identifier, force_refresh=force_refresh)
     if trade_err is not None:
         return None, trade_err

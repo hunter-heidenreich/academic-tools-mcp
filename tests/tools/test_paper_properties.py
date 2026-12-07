@@ -47,7 +47,7 @@ _json_values = st.recursive(
     max_leaves=8,
 )
 
-# The domain the MCP boundary actually admits: AUTHORS_PAGE is `ge=1`,
+# The domain the MCP boundary actually admits: PAGE is `ge=1`,
 # AUTHORS_PAGE_SIZE is `ge=1, le=25`. Sampling outside it would test branches
 # an agent cannot reach.
 _pages = st.integers(min_value=1, max_value=10)
