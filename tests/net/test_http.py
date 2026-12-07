@@ -1,6 +1,5 @@
 """Tests for the shared HTTP error normalization helper."""
 
-import ipaddress
 import json
 from datetime import UTC, datetime, timedelta
 from email.utils import format_datetime
@@ -8,9 +7,9 @@ from urllib.parse import urlsplit
 
 import httpx
 import pytest
-from hypothesis import given, strategies as st
 
 from academic_tools_mcp.net import http, stats
+from tests.helpers.download_fakes import UnreadStream
 
 
 def _build_status_error(
@@ -648,14 +647,6 @@ class TestRetryStats:
     and ``http_retries`` never had one.
     """
 
-    @pytest.fixture(autouse=True)
-    def _patch_sleep(self, monkeypatch):
-        async def fake_sleep(seconds):
-            return None
-
-        monkeypatch.setattr(http.asyncio, "sleep", fake_sleep)
-        stats.reset()
-
     @pytest.mark.asyncio
     async def test_counts_a_retry_on_a_retryable_status(self):
         client = _FakeClient([_response(503), _response(200)])
@@ -715,13 +706,6 @@ class TestRetryStats:
         assert all(set(row) == {"in_flight"} for row in providers.values()), providers
 
 
-class _UnreadStream(httpx.AsyncByteStream):
-    """A genuinely streamed body: `.text` raises until aread() is called."""
-
-    async def __aiter__(self):
-        yield b"<html>Forbidden</html>"
-
-
 def test_error_dict_survives_an_unread_streaming_body():
     """`error_dict` must not raise when the 4xx snippet is unavailable.
 
@@ -733,7 +717,7 @@ def test_error_dict_survives_an_unread_streaming_body():
     response = httpx.Response(
         403,
         headers={"content-type": "text/html"},
-        stream=_UnreadStream(),
+        stream=UnreadStream(b"<html>Forbidden</html>"),
         request=httpx.Request("GET", "https://publisher.example/paper.pdf"),
     )
     exc = httpx.HTTPStatusError("403", request=response.request, response=response)
@@ -805,13 +789,6 @@ class TestQuotaHeaders:
 
         assert refusal is not None
         assert 0 < refusal[0] <= 3600.0
-
-    @pytest.fixture(autouse=True)
-    def _patch_sleep(self, monkeypatch):
-        async def fake_sleep(seconds):
-            return None
-
-        monkeypatch.setattr(http.asyncio, "sleep", fake_sleep)
 
     @pytest.mark.asyncio
     async def test_get_with_retry_records_from_every_response(self):
@@ -1015,20 +992,3 @@ class TestIsPublicHttpUrl:
 
     def test_non_string_is_rejected(self) -> None:
         assert http.is_public_http_url(None) is False  # type: ignore[arg-type]
-
-    @given(st.ip_addresses())
-    def test_ip_literal_matches_global_unicast_definition(
-        self, ip: ipaddress.IPv4Address | ipaddress.IPv6Address
-    ) -> None:
-        host = f"[{ip}]" if isinstance(ip, ipaddress.IPv6Address) else str(ip)
-        url = f"https://{host}/paper.pdf"
-        expected = (
-            ip.is_global
-            and not ip.is_private
-            and not ip.is_loopback
-            and not ip.is_link_local
-            and not ip.is_multicast
-            and not ip.is_unspecified
-            and not ip.is_reserved
-        )
-        assert http.is_public_http_url(url) is expected

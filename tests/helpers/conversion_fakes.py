@@ -6,6 +6,7 @@ a way to pin ``config.get``, and a process that never really ran.
 """
 
 import contextlib
+import errno
 import locale
 from pathlib import Path
 from unittest.mock import patch
@@ -13,7 +14,16 @@ from unittest.mock import patch
 import pytest
 
 from academic_tools_mcp import papers
-from academic_tools_mcp.store import cache, stems
+from academic_tools_mcp.store import atomic, cache, stems
+
+
+def simulate_full_disk(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Make ``atomic.write_text`` raise ``ENOSPC`` for the current test."""
+
+    def enospc(*_args, **_kwargs):
+        raise OSError(errno.ENOSPC, "No space left on device")
+
+    monkeypatch.setattr(atomic, "write_text", enospc)
 
 
 @contextlib.contextmanager

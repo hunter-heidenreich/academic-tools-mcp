@@ -15,6 +15,7 @@ from academic_tools_mcp import papers
 from academic_tools_mcp.net import stats
 from academic_tools_mcp.store import cache, stems
 from tests.helpers.checksums import markdown_checksum
+from tests.helpers.conversion_fakes import simulate_full_disk
 
 
 class TestSectionLockLifetime:
@@ -468,10 +469,7 @@ class TestMarkdownWriteFailure:
 
     @pytest.fixture
     def full_disk(self, monkeypatch):
-        def enospc(*a, **kw):
-            raise OSError(28, "No space left on device")
-
-        monkeypatch.setattr(papers.index.atomic, "write_text", enospc)
+        simulate_full_disk(monkeypatch)
 
     def test_returns_an_error_dict_instead_of_raising(self, md_path, full_disk):
         result = papers.store_markdown_and_index("test", "unwritable", md_path, "# A\n", "full")

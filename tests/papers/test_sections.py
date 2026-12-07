@@ -634,3 +634,33 @@ class TestGetMarkdownContent:
         assert "empty" in result["error"].lower()
         assert result["retryable"] is False
         assert "suggestion" in result
+
+
+class TestEmptyConversion:
+    """A converter can exit 0 having produced an empty markdown file (a
+    0-page PDF, an image-only scan). Reading a section then produced the
+    literal, useless ``out of range (0--1)``.
+    """
+
+    @pytest.mark.parametrize("markdown", ["", "   ", "\n\n\n", "\t \n  \n"])
+    @pytest.mark.parametrize("section", [0, "Introduction"])
+    def test_says_what_actually_happened(self, markdown, section):
+        result = papers.get_section_content(markdown, section)
+
+        assert "empty" in result["error"].lower()
+        assert "0--1" not in result["error"]
+        assert "suggestion" in result
+        assert result["retryable"] is False
+
+    def test_suggestion_names_the_likely_cause(self):
+        result = papers.get_section_content("", 0)
+        assert "text layer" in result["suggestion"]
+        assert "convert_paper" in result["suggestion"]
+
+    def test_a_real_document_still_range_checks_normally(self):
+        result = papers.get_section_content("## A\n\nbody\n", 9)
+        assert "out of range (0-0)" in result["error"]
+
+    def test_a_real_document_still_reports_a_missing_title(self):
+        result = papers.get_section_content("## A\n\nbody\n", "Nonexistent")
+        assert "No section matching" in result["error"]

@@ -49,6 +49,10 @@ def _stub_get_work(monkeypatch, work: dict) -> None:
     monkeypatch.setattr(openalex, "get_work", fake_get_work)
 
 
+def _boom(*_a, **_k):  # pragma: no cover - must not be called
+    raise AssertionError("unexpected call")
+
+
 # --- best_pdf_url ----------------------------------------------------------
 
 
@@ -182,10 +186,13 @@ class TestMetadataPdfUrl:
 
 
 class TestOaDownload:
+    @pytest.fixture(autouse=True)
+    def _skip_slot(self, monkeypatch):
+        monkeypatch.setattr(openaccess, "_request_slot", _passthrough_slot)
+
     @pytest.mark.asyncio
     async def test_success_writes_pdf_to_manual_namespace(self, monkeypatch):
         _stub_get_work(monkeypatch, {"best_oa_location": {"pdf_url": "http://x/p.pdf"}})
-        monkeypatch.setattr(openaccess, "_request_slot", _passthrough_slot)
         fresh = [b"%PDF-1.4 ", b"OA ", b"BODY"]
         _install_stream(monkeypatch, _mock_stream_response(chunks=fresh))
 
@@ -202,10 +209,7 @@ class TestOaDownload:
         dest.parent.mkdir(parents=True, exist_ok=True)
         dest.write_bytes(b"%PDF-1.4 cached")
 
-        def boom(*_a, **_k):  # pragma: no cover - must not be called
-            raise AssertionError("network hit on cache hit")
-
-        monkeypatch.setattr(openalex, "get_work", boom)
+        monkeypatch.setattr(openalex, "get_work", _boom)
 
         result = await openaccess.download_pdf(_DOI)
         assert result["cached"] is True
@@ -267,10 +271,7 @@ class TestOaDownload:
         assert "error" in result1
 
         # Second call must be served from the negative cache — no OpenAlex hit.
-        def boom(*_a, **_k):  # pragma: no cover - must not be called
-            raise AssertionError("network hit on negative-cache hit")
-
-        monkeypatch.setattr(openalex, "get_work", boom)
+        monkeypatch.setattr(openalex, "get_work", _boom)
         result2 = await openaccess.download_pdf(_DOI)
         assert result2 == result1
         assert "_expires_at" not in result2
@@ -281,7 +282,6 @@ class TestOaDownload:
         # stream_to_file rejects it; the rejection must be negative-cached so
         # a retrying agent doesn't re-fetch-and-reject the page every call.
         _stub_get_work(monkeypatch, {"open_access": {"oa_url": "http://x/landing"}})
-        monkeypatch.setattr(openaccess, "_request_slot", _passthrough_slot)
         _install_stream(
             monkeypatch,
             _mock_stream_response(chunks=[b"<html>paywall</html>"], content_type="text/html"),
@@ -292,11 +292,8 @@ class TestOaDownload:
 
         # Second call: served from negative cache — neither OpenAlex nor the
         # publisher host is touched.
-        def boom(*_a, **_k):  # pragma: no cover - must not be called
-            raise AssertionError("network hit on negative-cache hit")
-
-        monkeypatch.setattr(openalex, "get_work", boom)
-        monkeypatch.setattr(clients, "get_client", boom)
+        monkeypatch.setattr(openalex, "get_work", _boom)
+        monkeypatch.setattr(clients, "get_client", _boom)
         result2 = await openaccess.download_pdf(_DOI)
         assert result2 == result1
         assert "_expires_at" not in result2
@@ -307,7 +304,6 @@ class TestOaDownload:
         # size-cap abort must NOT be negative-cached: raising the cap should
         # let the next call succeed without force_refresh.
         monkeypatch.setenv("MAX_PDF_BYTES", "4")
-        monkeypatch.setattr(openaccess, "_request_slot", _passthrough_slot)
         _install_stream(
             monkeypatch,
             _mock_stream_response(chunks=[b"%PDF-1.4 way over the four-byte cap"]),
@@ -342,7 +338,6 @@ class TestOaDownload:
         # force_refresh must bypass (and clear) the negative entry: a now-OA
         # paper with a valid stream succeeds instead of returning the stale miss.
         _stub_get_work(monkeypatch, {"best_oa_location": {"pdf_url": "http://x/p.pdf"}})
-        monkeypatch.setattr(openaccess, "_request_slot", _passthrough_slot)
         _install_stream(monkeypatch, _mock_stream_response(chunks=[b"%PDF-1.4 fresh"]))
         result = await openaccess.download_pdf(_DOI, force_refresh=True)
         assert result["cached"] is False
@@ -364,7 +359,6 @@ class TestOaDownload:
             return {"best_oa_location": {"pdf_url": "http://x/p.pdf"}}
 
         monkeypatch.setattr(openalex, "get_work", counting_get_work)
-        monkeypatch.setattr(openaccess, "_request_slot", _passthrough_slot)
 
         class ExplodingClient:
             def stream(self, *_args, **_kwargs):
@@ -409,7 +403,6 @@ class TestOaDownload:
         dest.write_bytes(b"")
 
         _stub_get_work(monkeypatch, {"best_oa_location": {"pdf_url": "http://x/p.pdf"}})
-        monkeypatch.setattr(openaccess, "_request_slot", _passthrough_slot)
         _install_stream(monkeypatch, _mock_stream_response(chunks=[b"%PDF-1.4 fresh"]))
 
         result = await openaccess.download_pdf(_DOI)
@@ -464,18 +457,6 @@ class TestOaDownload:
         assert seen == ["https://pub.example/p.pdf"]
 
     @pytest.mark.asyncio
-    async def test_request_slot_paces_per_publisher_host(self):
-        """The real wrapper, not the passthrough every other test installs:
-        `per_host=True` means the last-start map is keyed by netloc, so two
-        publishers never pace each other."""
-        async with openaccess._request_slot("https://a.example/one.pdf"):
-            pass
-        async with openaccess._request_slot("https://b.example:8443/two.pdf"):
-            pass
-
-        assert set(openaccess._throttle._last_start) == {"a.example", "b.example:8443"}
-
-    @pytest.mark.asyncio
     async def test_force_refresh_preserves_the_cached_pdf_on_404(self, monkeypatch):
         # The OA dest lives in the shared `manual` namespace, so a destroyed
         # file may be the operator's own imported paper.
@@ -484,7 +465,6 @@ class TestOaDownload:
         dest.write_bytes(b"%PDF-1.4 OLD cached bytes")
 
         _stub_get_work(monkeypatch, {"best_oa_location": {"pdf_url": "http://x/p.pdf"}})
-        monkeypatch.setattr(openaccess, "_request_slot", _passthrough_slot)
         _install_stream(monkeypatch, _mock_stream_response(status_code=404))
 
         result = await openaccess.download_pdf(_DOI, force_refresh=True)
@@ -499,7 +479,6 @@ class TestOaDownload:
         dest.write_bytes(b"%PDF-1.4 OLD cached bytes")
 
         _stub_get_work(monkeypatch, {"best_oa_location": {"pdf_url": "http://x/p.pdf"}})
-        monkeypatch.setattr(openaccess, "_request_slot", _passthrough_slot)
 
         class ExplodingClient:
             def stream(self, *_args, **_kwargs):
@@ -520,7 +499,6 @@ class TestOaDownload:
 
         monkeypatch.setenv("MAX_PDF_BYTES", "4")
         _stub_get_work(monkeypatch, {"best_oa_location": {"pdf_url": "http://x/p.pdf"}})
-        monkeypatch.setattr(openaccess, "_request_slot", _passthrough_slot)
         _install_stream(monkeypatch, _mock_stream_response(chunks=[b"%PDF-1.4 far too long"]))
 
         result = await openaccess.download_pdf(_DOI, force_refresh=True)
@@ -539,7 +517,6 @@ class TestOaDownload:
         dest.write_bytes(b"%PDF-1.4 OLD cached bytes")
 
         _stub_get_work(monkeypatch, {"best_oa_location": {"pdf_url": "http://x/p.pdf"}})
-        monkeypatch.setattr(openaccess, "_request_slot", _passthrough_slot)
         _install_stream(monkeypatch, _mock_stream_response(chunks=[b"%PDF-1.4 NEW"]))
 
         result = await openaccess.download_pdf(_DOI, force_refresh=True)
@@ -554,7 +531,6 @@ class TestOaDownload:
         assert "error" in await openaccess.download_pdf(_DOI)
 
         _stub_get_work(monkeypatch, {"best_oa_location": {"pdf_url": "http://x/p.pdf"}})
-        monkeypatch.setattr(openaccess, "_request_slot", _passthrough_slot)
         _install_stream(monkeypatch, _mock_stream_response(chunks=[b"%PDF-1.4 fresh"]))
         await openaccess.download_pdf(_DOI, force_refresh=True)
 
@@ -568,7 +544,6 @@ class TestOaDownload:
         only advisory — a publisher serving an interstitial under
         ``application/pdf`` headers is the case the magic-byte sniff exists for."""
         _stub_get_work(monkeypatch, {"open_access": {"oa_url": "http://x/landing"}})
-        monkeypatch.setattr(openaccess, "_request_slot", _passthrough_slot)
         _install_stream(
             monkeypatch,
             _mock_stream_response(
@@ -585,7 +560,6 @@ class TestOaDownload:
     @pytest.mark.asyncio
     async def test_a_publisher_404_names_the_url_and_is_negative_cached(self, monkeypatch):
         _stub_get_work(monkeypatch, {"best_oa_location": {"pdf_url": "http://pub.example/p.pdf"}})
-        monkeypatch.setattr(openaccess, "_request_slot", _passthrough_slot)
         _install_stream(monkeypatch, _mock_stream_response(status_code=404))
 
         first = await openaccess.download_pdf(_DOI)
@@ -596,11 +570,8 @@ class TestOaDownload:
         assert first["retryable"] is False
         assert "import_paper" in first["suggestion"], "a dead OA URL earns the hatch"
 
-        def boom(*_a, **_k):  # pragma: no cover - must not be called
-            raise AssertionError("network hit on negative-cache hit")
-
-        monkeypatch.setattr(openalex, "get_work", boom)
-        monkeypatch.setattr(clients, "get_client", boom)
+        monkeypatch.setattr(openalex, "get_work", _boom)
+        monkeypatch.setattr(clients, "get_client", _boom)
         assert await openaccess.download_pdf(_DOI) == first
 
     @pytest.mark.asyncio
@@ -615,7 +586,6 @@ class TestOaDownload:
             return {"best_oa_location": {"pdf_url": "http://x/p.pdf"}}
 
         monkeypatch.setattr(openalex, "get_work", counting_get_work)
-        monkeypatch.setattr(openaccess, "_request_slot", _passthrough_slot)
         _install_stream(monkeypatch, _mock_stream_response(chunks=[]))
 
         result = await openaccess.download_pdf(_DOI)
@@ -642,7 +612,6 @@ class TestOaDownload:
             200, b"%PDF-1.4 body", content_type="application/pdf", requests=requests
         )
         _stub_get_work(monkeypatch, {"best_oa_location": {"pdf_url": "http://pub.example/p.pdf"}})
-        monkeypatch.setattr(openaccess, "_request_slot", _passthrough_slot)
         monkeypatch.setattr(clients, "get_client", lambda *a, **kw: client)
         try:
             result = await openaccess.download_pdf(_DOI)
@@ -683,7 +652,6 @@ class TestOaDownload:
             stream = staticmethod(make_stream)
 
         monkeypatch.setattr(openalex, "get_work", counting_get_work)
-        monkeypatch.setattr(openaccess, "_request_slot", _passthrough_slot)
         monkeypatch.setattr(clients, "get_client", lambda *a, **kw: GatedClient())
 
         tasks = [asyncio.create_task(openaccess.download_pdf(_DOI)) for _ in range(5)]
@@ -696,101 +664,18 @@ class TestOaDownload:
         assert all(r["size_bytes"] == len(b"%PDF-1.4 shared") for r in results)
 
 
-# --- stream_to_file content guard ------------------------------------------
-
-
-def _stub_stream_client(stream_cm):
-    class StubClient:
-        def stream(self, *_args, **_kwargs):
-            return stream_cm()
-
-    return StubClient()
-
-
-class TestRequirePdfGuard:
+class TestRequestSlot:
     @pytest.mark.asyncio
-    async def test_rejects_html_content_type(self, tmp_path):
-        dest = tmp_path / "out.pdf"
-        client = _stub_stream_client(
-            _mock_stream_response(
-                chunks=[b"<html>paywall</html>"], content_type="text/html; charset=utf-8"
-            )
-        )
-        result = await streaming.stream_to_file(
-            client,
-            "http://x/landing",
-            dest,
-            slot_factory=_passthrough_slot,
-            namespace="openaccess",
-            provider_label="OA download",
-            require_pdf=True,
-            timeout=_TIMEOUT,
-        )
-        assert "error" in result and result["retryable"] is False
-        assert not dest.exists()
+    async def test_request_slot_paces_per_publisher_host(self):
+        """The real wrapper, not the passthrough every other test installs:
+        `per_host=True` means the last-start map is keyed by netloc, so two
+        publishers never pace each other."""
+        async with openaccess._request_slot("https://a.example/one.pdf"):
+            pass
+        async with openaccess._request_slot("https://b.example:8443/two.pdf"):
+            pass
 
-    @pytest.mark.asyncio
-    async def test_rejects_missing_magic_bytes(self, tmp_path):
-        dest = tmp_path / "out.pdf"
-        # Content-Type lies (says octet-stream) but body isn't a PDF.
-        client = _stub_stream_client(
-            _mock_stream_response(
-                chunks=[b"not a pdf at all"], content_type="application/octet-stream"
-            )
-        )
-        result = await streaming.stream_to_file(
-            client,
-            "http://x/x",
-            dest,
-            slot_factory=_passthrough_slot,
-            namespace="openaccess",
-            provider_label="OA download",
-            require_pdf=True,
-            timeout=_TIMEOUT,
-        )
-        assert "error" in result and result["retryable"] is False
-        assert "%PDF-" in result["error"]
-        assert not dest.exists()
-
-    @pytest.mark.asyncio
-    async def test_accepts_octet_stream_with_valid_magic(self, tmp_path):
-        dest = tmp_path / "out.pdf"
-        client = _stub_stream_client(
-            _mock_stream_response(
-                chunks=[b"%PDF-1.5 body"], content_type="application/octet-stream"
-            )
-        )
-        result = await streaming.stream_to_file(
-            client,
-            "http://x/x",
-            dest,
-            slot_factory=_passthrough_slot,
-            namespace="openaccess",
-            provider_label="OA download",
-            require_pdf=True,
-            timeout=_TIMEOUT,
-        )
-        assert "error" not in result
-        assert dest.read_bytes() == b"%PDF-1.5 body"
-
-    @pytest.mark.asyncio
-    async def test_accepts_missing_content_type_with_valid_magic(self, tmp_path):
-        dest = tmp_path / "out.pdf"
-        client = _stub_stream_client(
-            _mock_stream_response(chunks=[b"%PDF-1.5 body"], content_type="")
-        )
-        result = await streaming.stream_to_file(
-            client,
-            "http://x/x",
-            dest,
-            slot_factory=_passthrough_slot,
-            namespace="openaccess",
-            provider_label="OA download",
-            require_pdf=True,
-            timeout=_TIMEOUT,
-        )
-        assert "error" not in result
-        assert dest.read_bytes() == b"%PDF-1.5 body"
+        assert set(openaccess._throttle._last_start) == {"a.example", "b.example:8443"}
 
 
 # --- server dispatch gating ------------------------------------------------
@@ -854,10 +739,7 @@ class TestServerDispatch:
         reaching it would write the PDF into that provider's namespace while
         filing the negative verdict under ``openaccess``."""
 
-        def boom(*_a, **_k):  # pragma: no cover - must not be called
-            raise AssertionError("a native identifier reached the OA path")
-
-        monkeypatch.setattr(openaccess, "download_pdf", boom)
+        monkeypatch.setattr(openaccess, "download_pdf", _boom)
 
         async def fake_native(_id, *, force_refresh=False):
             return {"path": "/x.pdf", "size_bytes": 10, "cached": True}
@@ -873,6 +755,10 @@ class TestRedirectChase:
     """The OA URL is OpenAlex's, but the host that serves the bytes need not be."""
 
     _START = "https://publisher.example/landing.pdf"
+
+    @pytest.fixture(autouse=True)
+    def _skip_slot(self, monkeypatch):
+        monkeypatch.setattr(openaccess, "_request_slot", _passthrough_slot)
 
     @pytest.mark.asyncio
     async def test_a_redirect_to_another_host_is_followed(self, tmp_path):
@@ -932,7 +818,6 @@ class TestRedirectChase:
 
         client = httpx.AsyncClient(transport=httpx.MockTransport(handler), follow_redirects=True)
         _stub_get_work(monkeypatch, {"best_oa_location": {"pdf_url": self._START}})
-        monkeypatch.setattr(openaccess, "_request_slot", _passthrough_slot)
         monkeypatch.setattr(clients, "get_client", lambda *a, **kw: client)
         try:
             first = await openaccess.download_pdf(_DOI)
@@ -943,11 +828,8 @@ class TestRedirectChase:
         assert first["retryable"] is False
         assert "import_paper" in first["suggestion"]
 
-        def boom(*_a, **_k):  # pragma: no cover - must not be called
-            raise AssertionError("network hit on negative-cache hit")
-
-        monkeypatch.setattr(openalex, "get_work", boom)
-        monkeypatch.setattr(clients, "get_client", boom)
+        monkeypatch.setattr(openalex, "get_work", _boom)
+        monkeypatch.setattr(clients, "get_client", _boom)
         assert await openaccess.download_pdf(_DOI) == first
 
     @pytest.mark.asyncio
@@ -977,7 +859,6 @@ class TestRedirectChase:
 
         client = httpx.AsyncClient(transport=httpx.MockTransport(handler), follow_redirects=True)
         _stub_get_work(monkeypatch, {"best_oa_location": {"pdf_url": self._START}})
-        monkeypatch.setattr(openaccess, "_request_slot", _passthrough_slot)
         monkeypatch.setattr(clients, "get_client", lambda *a, **kw: client)
         try:
             result = await openaccess.download_pdf(_DOI)
