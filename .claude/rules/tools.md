@@ -49,7 +49,7 @@ These hold across several tools, so changing one tool alone breaks the set.
   must mean the same thing in all four paper tools, and a paper reachable through
   one must be reachable through all of them. Each precondition lives exactly once
   — `paper._follow_published`, `paper._crossref_fallback`, `paper._biorxiv_fallback`,
-  `paper._flag_fallback`. A tool that spells any of it itself is how the four
+  `paper._arxiv_fallback`, `paper._flag_fallback`. A tool that spells any of it itself is how the four
   start disagreeing.
 - **Every search tool owes the agent *some* "more exist" signal** — `total_results`
   (the provider's own upstream count, never `len(results)`), `result_count` where
