@@ -114,8 +114,9 @@ async def _fetch_source(
     for the Crossref fallback.
 
     All four paper tools reach a provider through here, so the PMID trade at the
-    top is uniform across them, as is the bioRxiv → OpenAlex fallback: a hit returns
-    ``source == "openalex"``, its work marked ``biorxiv_unavailable``.
+    top is uniform across them, as are the arXiv/bioRxiv → OpenAlex fallbacks: a
+    hit returns ``source == "openalex"``, its work marked ``arxiv_unavailable`` or
+    ``biorxiv_unavailable``.
     """
     was_non_doi = is_openalex_traded_id(identifier)
     identifier, pmid_error = await resolve_paper_identifier(identifier, force_refresh=force_refresh)
@@ -126,6 +127,11 @@ async def _fetch_source(
     canonical_id = _canonical_for_source(source, identifier)
     if source == "arxiv":
         obj = await arxiv.get_paper(identifier, force_refresh=force_refresh)
+        work, oa_retryable = await _arxiv_fallback(canonical_id, obj, force_refresh=force_refresh)
+        if work is not None:
+            return "openalex", canonical_id, {**work, "arxiv_unavailable": True}
+        if oa_retryable:
+            obj = {**obj, "openalex_fallback_retryable": True}
     elif source == "biorxiv":
         obj = await biorxiv.get_paper(identifier, force_refresh=force_refresh)
         work, oa_retryable = await _biorxiv_fallback(canonical_id, obj, force_refresh=force_refresh)
@@ -207,6 +213,20 @@ async def _crossref_fallback(
     return None, cr.get("retryable") is True
 
 
+def _is_upstream_transient(obj: dict[str, Any]) -> bool:
+    """Whether a provider error is an upstream-transient failure (not a local refusal)."""
+    return (
+        obj.get("retryable") is True
+        and not obj.get("backpressure")
+        and not obj.get("quota_exhausted")
+    )
+
+
+def _arxiv_datacite_doi(arxiv_id: str) -> str:
+    """DataCite DOI for an arXiv ID, with any version suffix stripped."""
+    return f"{arxiv.ARXIV_DOI_PREFIX}{arxiv.base_arxiv_id(arxiv_id)}"
+
+
 async def _biorxiv_fallback(
     canonical_id: str | None, obj: dict[str, Any], *, force_refresh: bool
 ) -> tuple[dict[str, Any] | None, bool]:
@@ -216,12 +236,7 @@ async def _biorxiv_fallback(
     qualifies: a definitive miss stays bioRxiv's, and a local refusal (``backpressure``,
     ``quota_exhausted``) says nothing about bioRxiv.
     """
-    if not (
-        canonical_id
-        and obj.get("retryable") is True
-        and not obj.get("backpressure")
-        and not obj.get("quota_exhausted")
-    ):
+    if not (canonical_id and _is_upstream_transient(obj)):
         return None, False
     work = await openalex.get_work(canonical_id, force_refresh=force_refresh)
     if "error" not in work:
@@ -229,10 +244,28 @@ async def _biorxiv_fallback(
     return None, work.get("retryable") is True
 
 
+async def _arxiv_fallback(
+    canonical_id: str | None, obj: dict[str, Any], *, force_refresh: bool
+) -> tuple[dict[str, Any] | None, bool]:
+    """OpenAlex's work for an arXiv ID arXiv failed to serve, and whether that lookup failed transiently.
+
+    ``_biorxiv_fallback``'s contract. Only an upstream-transient arXiv failure
+    qualifies: a definitive miss stays arXiv's, and a local refusal (``backpressure``,
+    ``quota_exhausted``) says nothing about arXiv.
+    """
+    if not (canonical_id and _is_upstream_transient(obj)):
+        return None, False
+    work = await openalex.get_work(_arxiv_datacite_doi(canonical_id), force_refresh=force_refresh)
+    if "error" not in work:
+        return work, False
+    return None, work.get("retryable") is True
+
+
 def _flag_fallback(result: dict[str, Any], obj: dict[str, Any]) -> dict[str, Any]:
-    """Copy ``biorxiv_unavailable`` onto a tool response."""
-    if obj.get("biorxiv_unavailable") is True:
-        result["biorxiv_unavailable"] = True
+    """Copy ``biorxiv_unavailable`` / ``arxiv_unavailable`` onto a tool response."""
+    for flag in ("biorxiv_unavailable", "arxiv_unavailable"):
+        if obj.get(flag) is True:
+            result[flag] = True
     return result
 
 
@@ -303,8 +336,9 @@ async def get_paper_metadata(
     bioRxiv/medRxiv, ACL Anthology, OpenAlex, and (with ``fallback_crossref`` on
     OpenAlex 404) Crossref. ``follow_published=True`` chains arXiv/bioRxiv
     preprints to OpenAlex's journal version (``_source: openalex_via_*``).
-    Transient bioRxiv outages automatically fall back to OpenAlex with
-    ``biorxiv_unavailable: true``. Use ``get_papers_metadata`` for batches.
+    Transient arXiv/bioRxiv outages automatically fall back to OpenAlex with
+    ``arxiv_unavailable: true`` / ``biorxiv_unavailable: true``. Use
+    ``get_papers_metadata`` for batches.
     """
     source, canonical_id, obj = await _fetch_source(identifier, force_refresh=force_refresh)
     if source is None:
@@ -560,15 +594,44 @@ async def get_papers_metadata(
         if not plan.pending:
             return
         batch = await plan.fetch([routed for _, routed, _ in plan.pending])
+        fallback_slots: list[tuple[int, str, str, dict[str, Any]]] = []
         for slot, routed, ident in plan.pending:
             canonical = plan.canonical(routed)
             obj = batch.get(canonical)
             # The batch getters are total, so `is None` means a test stub.
-            results[slot] = _format_slot(
-                plan.source,
-                canonical,
-                obj if obj is not None else {"error": plan.missing(routed)},
-                ident,
+            entry = obj if obj is not None else {"error": plan.missing(routed)}
+            if plan.source == "arxiv" and "error" in entry and _is_upstream_transient(entry):
+                fallback_slots.append((slot, canonical, ident, entry))
+                continue
+            results[slot] = _format_slot(plan.source, canonical, entry, ident)
+
+        if fallback_slots:
+
+            async def _fallback_one(
+                slot: int, canonical: str, ident: str, err: dict[str, Any]
+            ) -> None:
+                async with singleton_sem:
+                    work, oa_retryable = await _arxiv_fallback(
+                        canonical, err, force_refresh=force_refresh
+                    )
+                if work is not None:
+                    flagged = {**work, "arxiv_unavailable": True}
+                    formatted = _flag_fallback(
+                        format_metadata_by_source("openalex", flagged, canonical), flagged
+                    )
+                    formatted["_input"] = ident
+                    results[slot] = formatted
+                    return
+                enriched = enrich_error(dict(err), _METADATA_HINT_BY_SOURCE["arxiv"])
+                if oa_retryable:
+                    enriched["openalex_fallback_retryable"] = True
+                results[slot] = {"_input": ident, **enriched}
+
+            await asyncio.gather(
+                *(
+                    _fallback_one(slot, canonical, ident, err)
+                    for slot, canonical, ident, err in fallback_slots
+                )
             )
 
     await asyncio.gather(*singleton_tasks, *(_run_batch(plan) for plan in plans))

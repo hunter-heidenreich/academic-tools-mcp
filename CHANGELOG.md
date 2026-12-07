@@ -15,6 +15,16 @@ grouped by milestone rather than per commit.
 
 ## [Unreleased]
 
+### Added
+
+- **Automatic OpenAlex fallback when arXiv fails transiently.** When `export.arxiv.org`
+  returns an upstream-transient error (such as an HTTP 403/406 edge rejection or 5xx,
+  not `not_found` or local throttling), `get_paper_metadata`, `get_paper_authors`,
+  `get_paper_abstract`, `get_paper_bibtex`, and `get_papers_metadata` now fall back to
+  OpenAlex via the paper's DataCite DOI (`10.48550/arXiv.<bare_id>`), marking the
+  response with `arxiv_unavailable: True` — mirroring the existing bioRxiv fallback
+  ([#217]).
+
 ### Changed
 
 - **Deduplicated content and papers helpers and halved `list_cached` sections-cache disk reads.**
@@ -2598,3 +2608,4 @@ say which.
 [#214]: https://github.com/hunter-heidenreich/academic-tools-mcp/pull/214
 [#215]: https://github.com/hunter-heidenreich/academic-tools-mcp/pull/215
 [#216]: https://github.com/hunter-heidenreich/academic-tools-mcp/pull/216
+[#217]: https://github.com/hunter-heidenreich/academic-tools-mcp/pull/217
