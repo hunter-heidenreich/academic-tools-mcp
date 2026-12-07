@@ -118,7 +118,9 @@ _openalex_items = st.fixed_dictionaries(
 
 
 def _serve_openalex(monkeypatch: pytest.MonkeyPatch, items: list[Any], total: Any = 7) -> None:
-    async def fake(query: str, *, year: int | None = None, rows: int = 10) -> dict[str, Any]:
+    async def fake(
+        query: str, *, year: int | None = None, rows: int = 10, **_extra: Any
+    ) -> dict[str, Any]:
         return {"items": [i for i in items if isinstance(i, dict)], "total_results": total}
 
     monkeypatch.setattr(openalex, "search_works", fake)

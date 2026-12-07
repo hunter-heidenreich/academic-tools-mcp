@@ -20,15 +20,12 @@ from ..app import (
     SEARCH_YEAR_MIN,
     crossref_date,
     enrich_error,
+    format_openalex_work_triage,
     mcp,
-    openalex_arxiv_id,
-    openalex_pmcid,
-    openalex_pmid,
     page_bounds,
     read_markdown,
 )
 from ..providers import arxiv, crossref, openalex, wikipedia
-from ..util import doinorm
 from ..util.jsonshape import as_dict, dict_list, non_empty_str, unwrap_first
 
 ARXIV_SORT_BY = Annotated[
@@ -215,12 +212,6 @@ async def search_crossref_by_title(
     return _search_envelope(response, results)
 
 
-def _openalex_first_author(work: dict[str, Any]) -> str | None:
-    """The first OpenAlex authorship's display name, or None."""
-    authorships = dict_list(work.get("authorships"))
-    return as_dict(authorships[0].get("author")).get("display_name") if authorships else None
-
-
 OPENALEX_SORT = Annotated[
     openalex.SearchSort,
     Field(
@@ -311,21 +302,17 @@ async def search_openalex(
             "suggestion": "Swap from_year and to_year so from_year <= to_year.",
         }
 
-    extra: dict[str, Any] = {}
-    if from_year is not None:
-        extra["from_year"] = from_year
-    if to_year is not None:
-        extra["to_year"] = to_year
-    if author_id is not None:
-        extra["author_id"] = author_id
-    if is_oa is not None:
-        extra["is_oa"] = is_oa
-    if sort != "relevance":
-        extra["sort"] = sort
-    if page != 1:
-        extra["page"] = page
-
-    response = await openalex.search_works(query, year=year, rows=max_results, **extra)
+    response = await openalex.search_works(
+        query,
+        year=year,
+        from_year=from_year,
+        to_year=to_year,
+        author_id=author_id,
+        is_oa=is_oa,
+        sort=sort,
+        page=page,
+        rows=max_results,
+    )
     if "error" in response:
         return enrich_error(
             response,
@@ -333,25 +320,7 @@ async def search_openalex(
             "it matches words, not a field syntax.",
         )
 
-    results = []
-    for work in response.get("items", []):
-        authorships = dict_list(work.get("authorships"))
-        results.append(
-            {
-                "doi": doinorm.normalize(work["doi"]) if isinstance(work.get("doi"), str) else None,
-                "openalex_id": work.get("id"),
-                "pmid": openalex_pmid(work),
-                "pmcid": openalex_pmcid(work),
-                "arxiv_id": openalex_arxiv_id(work),
-                "title": work.get("title"),
-                "first_author": _openalex_first_author(work),
-                "author_count": len(authorships),
-                "publication_year": work.get("publication_year"),
-                "cited_by_count": work.get("cited_by_count"),
-                "is_oa": as_dict(work.get("open_access")).get("is_oa"),
-            }
-        )
-
+    results = [format_openalex_work_triage(work) for work in response.get("items", [])]
     return _search_envelope(response, results)
 
 

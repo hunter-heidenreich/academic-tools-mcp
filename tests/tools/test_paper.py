@@ -511,8 +511,8 @@ class TestMetadataHintsCentralized:
         cases = [
             ("2301.00001", paper._ARXIV_METADATA_HINT),
             ("10.1101/2024.01.01.123", paper._BIORXIV_METADATA_HINT),
-            ("P16-1160", paper._ACL_METADATA_HINT),
-            ("10.1038/s41586-024-07000-0", paper._OPENALEX_METADATA_HINT),
+            ("P16-1160", paper._METADATA_HINT_BY_SOURCE["acl_anthology"]),
+            ("10.1038/s41586-024-07000-0", paper._METADATA_HINT_BY_SOURCE["openalex"]),
         ]
         sibling_tools = (
             server.get_paper_authors,
@@ -1062,7 +1062,7 @@ class TestBatchUncoveredBranches:
         assert ok["_source"] == "openalex"
         assert bad["_input"] == "10.1234/bad"
         assert bad["not_found"] is True
-        assert bad["suggestion"] == paper._OPENALEX_METADATA_HINT
+        assert bad["suggestion"] == paper._METADATA_HINT_BY_SOURCE["openalex"]
 
     @pytest.mark.asyncio
     async def test_the_enrichment_does_not_mutate_the_shared_batch_entry(self, monkeypatch):
@@ -1680,7 +1680,7 @@ class TestAclAnthologySource:
 
         result = await server.get_paper_metadata("W04-1013", fallback_crossref=True)
 
-        assert result["suggestion"] == paper._ACL_METADATA_HINT
+        assert result["suggestion"] == paper._METADATA_HINT_BY_SOURCE["acl_anthology"]
         assert "crossref_fallback_retryable" not in result
 
     @pytest.mark.asyncio

@@ -502,22 +502,13 @@ async def import_paper(
     # Synchronous and unbounded in size, so off the event loop; under
     # sections_lock, which every writer of the markdown/section-index pair takes.
     target = manual.resolve_target(identifier)
-    if ext == ".pdf":
-        async with papers.sections_lock(target["namespace"], target["canonical"]):
-            return _strip_internal_paths(
-                await asyncio.to_thread(
-                    manual.import_local_pdf, file_path, identifier, force_refresh=force_refresh
-                )
-            )
-
+    importer = manual.import_local_pdf if ext == ".pdf" else manual.import_markdown
     async with papers.sections_lock(target["namespace"], target["canonical"]):
         result = _strip_internal_paths(
-            await asyncio.to_thread(
-                manual.import_markdown, file_path, identifier, force_refresh=force_refresh
-            )
+            await asyncio.to_thread(importer, file_path, identifier, force_refresh=force_refresh)
         )
     # Slimmed on the cached hit too; get_paper_sections owns the full index.
-    if "sections" in result:
+    if ext != ".pdf" and "sections" in result:
         result["section_count"] = len(result.pop("sections"))
     return result
 

@@ -11,7 +11,7 @@ from typing import Any
 from .. import manual
 from ..app import crossref_date, openalex_arxiv_id, openalex_pmcid, openalex_pmid
 from ..providers import arxiv, crossref, openalex
-from ..util.jsonshape import as_dict, as_int, dict_list, unwrap_first
+from ..util.jsonshape import as_dict, as_int, dict_list, str_list, unwrap_first
 
 
 def arxiv_pdf_url(paper: dict[str, Any]) -> str | None:
@@ -326,11 +326,7 @@ def authors_envelope(
 def format_author_profile(author: dict[str, Any]) -> dict[str, Any]:
     """Shape an OpenAlex author object into ``get_author``'s response envelope."""
     stats = as_dict(author.get("summary_stats"))
-    current_institutions = [
-        name
-        for inst in dict_list(author.get("last_known_institutions"))
-        if isinstance(name := inst.get("display_name"), str) and name
-    ]
+    current_institutions = institution_names(author.get("last_known_institutions"), "display_name")
     top_topics = [
         {"name": t.get("display_name"), "count": t.get("count")}
         for t in dict_list(author.get("topics"))[:5]
@@ -367,21 +363,13 @@ def format_institution_profile(institution: dict[str, Any]) -> dict[str, Any]:
     """Shape an OpenAlex institution object into ``get_institution``'s response envelope."""
     stats = as_dict(institution.get("summary_stats"))
     geo = as_dict(institution.get("geo"))
-    names = institution.get("display_name_acronyms"), institution.get("display_name_alternatives")
-    alternative_names = [
-        name
-        for group in names
-        if isinstance(group, list)
-        for name in group
-        if isinstance(name, str)
-    ]
+    alternative_names = str_list(institution.get("display_name_acronyms")) + str_list(
+        institution.get("display_name_alternatives")
+    )
     # Lineage includes the institution itself; the rest is what sits above it.
-    lineage = institution.get("lineage")
     self_id = institution.get("id")
     parent_institutions = [
-        oa_id
-        for oa_id in (lineage if isinstance(lineage, list) else [])
-        if isinstance(oa_id, str) and oa_id != self_id
+        oa_id for oa_id in str_list(institution.get("lineage")) if oa_id != self_id
     ]
 
     return {

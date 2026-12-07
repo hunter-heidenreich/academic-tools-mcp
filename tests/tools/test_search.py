@@ -777,7 +777,9 @@ class TestSearchOpenalex:
 
         await server.search_openalex("deep learning", year=2020, max_results=25)
 
-        assert seen == {"query": "deep learning", "year": 2020, "rows": 25}
+        assert seen["query"] == "deep learning"
+        assert seen["year"] == 2020
+        assert seen["rows"] == 25
 
 
 class TestSearchYearBounds:
@@ -797,7 +799,7 @@ class TestSearchYearBounds:
         """1665 is the Philosophical Transactions' first volume — both indexes carry it."""
         seen = {}
 
-        async def fake(query, *, year=None, rows=10):
+        async def fake(query, *, year=None, rows=10, **_extra):
             seen["year"] = year
             return {"items": [], "total_results": 0}
 
