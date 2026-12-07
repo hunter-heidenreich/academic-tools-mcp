@@ -22,9 +22,8 @@ from hypothesis import HealthCheck, given, settings, strategies as st
 from academic_tools_mcp.providers import opencitations
 from academic_tools_mcp.store import cache
 from academic_tools_mcp.util import doinorm
+from tests.helpers.json_transport import stub_json_responses, stub_no_network
 from tests.util.test_doinorm_properties import generic_dois
-
-from .test_opencitations import _stub_json_responses, _stub_no_network
 
 _SETTINGS = settings(max_examples=100, suppress_health_check=[HealthCheck.function_scoped_fixture])
 
@@ -82,7 +81,7 @@ def test_the_requested_path_round_trips_to_the_bare_doi(monkeypatch, doi, direct
     """A surviving reserved character doesn't fail loudly — httpx fetches a
     different, existing path, whose answer then caches under this DOI's key."""
     kind, _field = direction
-    requests = _stub_json_responses(monkeypatch, [])
+    requests = stub_json_responses(monkeypatch, [], provider=opencitations)
 
     # force_refresh so every example fetches: hypothesis reuses one cache root,
     # and two DOIs differing only in case share a canonical key.
@@ -114,7 +113,7 @@ def test_every_spelling_of_one_doi_is_one_fetch(monkeypatch, doi, prefix, direct
     fail — it silently doubles the requests and lets two spellings of one DOI
     hold two answers that can disagree."""
     kind, _field = direction
-    requests = _stub_json_responses(monkeypatch, [])
+    requests = stub_json_responses(monkeypatch, [], provider=opencitations)
 
     fetch = _fetch(kind)
     first = asyncio.run(fetch(doi, force_refresh=True))
@@ -146,7 +145,7 @@ def test_any_body_yields_one_of_two_shapes_and_never_raises(monkeypatch, body, d
     `AttributeError` from a non-dict record is in neither `_PARSE_ERRORS` nor
     `HTTPX_ERRORS`."""
     kind, _field = direction
-    _stub_json_responses(monkeypatch, body)
+    stub_json_responses(monkeypatch, body, provider=opencitations)
 
     result = asyncio.run(_fetch(kind)("10.1234/x", force_refresh=True))
 
@@ -170,7 +169,7 @@ def test_only_a_well_formed_body_is_ever_positive_cached(monkeypatch, body, dire
     """The expensive half: a wrong-shape 200 cached for the 7-day positive TTL
     serves the agent a wrong answer no retry can dislodge."""
     kind, _field = direction
-    _stub_json_responses(monkeypatch, body)
+    stub_json_responses(monkeypatch, body, provider=opencitations)
 
     result = asyncio.run(_fetch(kind)("10.1234/x", force_refresh=True))
     cached = cache.get(opencitations.NAMESPACE, kind, "10.1234/x")
@@ -190,7 +189,7 @@ def test_a_path_shortening_identifier_never_reaches_the_network(
     unreserved — so the guard, not the encoder, is what keeps the request on
     the record it was built for."""
     kind, _field = direction
-    _stub_no_network(monkeypatch)  # any outbound request fails the test
+    stub_no_network(monkeypatch, provider=opencitations)  # any outbound request fails the test
 
     bare = doinorm.normalize(doi)
     segments = f"/index/v2/{kind}/doi:{bare}".split("/")

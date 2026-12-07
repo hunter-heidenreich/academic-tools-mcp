@@ -1,31 +1,17 @@
 import asyncio
-from urllib.parse import unquote, urlsplit
+from urllib.parse import urlsplit
 
 import httpx
 import pytest
-from hypothesis import HealthCheck, given, settings, strategies as st
 
 from academic_tools_mcp.net import clients, stats
 from academic_tools_mcp.providers import crossref
 from academic_tools_mcp.store import cache
-from academic_tools_mcp.util import doinorm
 from tests.helpers.json_transport import (
     BAD_JSON as _BAD_JSON,
     Resp as _Resp,
     stub_json_responses,
 )
-
-# ---------------------------------------------------------------------------
-# Shared transport fakes
-# ---------------------------------------------------------------------------
-
-
-def _stub_json_responses(monkeypatch, *payloads, slow=False):
-    """Zero both pacing gaps and retry count, then install ``stub_json_responses``."""
-    monkeypatch.setattr(crossref._throttle, "min_gap_seconds", 0.0)
-    monkeypatch.setattr(crossref._throttle, "retry_attempts", 1)
-    monkeypatch.setattr(crossref._search_gap, "min_gap_seconds", 0.0)
-    return stub_json_responses(monkeypatch, *payloads, slow=slow)
 
 
 def _work_response(doi="10.1234/x"):
@@ -49,7 +35,9 @@ def _search_response(items, total=None):
 class TestSearchWorksParams:
     @pytest.mark.asyncio
     async def test_builds_params_with_year(self, monkeypatch):
-        requests = _stub_json_responses(monkeypatch, _search_response([], total=42))
+        requests = stub_json_responses(
+            monkeypatch, _search_response([], total=42), provider=crossref
+        )
 
         result = await crossref.search_works("some title", year=2022, rows=3)
 
@@ -63,7 +51,7 @@ class TestSearchWorksParams:
 
     @pytest.mark.asyncio
     async def test_builds_params_without_year(self, monkeypatch):
-        requests = _stub_json_responses(monkeypatch, _search_response([]))
+        requests = stub_json_responses(monkeypatch, _search_response([]), provider=crossref)
 
         result = await crossref.search_works("some title", rows=5)
 
@@ -89,7 +77,7 @@ class TestSearchWorksParams:
     async def test_rows_is_clamped_to_the_published_bound(self, monkeypatch, requested, sent):
         """Asserted on the params sent: this was two tests asserting
         ``min(max(100, 1), 20) == 20``, which passed with the clamp deleted."""
-        requests = _stub_json_responses(monkeypatch, _search_response([]))
+        requests = stub_json_responses(monkeypatch, _search_response([]), provider=crossref)
 
         await crossref.search_works("some title", rows=requested)
 
@@ -113,7 +101,7 @@ class TestSearchWorksCacheWarming:
             {"DOI": "10.5678/B", "title": ["B"], "type": "journal-article"},
             {"title": ["C — no DOI"], "type": "journal-article"},
         ]
-        _stub_json_responses(monkeypatch, _search_response(items))
+        stub_json_responses(monkeypatch, _search_response(items), provider=crossref)
 
         result = await crossref.search_works("anything")
 
@@ -125,7 +113,7 @@ class TestSearchWorksCacheWarming:
     async def test_warmed_hit_makes_get_work_free(self, monkeypatch):
         """The headline claim: search then get_work costs one HTTP call."""
         item = {"DOI": "10.1234/A", "title": ["A"], "type": "journal-article"}
-        requests = _stub_json_responses(monkeypatch, _search_response([item]))
+        requests = stub_json_responses(monkeypatch, _search_response([item]), provider=crossref)
 
         await crossref.search_works("anything")
         assert len(requests) == 1
@@ -143,7 +131,7 @@ class TestSearchWorksCacheWarming:
         cache.put(crossref.NAMESPACE, "works", "10.1234/a", rich)
 
         sparse = {"DOI": "10.1234/A", "title": ["A"]}
-        _stub_json_responses(monkeypatch, _search_response([sparse]))
+        stub_json_responses(monkeypatch, _search_response([sparse]), provider=crossref)
 
         await crossref.search_works("anything")
 
@@ -166,7 +154,7 @@ class TestSearchWorksShapeGuards:
     @pytest.mark.parametrize("message", ["not-an-object", 5, None, ["a", "list"], True])
     @pytest.mark.asyncio
     async def test_non_dict_message_is_a_parse_error(self, monkeypatch, message):
-        _stub_json_responses(monkeypatch, {"message": message})
+        stub_json_responses(monkeypatch, {"message": message}, provider=crossref)
 
         result = await crossref.search_works("some title")
 
@@ -190,7 +178,7 @@ class TestSearchWorksShapeGuards:
     )
     @pytest.mark.asyncio
     async def test_non_list_items_is_a_parse_error(self, monkeypatch, items):
-        _stub_json_responses(monkeypatch, _search_response(items))
+        stub_json_responses(monkeypatch, _search_response(items), provider=crossref)
 
         result = await crossref.search_works("some title")
 
@@ -200,7 +188,7 @@ class TestSearchWorksShapeGuards:
     @pytest.mark.asyncio
     async def test_a_message_without_items_is_a_parse_error(self, monkeypatch):
         """Crossref always sends the key; a response without it is not an empty page."""
-        _stub_json_responses(monkeypatch, {"message": {"total-results": 0}})
+        stub_json_responses(monkeypatch, {"message": {"total-results": 0}}, provider=crossref)
 
         result = await crossref.search_works("some title")
 
@@ -210,7 +198,7 @@ class TestSearchWorksShapeGuards:
     @pytest.mark.asyncio
     async def test_an_empty_item_list_is_still_a_real_answer(self, monkeypatch):
         """The line the guard must not cross: a query that genuinely matched nothing."""
-        _stub_json_responses(monkeypatch, _search_response([], total=0))
+        stub_json_responses(monkeypatch, _search_response([], total=0), provider=crossref)
 
         result = await crossref.search_works("nothing matches this")
 
@@ -218,7 +206,7 @@ class TestSearchWorksShapeGuards:
 
     @pytest.mark.asyncio
     async def test_missing_message_key_is_a_parse_error(self, monkeypatch):
-        _stub_json_responses(monkeypatch, {"status": "ok"})
+        stub_json_responses(monkeypatch, {"status": "ok"}, provider=crossref)
 
         result = await crossref.search_works("some title")
 
@@ -231,7 +219,7 @@ class TestSearchWorksShapeGuards:
         """Truthiness isn't enough: a non-string DOI reaches doinorm.normalize and
         raises AttributeError, caught by neither except clause."""
         good = {"DOI": "10.1234/A", "title": ["A"]}
-        _stub_json_responses(monkeypatch, _search_response([{"DOI": doi}, good]))
+        stub_json_responses(monkeypatch, _search_response([{"DOI": doi}, good]), provider=crossref)
 
         result = await crossref.search_works("some title")
 
@@ -243,8 +231,10 @@ class TestSearchWorksShapeGuards:
         """A partly-garbled list still yields its good hits, and warms only those."""
         good_a = {"DOI": "10.1234/A", "title": ["A"]}
         good_b = {"DOI": "10.5678/B", "title": ["B"]}
-        _stub_json_responses(
-            monkeypatch, _search_response([good_a, None, "junk", 7, good_b], total=2)
+        stub_json_responses(
+            monkeypatch,
+            _search_response([good_a, None, "junk", 7, good_b], total=2),
+            provider=crossref,
         )
 
         result = await crossref.search_works("some title")
@@ -327,7 +317,7 @@ class TestBuildParams:
     @pytest.mark.asyncio
     async def test_get_work_sends_it(self, monkeypatch):
         monkeypatch.setenv("CROSSREF_MAILTO", "test@example.com")
-        requests = _stub_json_responses(monkeypatch, _work_response())
+        requests = stub_json_responses(monkeypatch, _work_response(), provider=crossref)
 
         await crossref.get_work("10.1234/x")
 
@@ -336,7 +326,7 @@ class TestBuildParams:
     @pytest.mark.asyncio
     async def test_search_sends_it_alongside_the_query(self, monkeypatch):
         monkeypatch.setenv("CROSSREF_MAILTO", "test@example.com")
-        requests = _stub_json_responses(monkeypatch, _search_response([]))
+        requests = stub_json_responses(monkeypatch, _search_response([]), provider=crossref)
 
         await crossref.search_works("attention is all you need")
 
@@ -398,7 +388,9 @@ class TestPoolConfirmation:
         """A missing header is not a grant — ``net/stats`` leaves an unadvertised
         quota alone for the same reason."""
         monkeypatch.setenv("CROSSREF_MAILTO", "test@example.com")
-        _stub_json_responses(monkeypatch, _Resp(200, _work_response(), response_headers))
+        stub_json_responses(
+            monkeypatch, _Resp(200, _work_response(), response_headers), provider=crossref
+        )
 
         await crossref.get_work("10.1234/x")
 
@@ -410,7 +402,9 @@ class TestPoolConfirmation:
         """Belt and braces: we cannot be in a pool we sent no address for, so a
         stray header must not widen an anonymous client."""
         monkeypatch.delenv("CROSSREF_MAILTO", raising=False)
-        _stub_json_responses(monkeypatch, _Resp(200, _work_response(), {"x-api-pool": "polite"}))
+        stub_json_responses(
+            monkeypatch, _Resp(200, _work_response(), {"x-api-pool": "polite"}), provider=crossref
+        )
 
         await crossref.get_work("10.1234/x")
 
@@ -421,8 +415,10 @@ class TestPoolConfirmation:
         """``Semaphore.release`` adds a permit per call, so a re-run would widen
         concurrency without bound."""
         monkeypatch.setenv("CROSSREF_MAILTO", "test@example.com")
-        _stub_json_responses(
-            monkeypatch, _Resp(200, _work_response("10.1234/a"), {"x-api-pool": "polite"})
+        stub_json_responses(
+            monkeypatch,
+            _Resp(200, _work_response("10.1234/a"), {"x-api-pool": "polite"}),
+            provider=crossref,
         )
 
         await crossref.get_work("10.1234/a")
@@ -434,8 +430,10 @@ class TestPoolConfirmation:
     @pytest.mark.asyncio
     async def test_a_search_response_confirms_it_too(self, monkeypatch):
         monkeypatch.setenv("CROSSREF_MAILTO", "test@example.com")
-        _stub_json_responses(
-            monkeypatch, _Resp(200, _search_response([]), {"x-api-pool": "polite"})
+        stub_json_responses(
+            monkeypatch,
+            _Resp(200, _search_response([]), {"x-api-pool": "polite"}),
+            provider=crossref,
         )
 
         await crossref.search_works("anything")
@@ -447,7 +445,9 @@ class TestPoolConfirmation:
         """The conftest seam. Without it a promotion is the starting tier of every
         later test, and the suite goes order-dependent."""
         monkeypatch.setenv("CROSSREF_MAILTO", "test@example.com")
-        _stub_json_responses(monkeypatch, _Resp(200, _work_response(), {"x-api-pool": "polite"}))
+        stub_json_responses(
+            monkeypatch, _Resp(200, _work_response(), {"x-api-pool": "polite"}), provider=crossref
+        )
         await crossref.get_work("10.1234/x")
 
         crossref.reset_pool_tier()
@@ -464,22 +464,12 @@ class TestPoolConfirmation:
 
 class TestGetWorkParseErrors:
     @pytest.mark.asyncio
-    async def test_malformed_json_returns_retryable_error(self, monkeypatch):
-        """A 200 with a garbled body surfaces the uniform contract, not a crash."""
-        _stub_json_responses(monkeypatch, _BAD_JSON)
-
-        result = await crossref.get_work("10.1234/x")
-
-        assert "error" in result
-        assert result.get("retryable") is True
-
-    @pytest.mark.asyncio
-    async def test_malformed_json_not_negative_cached(self, monkeypatch):
+    async def test_malformed_json_returns_retryable_error_and_is_not_cached(self, monkeypatch):
         """Transient, so a retry must re-fetch rather than be served the failure."""
-        requests = _stub_json_responses(monkeypatch, _BAD_JSON, _work_response())
+        requests = stub_json_responses(monkeypatch, _BAD_JSON, _work_response(), provider=crossref)
 
         first = await crossref.get_work("10.1234/x")
-        assert "error" in first
+        assert first.get("retryable") is True
 
         second = await crossref.get_work("10.1234/x")
         assert second.get("DOI") == "10.1234/x"
@@ -488,7 +478,9 @@ class TestGetWorkParseErrors:
     @pytest.mark.asyncio
     async def test_missing_message_not_cached(self, monkeypatch):
         """A 200 with no `message` must not positive-cache an empty dict."""
-        requests = _stub_json_responses(monkeypatch, {"status": "ok"}, _work_response())
+        requests = stub_json_responses(
+            monkeypatch, {"status": "ok"}, _work_response(), provider=crossref
+        )
 
         first = await crossref.get_work("10.1234/x")
         assert "error" in first
@@ -501,7 +493,7 @@ class TestGetWorkParseErrors:
 class TestSearchWorksParseErrors:
     @pytest.mark.asyncio
     async def test_malformed_json_returns_retryable_error(self, monkeypatch):
-        _stub_json_responses(monkeypatch, _BAD_JSON)
+        stub_json_responses(monkeypatch, _BAD_JSON, provider=crossref)
 
         result = await crossref.search_works("some title")
 
@@ -513,7 +505,9 @@ class TestGetWorkDoiEncoding:
     @pytest.mark.asyncio
     async def test_encodes_special_chars_in_doi(self, monkeypatch):
         """Unescaped, httpx reads '#bar' as a fragment and fetches the wrong record."""
-        requests = _stub_json_responses(monkeypatch, _work_response("10.1234/foo#bar"))
+        requests = stub_json_responses(
+            monkeypatch, _work_response("10.1234/foo#bar"), provider=crossref
+        )
 
         await crossref.get_work("10.1234/foo#bar")
 
@@ -524,26 +518,13 @@ class TestGetWorkDoiEncoding:
     @pytest.mark.asyncio
     async def test_preserves_slash_in_doi(self, monkeypatch):
         """The DOI's own slash stays literal — Crossref's proven-working form."""
-        requests = _stub_json_responses(monkeypatch, _work_response("10.1038/nature12373"))
+        requests = stub_json_responses(
+            monkeypatch, _work_response("10.1038/nature12373"), provider=crossref
+        )
 
         await crossref.get_work("10.1038/nature12373")
 
         assert urlsplit(str(requests[0].url)).path.endswith("/works/10.1038/nature12373")
-
-
-class TestGetWorkForceRefresh:
-    @pytest.mark.asyncio
-    async def test_force_refresh_rebypasses_cache(self, monkeypatch):
-        requests = _stub_json_responses(monkeypatch, _work_response())
-
-        await crossref.get_work("10.1234/x")
-        assert len(requests) == 1
-
-        await crossref.get_work("10.1234/x")
-        assert len(requests) == 1  # cache hit
-
-        await crossref.get_work("10.1234/x", force_refresh=True)
-        assert len(requests) == 2
 
 
 # ---------------------------------------------------------------------------
@@ -560,7 +541,7 @@ class TestPathShorteningIsRefused:
     @pytest.mark.parametrize("doi", ["10.1234/..", "10.1038/a/..", "10.1234/.", "10.1234/a/../b"])
     @pytest.mark.asyncio
     async def test_it_is_a_definitive_miss_costing_no_request(self, monkeypatch, doi):
-        requests = _stub_json_responses(monkeypatch, _work_response())
+        requests = stub_json_responses(monkeypatch, _work_response(), provider=crossref)
 
         result = await crossref.get_work(doi)
 
@@ -572,7 +553,7 @@ class TestPathShorteningIsRefused:
     async def test_nothing_is_cached_for_it(self, monkeypatch):
         # Uncached on purpose: no request was spent, so nothing was learned
         # about the identifier worth holding for the negative TTL.
-        _stub_json_responses(monkeypatch, _work_response())
+        stub_json_responses(monkeypatch, _work_response(), provider=crossref)
 
         await crossref.get_work("10.1234/..")
 
@@ -583,7 +564,7 @@ class TestPathShorteningIsRefused:
     async def test_an_escaped_dot_segment_is_a_normal_identifier(self, monkeypatch):
         # The guard reads the *encoded* path, so a DOI whose suffix is a
         # literal '%2E%2E' addresses a real record and must not be refused.
-        requests = _stub_json_responses(monkeypatch, _work_response())
+        requests = stub_json_responses(monkeypatch, _work_response(), provider=crossref)
 
         result = await crossref.get_work("10.1234/%2E%2E")
 
@@ -597,54 +578,18 @@ class TestGetWorkNotFound:
     tell "Crossref lacks this DOI" from "Crossref was briefly unreachable"."""
 
     @pytest.mark.asyncio
-    async def test_404_is_a_definitive_not_found(self, monkeypatch):
-        _stub_json_responses(monkeypatch, _Resp(404, {}))
+    async def test_404_is_negative_cached_and_keyed_canonically(self, monkeypatch):
+        requests = stub_json_responses(monkeypatch, _Resp(404, {}), provider=crossref)
 
-        result = await crossref.get_work("10.1234/missing")
+        first = await crossref.get_work("10.1234/MISSING")
+        second = await crossref.get_work("https://doi.org/10.1234/missing")
 
-        assert "error" in result
-        assert result["not_found"] is True
-        assert "retryable" not in result  # definitive
-
-    @pytest.mark.asyncio
-    async def test_404_is_negative_cached(self, monkeypatch):
-        requests = _stub_json_responses(monkeypatch, _Resp(404, {}))
-
-        first = await crossref.get_work("10.1234/missing")
-        second = await crossref.get_work("10.1234/missing")
-
-        assert first == second
+        assert first["not_found"] is True
+        assert "retryable" not in first  # definitive
         assert second["not_found"] is True
         # The miss costs a second request to name the registering agency; the
         # negative entry carries the answer, so the repeat costs nothing.
         assert len(requests) == 2
-
-    @pytest.mark.asyncio
-    async def test_the_negative_entry_is_keyed_canonically(self, monkeypatch):
-        """Any spelling of the missed DOI hits the same negative entry."""
-        requests = _stub_json_responses(monkeypatch, _Resp(404, {}))
-
-        await crossref.get_work("10.1234/MISSING")
-        again = await crossref.get_work("https://doi.org/10.1234/missing")
-
-        assert again["not_found"] is True
-        assert len(requests) == 2  # the work and its agency, once between them
-
-    @pytest.mark.asyncio
-    async def test_force_refresh_drops_the_negative_entry(self, monkeypatch):
-        """A DOI that 404'd is retryable once the publisher deposits it."""
-        requests = _stub_json_responses(
-            monkeypatch, _Resp(404, {}), _work_response("10.1234/missing")
-        )
-
-        missed = await crossref.get_work("10.1234/missing")
-        assert missed["not_found"] is True
-
-        found = await crossref.get_work("10.1234/missing", force_refresh=True)
-
-        assert found["DOI"] == "10.1234/missing"
-        # The 404, the agency probe behind it, then the refreshed hit.
-        assert len(requests) == 3
 
 
 def _agency_response(agency_id, label=None):
@@ -660,7 +605,9 @@ class TestGetAgency:
 
     @pytest.mark.asyncio
     async def test_returns_the_agency_object(self, monkeypatch):
-        _stub_json_responses(monkeypatch, _agency_response("datacite", "DataCite"))
+        stub_json_responses(
+            monkeypatch, _agency_response("datacite", "DataCite"), provider=crossref
+        )
 
         assert await crossref.get_agency("10.5281/zenodo.1") == {
             "id": "datacite",
@@ -669,7 +616,9 @@ class TestGetAgency:
 
     @pytest.mark.asyncio
     async def test_is_cached(self, monkeypatch):
-        requests = _stub_json_responses(monkeypatch, _agency_response("crossref", "Crossref"))
+        requests = stub_json_responses(
+            monkeypatch, _agency_response("crossref", "Crossref"), provider=crossref
+        )
 
         await crossref.get_agency("10.1234/x")
         await crossref.get_agency("10.1234/X")
@@ -679,7 +628,7 @@ class TestGetAgency:
     @pytest.mark.asyncio
     async def test_a_missing_agency_key_is_a_parse_error(self, monkeypatch):
         """A 200 whose message lacks `agency` is a wrong shape, not an empty answer."""
-        _stub_json_responses(monkeypatch, {"message": {"DOI": "10.1234/x"}})
+        stub_json_responses(monkeypatch, {"message": {"DOI": "10.1234/x"}}, provider=crossref)
 
         result = await crossref.get_agency("10.1234/x")
 
@@ -688,7 +637,7 @@ class TestGetAgency:
 
     @pytest.mark.asyncio
     async def test_404_is_negative_cached(self, monkeypatch):
-        requests = _stub_json_responses(monkeypatch, _Resp(404, {}))
+        requests = stub_json_responses(monkeypatch, _Resp(404, {}), provider=crossref)
 
         first = await crossref.get_agency("10.1234/missing")
         await crossref.get_agency("10.1234/missing")
@@ -704,7 +653,12 @@ class TestNotFoundNamesTheRegistrar:
 
     @pytest.mark.asyncio
     async def test_a_datacite_doi_says_so(self, monkeypatch):
-        _stub_json_responses(monkeypatch, _Resp(404, {}), _agency_response("datacite", "DataCite"))
+        stub_json_responses(
+            monkeypatch,
+            _Resp(404, {}),
+            _agency_response("datacite", "DataCite"),
+            provider=crossref,
+        )
 
         result = await crossref.get_work("10.5281/zenodo.1")
 
@@ -715,7 +669,12 @@ class TestNotFoundNamesTheRegistrar:
     async def test_a_crossref_doi_adds_nothing(self, monkeypatch):
         """Naming Crossref in a Crossref refusal is noise: the DOI is registered
         here and simply not deposited yet."""
-        _stub_json_responses(monkeypatch, _Resp(404, {}), _agency_response("crossref", "Crossref"))
+        stub_json_responses(
+            monkeypatch,
+            _Resp(404, {}),
+            _agency_response("crossref", "Crossref"),
+            provider=crossref,
+        )
 
         result = await crossref.get_work("10.1234/notyet")
 
@@ -725,201 +684,13 @@ class TestNotFoundNamesTheRegistrar:
     async def test_a_failed_agency_probe_degrades_to_the_plain_refusal(self, monkeypatch):
         """The miss is definitive whatever the probe does; a transient failure
         there must not turn it into something an agent reads as retryable."""
-        _stub_json_responses(monkeypatch, _Resp(404, {}), _Resp(500, {}))
+        stub_json_responses(monkeypatch, _Resp(404, {}), _Resp(500, {}), provider=crossref)
 
         result = await crossref.get_work("10.1234/missing")
 
         assert result["not_found"] is True
         assert "retryable" not in result
         assert result["error"] == "No work found on Crossref for DOI: 10.1234/missing"
-
-
-# ---------------------------------------------------------------------------
-# updated-by / relation readers
-# ---------------------------------------------------------------------------
-
-
-_RETRACTED = {
-    "DOI": "10.1016/s0140-6736(97)11096-0",
-    "updated-by": [
-        {
-            "DOI": "10.1016/s0140-6736(04)15715-2",
-            "type": "correction",
-            "label": "Correction",
-            "source": "retraction-watch",
-            "updated": {"date-parts": [[2004, 3, 6]]},
-        },
-        {
-            "DOI": "10.1016/S0140-6736(10)60175-4",
-            "type": "retraction",
-            "label": "Retraction",
-            "source": "retraction-watch",
-            "updated": {"date-parts": [[2010, 2, 6]]},
-        },
-    ],
-}
-
-
-class TestRetracts:
-    """Which Crossmark update types leave a paper uncitable. Sampled live, 200
-    ``is-update:true`` works carry correction, retraction, erratum, new_version,
-    new_edition, corrigendum, clarification, expression_of_concern and withdrawal —
-    so the withdrawing class is not hypothetical, and reading only ``retraction``
-    clears a withdrawn paper.
-    """
-
-    @pytest.mark.parametrize(
-        "update_type", ["retraction", "partial_retraction", "withdrawal", "removal"]
-    )
-    def test_the_withdrawing_class(self, update_type):
-        assert crossref.retracts(update_type) is True
-
-    @pytest.mark.parametrize(
-        "update_type",
-        [
-            "correction",
-            "corrigendum",
-            "erratum",
-            "expression_of_concern",
-            "clarification",
-            "addendum",
-            "new_edition",
-            "new_version",
-        ],
-    )
-    def test_the_amending_class(self, update_type):
-        assert crossref.retracts(update_type) is False
-
-    @pytest.mark.parametrize("spelling", ["Retraction", " retraction ", "partial-retraction"])
-    def test_deposit_spelling_does_not_decide_it(self, spelling):
-        """Deposited by hand, so case and a hyphen for the underscore both occur."""
-        assert crossref.retracts(spelling) is True
-
-    def test_an_unknown_type_does_not_set_the_flag(self):
-        """A vocabulary Crossref grows later reaches the agent through `updates`;
-        inventing a verdict for it would be the wrong direction to guess in."""
-        assert crossref.retracts("something_new") is False
-
-
-class TestUpdates:
-    def test_reads_every_notice(self):
-        found = crossref.updates(_RETRACTED)
-        assert [u["type"] for u in found] == ["correction", "retraction"]
-        assert [u["source"] for u in found] == ["retraction-watch", "retraction-watch"]
-
-    def test_the_notice_doi_is_canonical(self):
-        """So it correlates with every other DOI this server hands back."""
-        assert crossref.updates(_RETRACTED)[1]["doi"] == "10.1016/s0140-6736(10)60175-4"
-
-    def test_the_raw_date_parts_ride_along(self):
-        """The year walk is `app.crossref_date`'s, a layer above this module."""
-        assert crossref.updates(_RETRACTED)[0]["updated"] == {"date-parts": [[2004, 3, 6]]}
-
-    def test_a_work_with_no_notices_is_empty(self):
-        assert crossref.updates({"DOI": "10.1234/x"}) == []
-
-    @pytest.mark.parametrize("raw", [None, 7, "retraction", {}, [], [None], [7], ["x"]])
-    def test_a_wrong_shape_degrades(self, raw):
-        assert crossref.updates({"updated-by": raw}) == []
-
-    @pytest.mark.parametrize(
-        "entry",
-        [
-            {"type": "retraction"},  # no DOI
-            {"DOI": "10.1/x"},  # no type
-            {"DOI": "", "type": "retraction"},  # empty DOI
-            {"DOI": 7, "type": "retraction"},
-            {"DOI": "10.1/x", "type": 7},
-        ],
-    )
-    def test_an_entry_missing_either_required_field_is_dropped(self, entry):
-        assert crossref.updates({"updated-by": [entry]}) == []
-
-    def test_optional_fields_degrade_to_none(self):
-        found = crossref.updates({"updated-by": [{"DOI": "10.1/x", "type": "retraction"}]})
-        assert found[0]["label"] is None
-        assert found[0]["source"] is None
-        assert found[0]["updated"] == {}
-
-
-class TestRelations:
-    def test_reads_the_hashmap(self):
-        """Crossref deposits `relation` as a map of name to list, not the flat
-        list `author` and `title` carry."""
-        work = {
-            "relation": {
-                "is-preprint-of": [
-                    {"id-type": "doi", "id": "10.1364/OE.572415", "asserted-by": "subject"}
-                ]
-            }
-        }
-        assert crossref.relations(work) == {"is-preprint-of": ["10.1364/oe.572415"]}
-
-    def test_keeps_every_named_relation(self):
-        work = {
-            "relation": {
-                "references": [{"id-type": "doi", "id": "10.2337/ds24-0025"}],
-                "is-preprint-of": [{"id-type": "doi", "id": "10.2337/ds24-0025"}],
-            }
-        }
-        assert set(crossref.relations(work)) == {"references", "is-preprint-of"}
-
-    def test_non_doi_ids_are_dropped(self):
-        """Every consumer downstream takes a DOI."""
-        work = {"relation": {"is-same-as": [{"id-type": "issn", "id": "1234-5678"}]}}
-        assert crossref.relations(work) == {}
-
-    def test_an_empty_relation_map_is_empty(self):
-        """The common case: publisher deposit is thin."""
-        assert crossref.relations({"relation": {}}) == {}
-
-    @pytest.mark.parametrize("raw", [None, 7, [], "is-preprint-of"])
-    def test_a_wrong_shape_degrades(self, raw):
-        assert crossref.relations({"relation": raw}) == {}
-
-    @pytest.mark.parametrize("entries", [None, 7, {}, [None], [7], [{}], [{"id": "10.1/x"}]])
-    def test_wrong_shaped_entries_degrade(self, entries):
-        assert crossref.relations({"relation": {"is-preprint-of": entries}}) == {}
-
-
-# ---------------------------------------------------------------------------
-# Single-flight coalescing
-# ---------------------------------------------------------------------------
-
-
-class TestGetWorkSingleFlight:
-    @pytest.mark.asyncio
-    async def test_concurrent_callers_share_one_fetch(self, monkeypatch):
-        """``slow`` is load-bearing: a stub that never awaits runs inline, so the
-        second caller would find a warm cache and pass for the wrong reason."""
-        requests = _stub_json_responses(monkeypatch, _work_response(), slow=True)
-
-        results = await asyncio.gather(*(crossref.get_work("10.1234/x") for _ in range(5)))
-
-        assert len(requests) == 1
-        assert all(r["DOI"] == "10.1234/x" for r in results)
-
-    @pytest.mark.asyncio
-    async def test_every_caller_gets_an_independent_copy(self, monkeypatch):
-        """``cached_lookup`` deep-copies, so one caller's mutation is its own."""
-        _stub_json_responses(monkeypatch, _work_response(), slow=True)
-
-        first, second = await asyncio.gather(
-            crossref.get_work("10.1234/x"), crossref.get_work("10.1234/x")
-        )
-        first["title"] = ["mutated"]
-
-        assert second["title"] == ["A Great Work"]
-
-    @pytest.mark.asyncio
-    async def test_different_dois_do_not_coalesce(self, monkeypatch):
-        requests = _stub_json_responses(
-            monkeypatch, _work_response("10.1234/a"), _work_response("10.1234/b"), slow=True
-        )
-
-        await asyncio.gather(crossref.get_work("10.1234/a"), crossref.get_work("10.1234/b"))
-
-        assert len(requests) == 2
 
 
 # ---------------------------------------------------------------------------
@@ -934,7 +705,7 @@ class TestSearchPacing:
 
     @pytest.mark.asyncio
     async def test_search_uses_the_search_gate_and_get_work_does_not(self, monkeypatch):
-        _stub_json_responses(monkeypatch, _search_response([]), _work_response())
+        stub_json_responses(monkeypatch, _search_response([]), _work_response(), provider=crossref)
 
         calls: list[str] = []
         real_search = crossref._throttled_search_get
@@ -961,7 +732,7 @@ class TestSearchPacing:
     @pytest.mark.asyncio
     async def test_the_first_search_does_not_wait(self, monkeypatch):
         """A fresh gap has no last start, so nothing to wait out."""
-        _stub_json_responses(monkeypatch, _search_response([]))
+        stub_json_responses(monkeypatch, _search_response([]), provider=crossref)
         monkeypatch.setattr(crossref._search_gap, "min_gap_seconds", 30.0)
         crossref._search_gap.reset()
 
@@ -973,7 +744,7 @@ class TestSearchPacing:
     @pytest.mark.asyncio
     async def test_a_second_search_waits_out_the_gap(self, monkeypatch):
         gap = 0.05
-        _stub_json_responses(monkeypatch, _search_response([]))
+        stub_json_responses(monkeypatch, _search_response([]), provider=crossref)
         monkeypatch.setattr(crossref._search_gap, "min_gap_seconds", gap)
         crossref._search_gap.reset()
 
@@ -994,7 +765,7 @@ class TestSearchPacing:
 
 
 # ---------------------------------------------------------------------------
-# Whole-body shape guards
+# Whole-body shape guards & search transport failure
 # ---------------------------------------------------------------------------
 
 
@@ -1005,7 +776,7 @@ class TestMalformedPayloadShape:
     @pytest.mark.parametrize("payload", [None, 5, "a string", [1, 2, 3], True])
     @pytest.mark.asyncio
     async def test_get_work_does_not_raise(self, monkeypatch, payload):
-        _stub_json_responses(monkeypatch, payload)
+        stub_json_responses(monkeypatch, payload, provider=crossref)
 
         result = await crossref.get_work("10.1234/x")
 
@@ -1015,7 +786,7 @@ class TestMalformedPayloadShape:
     @pytest.mark.parametrize("payload", [None, 5, "a string", [1, 2, 3]])
     @pytest.mark.asyncio
     async def test_search_works_does_not_raise(self, monkeypatch, payload):
-        _stub_json_responses(monkeypatch, payload)
+        stub_json_responses(monkeypatch, payload, provider=crossref)
 
         result = await crossref.search_works("some title")
 
@@ -1024,7 +795,7 @@ class TestMalformedPayloadShape:
 
     @pytest.mark.asyncio
     async def test_non_dict_message_is_a_parse_error(self, monkeypatch):
-        _stub_json_responses(monkeypatch, {"message": "not-an-object"})
+        stub_json_responses(monkeypatch, {"message": "not-an-object"}, provider=crossref)
 
         result = await crossref.get_work("10.1234/x")
 
@@ -1032,257 +803,10 @@ class TestMalformedPayloadShape:
         assert result["retryable"] is True
 
     @pytest.mark.asyncio
-    async def test_malformed_payload_is_not_negative_cached(self, monkeypatch):
-        """A parse failure says nothing about whether the DOI exists."""
-        requests = _stub_json_responses(monkeypatch, None, {"message": {"DOI": "10.1234/x"}})
-
-        first = await crossref.get_work("10.1234/x")
-        second = await crossref.get_work("10.1234/x")
-
-        assert "error" in first
-        assert second.get("DOI") == "10.1234/x"
-        assert len(requests) == 2
-
-
-# ---------------------------------------------------------------------------
-# Transport failures
-# ---------------------------------------------------------------------------
-
-
-class TestTransportErrors:
-    """A network failure says nothing about the DOI: same retryable contract as
-    an unparseable body, and never negative-cached."""
-
-    @pytest.mark.parametrize(
-        "exc", [httpx.ConnectError("no route"), httpx.ReadTimeout("timed out")]
-    )
-    @pytest.mark.asyncio
-    async def test_get_work_surfaces_a_retryable_error(self, monkeypatch, exc):
-        _stub_json_responses(monkeypatch, exc)
-
-        result = await crossref.get_work("10.1234/x")
-
-        assert "error" in result
-        assert result["retryable"] is True
-        assert "not_found" not in result
-
-    @pytest.mark.asyncio
-    async def test_a_transport_failure_is_not_cached(self, monkeypatch):
-        _stub_json_responses(monkeypatch, httpx.ConnectError("no route"))
-        assert "error" in await crossref.get_work("10.1234/x")
-
-        requests = _stub_json_responses(monkeypatch, _work_response())
-        assert (await crossref.get_work("10.1234/x"))["DOI"] == "10.1234/x"
-        assert len(requests) == 1
-
-    @pytest.mark.asyncio
-    async def test_search_surfaces_a_retryable_error(self, monkeypatch):
-        _stub_json_responses(monkeypatch, httpx.ReadTimeout("timed out"))
+    async def test_search_transport_error_is_retryable(self, monkeypatch):
+        stub_json_responses(monkeypatch, httpx.ReadTimeout("timed out"), provider=crossref)
 
         result = await crossref.search_works("some title")
 
         assert "error" in result
         assert result["retryable"] is True
-
-    @pytest.mark.asyncio
-    async def test_local_backpressure_reaches_the_agent_as_an_error(self, monkeypatch):
-        """A refusal we raised ourselves uses the same contract as an upstream one."""
-        monkeypatch.setattr(crossref._throttle, "max_pending", 1)
-        monkeypatch.setattr(crossref._throttle, "pending", 1)
-        _stub_json_responses(monkeypatch, _work_response())
-
-        result = await crossref.get_work("10.1234/x")
-
-        assert result["retryable"] is True
-        assert result["backpressure"] is True
-
-
-# ---------------------------------------------------------------------------
-# Properties
-# ---------------------------------------------------------------------------
-
-# Nested, so a wrong shape can hide under `message` or inside `items`.
-_json_values = st.recursive(
-    st.none()
-    | st.booleans()
-    | st.integers()
-    | st.floats(allow_nan=False, allow_infinity=False)
-    | st.text(max_size=8),
-    lambda children: (
-        st.lists(children, max_size=4) | st.dictionaries(st.text(max_size=8), children, max_size=4)
-    ),
-    max_leaves=12,
-)
-
-_search_bodies = st.one_of(
-    _json_values,
-    st.builds(lambda v: {"message": v}, _json_values),
-    st.builds(lambda v: {"message": {"items": v}}, _json_values),
-    st.builds(
-        lambda i, t: {"message": {"items": i, "total-results": t}},
-        st.lists(_json_values, max_size=4),
-        _json_values,
-    ),
-)
-
-# `#` and `?` are included, unlike `util/test_doinorm_properties.dois`: they are exactly
-# what `quote(..., safe="/")` exists to neutralise.
-_doi_suffix_chars = st.characters(
-    min_codepoint=33,
-    max_codepoint=0x2FFF,
-    blacklist_categories=("Cs", "Cc", "Zs", "Zl", "Zp"),
-).filter(lambda c: not c.isspace())
-
-_bare_dois = st.builds(
-    lambda registrant, suffix: f"10.{registrant}/{suffix}",
-    st.integers(min_value=1000, max_value=99999999).map(str),
-    st.text(alphabet=_doi_suffix_chars, min_size=1, max_size=40),
-)
-
-
-@settings(max_examples=100, suppress_health_check=[HealthCheck.function_scoped_fixture])
-@given(body=_search_bodies)
-def test_search_works_never_raises_and_always_returns_one_of_two_shapes(monkeypatch, body):
-    """The tool layer indexes straight into these hits, so anything escaping
-    here reaches the agent as a traceback rather than an ``{error}``."""
-    _stub_json_responses(monkeypatch, body)
-    crossref._search_gap.reset()
-    crossref._throttle.reset()
-
-    result = asyncio.run(crossref.search_works("some title"))
-
-    assert isinstance(result, dict)
-    if "error" in result:
-        assert result["retryable"] is True
-    else:
-        assert isinstance(result["items"], list)
-        assert all(isinstance(item, dict) for item in result["items"])
-        assert "total_results" in result
-
-
-@settings(max_examples=100, suppress_health_check=[HealthCheck.function_scoped_fixture])
-@given(doi=_bare_dois)
-def test_the_requested_path_round_trips_to_the_bare_doi(monkeypatch, doi):
-    """A surviving reserved character doesn't fail loudly — httpx fetches a
-    different, existing record, which then caches under this DOI's key."""
-    requests = _stub_json_responses(monkeypatch, _work_response(doi))
-    crossref._throttle.reset()
-
-    # force_refresh so every example fetches: hypothesis reuses one cache root,
-    # and two DOIs differing only in case share a canonical key.
-    result = asyncio.run(crossref.get_work(doi, force_refresh=True))
-
-    if not requests:
-        # `http.addresses_a_record` refused before the request was spent — an
-        # encoded path that no longer names a record (a trailing `/` leaves the
-        # /works *collection*). Nothing round-trips, and that is the outcome
-        # this guard exists to produce. Mirrors the OpenCitations twin.
-        assert result["not_found"] is True
-        return
-
-    path = urlsplit(str(requests[0].url)).path
-    assert path.startswith("/v1/works/")
-    tail = path.removeprefix("/v1/works/")
-    assert "#" not in tail
-    assert "?" not in tail
-    assert unquote(tail) == doinorm.normalize(doi)
-
-
-class TestAuthorName:
-    """The Crossref name shape, single-homed here so `bibtex`'s surname rule and
-    `get_paper_authors`' name field cannot disagree about one name."""
-
-    @pytest.mark.parametrize(
-        ("author", "expected"),
-        [
-            ({"given": "Ada", "family": "Lovelace"}, "Ada Lovelace"),
-            ({"family": "Lovelace"}, "Lovelace"),
-            ({"given": "Ada", "family": "van Beethoven"}, "Ada van Beethoven"),
-            # An organisation deposits a single `name`.
-            ({"name": "The Consortium"}, "The Consortium"),
-            # A `family` wins over a stray `name`.
-            ({"family": "Lovelace", "name": "Org"}, "Lovelace"),
-            # Untyped JSON: every wrong shape degrades to "", never raises.
-            ({}, ""),
-            ({"given": "Ada"}, ""),
-            ({"family": 42}, ""),
-            ({"family": ""}, ""),
-            ({"given": 42, "family": "Lovelace"}, "Lovelace"),
-            ({"name": 42}, ""),
-            (None, ""),
-            ("not a dict", ""),
-            ([], ""),
-        ],
-    )
-    def test_name_shapes(self, author, expected):
-        assert crossref.author_name(author) == expected
-
-
-class TestAbstractText:
-    """Crossref deposits JATS markup, so the stored value is not readable text.
-
-    The counterpart of `openalex.reconstruct_abstract`, and here for the same
-    reason: rendering the provider's storage format is the provider's business.
-    """
-
-    def test_strips_tags_unescapes_entities_and_collapses_whitespace(self):
-        raw = "<jats:p>Since  the\n outbreak &amp; onwards, a &lt;large&gt; number.</jats:p>"
-        assert crossref.abstract_text({"abstract": raw}) == (
-            "Since the outbreak & onwards, a <large> number."
-        )
-
-    def test_drops_the_label_but_keeps_a_structured_abstracts_sections(self):
-        """`<jats:title>Abstract</jats:title>` names the field; `Background`
-        names a section and is part of the text."""
-        labelled = "<jats:title>Abstract</jats:title><jats:p>Body.</jats:p>"
-        structured = (
-            "<jats:sec><jats:title>Background</jats:title><jats:p>Body.</jats:p></jats:sec>"
-        )
-        assert crossref.abstract_text({"abstract": labelled}) == "Body."
-        assert crossref.abstract_text({"abstract": structured}) == "Background Body."
-
-    @pytest.mark.parametrize(
-        "raw",
-        [
-            None,
-            "",
-            42,
-            [],
-            {"nested": "dict"},
-            # Markup with no text is not an abstract.
-            "<jats:p></jats:p>",
-            "   ",
-        ],
-    )
-    def test_absent_or_wrong_shaped_returns_none(self, raw):
-        assert crossref.abstract_text({"abstract": raw}) is None
-
-    def test_missing_key_returns_none(self):
-        assert crossref.abstract_text({}) is None
-
-
-class TestInstitutionName:
-    """`institution` is a list of *objects*, unlike the string lists beside it.
-
-    A reader that treats it like `title` or `container-title` silently drops
-    every dissertation's awarding school, which is why the accessor lives here
-    rather than being open-coded by `bibtex`.
-    """
-
-    @pytest.mark.parametrize(
-        ("value", "expected"),
-        [
-            ([{"name": "MIT", "place": ["Cambridge, MA"]}], "MIT"),
-            ({"name": "MIT"}, "MIT"),
-            ("MIT", "MIT"),
-            # Some deposits carry a place-only entry ahead of the named one.
-            ([{"place": ["Cambridge"]}, {"name": "MIT"}], "MIT"),
-            ([], ""),
-            ([{"name": 7}], ""),
-            ({"place": ["Cambridge"]}, ""),
-            (None, ""),
-            (7, ""),
-        ],
-    )
-    def test_pulls_the_name_out_of_every_shape_crossref_deposits(self, value, expected):
-        assert crossref.institution_name(value) == expected

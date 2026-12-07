@@ -21,9 +21,15 @@ from hypothesis import HealthCheck, given, settings, strategies as st
 from academic_tools_mcp.providers import openalex
 from academic_tools_mcp.store import cache
 from academic_tools_mcp.util import doinorm
+from tests.helpers.json_transport import BAD_JSON as _BAD_JSON, stub_json_responses
 from tests.util.test_doinorm_properties import generic_dois
 
-from .test_openalex import _BAD_JSON, _stub_json_responses, _work_response
+from .test_openalex import _work_response
+
+
+def _stub_json_responses(monkeypatch, *payloads):
+    return stub_json_responses(monkeypatch, *payloads, provider=openalex)
+
 
 _SETTINGS = settings(max_examples=100, suppress_health_check=[HealthCheck.function_scoped_fixture])
 

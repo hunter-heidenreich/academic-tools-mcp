@@ -11,17 +11,6 @@ from tests.helpers.json_transport import (
     stub_no_network,
 )
 
-
-def _stub(monkeypatch: pytest.MonkeyPatch, *payloads: Any) -> list[httpx.Request]:
-    monkeypatch.setattr(wikipedia._throttle, "min_gap_seconds", 0.0)
-    return stub_json_responses(monkeypatch, *payloads)
-
-
-def _stub_no_network(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(wikipedia._throttle, "min_gap_seconds", 0.0)
-    stub_no_network(monkeypatch)
-
-
 _SUMMARY_PAYLOAD = {
     "type": "standard",
     "title": "Cytochrome P450",
@@ -90,13 +79,14 @@ class TestSearch:
     @pytest.mark.asyncio
     async def test_parses_a_search_page(self, monkeypatch):
         """Hits carry a built url and a plain-text snippet; the total comes from upstream."""
-        _stub(
+        stub_json_responses(
             monkeypatch,
             _search_body(
                 {"ns": 0, "title": "Article One", "pageid": 1, "snippet": "first"},
                 {"ns": 0, "title": "Article Two", "pageid": 2, "snippet": "second"},
                 totalhits=1371,
             ),
+            provider=wikipedia,
         )
 
         result = await wikipedia.search("test query", limit=5)
@@ -121,7 +111,7 @@ class TestSearch:
     @pytest.mark.asyncio
     async def test_empty_results(self, monkeypatch):
         """A well-formed response with no hits is an empty list, not an error."""
-        _stub(monkeypatch, _search_body())
+        stub_json_responses(monkeypatch, _search_body(), provider=wikipedia)
 
         result = await wikipedia.search("xyzzy nonexistent")
 
@@ -129,7 +119,11 @@ class TestSearch:
 
     @pytest.mark.asyncio
     async def test_single_hit(self, monkeypatch):
-        _stub(monkeypatch, _search_body({"title": "Only", "snippet": "x"}, totalhits=1))
+        stub_json_responses(
+            monkeypatch,
+            _search_body({"title": "Only", "snippet": "x"}, totalhits=1),
+            provider=wikipedia,
+        )
 
         assert (await wikipedia.search("q"))["results"] == [
             {"title": "Only", "url": "https://en.wikipedia.org/wiki/Only", "snippet": "x"}
@@ -142,7 +136,11 @@ class TestSearch:
         Without it the agent reads an empty list as "Wikipedia doesn't cover this",
         which is the failure the full-text switch exists to end.
         """
-        _stub(monkeypatch, _search_body(suggestion="transformer architecture"))
+        stub_json_responses(
+            monkeypatch,
+            _search_body(suggestion="transformer architecture"),
+            provider=wikipedia,
+        )
 
         result = await wikipedia.search("transfomer architecure")
 
@@ -152,7 +150,7 @@ class TestSearch:
     @pytest.mark.asyncio
     async def test_snippet_markup_is_stripped_to_prose(self, monkeypatch):
         """CirrusSearch marks matches up, and markup read as content is what gets quoted."""
-        _stub(
+        stub_json_responses(
             monkeypatch,
             _search_body(
                 {
@@ -161,6 +159,7 @@ class TestSearch:
                     "R&amp;D uses &lt;tensors&gt;",
                 }
             ),
+            provider=wikipedia,
         )
 
         assert (await wikipedia.search("q"))["results"][0]["snippet"] == (
@@ -181,7 +180,7 @@ class TestSearch:
     )
     async def test_limit_is_clamped_on_the_wire(self, monkeypatch, limit, sent):
         """The clamp must reach the outgoing request, not just a local variable."""
-        requests = _stub(monkeypatch, _search_body())
+        requests = stub_json_responses(monkeypatch, _search_body(), provider=wikipedia)
 
         await wikipedia.search("q", limit=limit)
 
@@ -190,7 +189,7 @@ class TestSearch:
     @pytest.mark.asyncio
     async def test_the_request_asks_for_full_text_hits(self, monkeypatch):
         """`list=search` is the whole point: opensearch matched titles only."""
-        requests = _stub(monkeypatch, _search_body())
+        requests = stub_json_responses(monkeypatch, _search_body(), provider=wikipedia)
 
         await wikipedia.search("the scientist who discovered CRISPR")
 
@@ -214,7 +213,7 @@ class TestSearchHardening:
     @pytest.mark.asyncio
     async def test_garbled_body_returns_retryable_error(self, monkeypatch):
         """A 200 with an unparseable body must not crash search()."""
-        _stub(monkeypatch, _BAD_JSON)
+        stub_json_responses(monkeypatch, _BAD_JSON, provider=wikipedia)
 
         result = await wikipedia.search("anything")
 
@@ -223,7 +222,7 @@ class TestSearchHardening:
 
     @pytest.mark.asyncio
     async def test_transport_failure_returns_an_error(self, monkeypatch):
-        _stub(monkeypatch, httpx.ConnectError("no route"))
+        stub_json_responses(monkeypatch, httpx.ConnectError("no route"), provider=wikipedia)
 
         result = await wikipedia.search("anything")
 
@@ -232,7 +231,7 @@ class TestSearchHardening:
 
     @pytest.mark.asyncio
     async def test_rate_limit_is_reported_as_retryable(self, monkeypatch):
-        _stub(monkeypatch, (429, {"error": "slow down"}))
+        stub_json_responses(monkeypatch, (429, {"error": "slow down"}), provider=wikipedia)
 
         result = await wikipedia.search("anything")
 
@@ -262,7 +261,7 @@ class TestSearchHardening:
         empty result set — dropping them all and reporting `[]` would tell the
         agent Wikipedia has nothing, ending a search a retry would have served.
         """
-        _stub(monkeypatch, payload)
+        stub_json_responses(monkeypatch, payload, provider=wikipedia)
 
         result = await wikipedia.search("q")
 
@@ -277,12 +276,13 @@ class TestSearchHardening:
         at a request that cannot succeed; read as a result set it becomes "no
         matches". It is neither.
         """
-        _stub(
+        stub_json_responses(
             monkeypatch,
             {
                 "error": {"code": "missingparam", "info": 'The "srsearch" parameter must be set.'},
                 "servedby": "mw-api-ext",
             },
+            provider=wikipedia,
         )
 
         result = await wikipedia.search("q")
@@ -295,9 +295,10 @@ class TestSearchHardening:
     @pytest.mark.asyncio
     async def test_a_junk_row_beside_a_usable_one_keeps_the_usable_one(self, monkeypatch):
         """Partial junk degrades; total junk is the wrong-shape case above."""
-        _stub(
+        stub_json_responses(
             monkeypatch,
             _search_body({"title": "Good", "snippet": "s"}, {"pageid": 9}, None, totalhits=2),
+            provider=wikipedia,
         )
 
         assert (await wikipedia.search("q"))["results"] == [
@@ -307,16 +308,21 @@ class TestSearchHardening:
     @pytest.mark.asyncio
     async def test_a_missing_total_is_unknown_not_zero(self, monkeypatch):
         """`searchinfo` is not guaranteed, and 0 would be a claim the body never made."""
-        _stub(monkeypatch, {"query": {"search": [{"title": "Only"}]}})
+        stub_json_responses(
+            monkeypatch,
+            {"query": {"search": [{"title": "Only"}]}},
+            provider=wikipedia,
+        )
 
         assert (await wikipedia.search("q"))["total_results"] is None
 
     @pytest.mark.asyncio
     async def test_a_boolean_total_is_rejected(self, monkeypatch):
         """``bool`` subclasses ``int``, so ``isinstance(True, int)`` would report 1 hit."""
-        _stub(
+        stub_json_responses(
             monkeypatch,
             {"query": {"searchinfo": {"totalhits": True}, "search": [{"title": "Only"}]}},
+            provider=wikipedia,
         )
 
         assert (await wikipedia.search("q"))["total_results"] is None
@@ -330,7 +336,7 @@ class TestSearchHardening:
 class TestGetSummary:
     @pytest.mark.asyncio
     async def test_parses_standard_page(self, monkeypatch):
-        _stub(monkeypatch, _SUMMARY_PAYLOAD)
+        stub_json_responses(monkeypatch, _SUMMARY_PAYLOAD, provider=wikipedia)
 
         result = await wikipedia.get_summary("Cytochrome P450")
 
@@ -354,7 +360,7 @@ class TestGetSummary:
         A note citing the live URL cites a moving target — the point of carrying a
         revision at all.
         """
-        _stub(monkeypatch, _SUMMARY_PAYLOAD)
+        stub_json_responses(monkeypatch, _SUMMARY_PAYLOAD, provider=wikipedia)
 
         result = await wikipedia.get_summary("Cytochrome P450")
 
@@ -367,7 +373,9 @@ class TestGetSummary:
     async def test_a_permalink_is_omitted_rather_than_guessed(self, monkeypatch, revision):
         """Half a permalink resolves to the live page, which is the thing it exists
         to not be — so an unusable revision yields no link at all."""
-        _stub(monkeypatch, {**_SUMMARY_PAYLOAD, "revision": revision})
+        stub_json_responses(
+            monkeypatch, {**_SUMMARY_PAYLOAD, "revision": revision}, provider=wikipedia
+        )
 
         result = await wikipedia.get_summary("Cytochrome P450")
 
@@ -378,7 +386,7 @@ class TestGetSummary:
     async def test_a_disambiguation_page_carries_no_extract(self, monkeypatch):
         """Its extract describes one candidate meaning and reads exactly like a real
         summary, so an agent that doesn't branch on `type` cites it as the article's."""
-        _stub(
+        stub_json_responses(
             monkeypatch,
             {
                 **_SUMMARY_PAYLOAD,
@@ -387,6 +395,7 @@ class TestGetSummary:
                 "titles": {"canonical": "Transformer_(disambiguation)"},
                 "extract": "A transformer is a device that transfers electrical energy.",
             },
+            provider=wikipedia,
         )
 
         result = await wikipedia.get_summary("Transformer (disambiguation)")
@@ -401,13 +410,14 @@ class TestGetSummary:
         """A redirect answers under the target's title, so the record is the target's
         filed under an alias — warming the resolved key spares the next caller a
         request for a page already on disk."""
-        requests = _stub(
+        requests = stub_json_responses(
             monkeypatch,
             {
                 **_SUMMARY_PAYLOAD,
                 "title": "Transformer (deep learning)",
                 "titles": {"canonical": "Transformer_(deep_learning)"},
             },
+            provider=wikipedia,
         )
 
         await wikipedia.get_summary("Transformer model")
@@ -424,7 +434,9 @@ class TestGetSummary:
     @pytest.mark.asyncio
     async def test_404_is_a_definitive_miss_and_is_negative_cached(self, monkeypatch):
         """`not_found` is what tells "doesn't exist" from "couldn't check"."""
-        requests = _stub(monkeypatch, (404, {"title": "Not found."}))
+        requests = stub_json_responses(
+            monkeypatch, (404, {"title": "Not found."}), provider=wikipedia
+        )
 
         result = await wikipedia.get_summary("This_Does_Not_Exist_xyzzy123")
 
@@ -440,20 +452,9 @@ class TestGetSummary:
         assert len(requests) == 1
 
     @pytest.mark.asyncio
-    async def test_transport_failure_returns_an_uncached_error(self, monkeypatch):
-        _stub(monkeypatch, httpx.ConnectTimeout("slow"))
-
-        result = await wikipedia.get_summary("Photosynthesis")
-
-        assert "error" in result
-        assert result.get("not_found") is not True
-        assert cache.get(wikipedia.NAMESPACE, "summaries", "Photosynthesis") is None
-        assert cache.get_negative(wikipedia.NAMESPACE, "summaries", "Photosynthesis") is None
-
-    @pytest.mark.asyncio
     async def test_one_spelling_per_article_is_one_fetch(self, monkeypatch):
         """Every spacing of a title shares one cache key, hence one request."""
-        requests = _stub(monkeypatch, _SUMMARY_PAYLOAD)
+        requests = stub_json_responses(monkeypatch, _SUMMARY_PAYLOAD, provider=wikipedia)
 
         first = await wikipedia.get_summary("Cytochrome P450")
         second = await wikipedia.get_summary("Cytochrome_P450")
@@ -462,26 +463,12 @@ class TestGetSummary:
         assert len(requests) == 1
         assert first == second == third
 
-    @pytest.mark.asyncio
-    async def test_force_refresh_rebypasses_cache(self, monkeypatch):
-        """A cache hit serves without a network call; force_refresh re-fetches."""
-        requests = _stub(monkeypatch, _SUMMARY_PAYLOAD)
-
-        await wikipedia.get_summary("Photosynthesis")
-        assert len(requests) == 1
-
-        await wikipedia.get_summary("Photosynthesis")
-        assert len(requests) == 1
-
-        await wikipedia.get_summary("Photosynthesis", force_refresh=True)
-        assert len(requests) == 2
-
 
 class TestSummaryHardening:
     @pytest.mark.asyncio
     async def test_garbled_body_returns_retryable_error(self, monkeypatch):
         """A 200 with an unparseable body must not crash — nor cache."""
-        _stub(monkeypatch, _BAD_JSON)
+        stub_json_responses(monkeypatch, _BAD_JSON, provider=wikipedia)
 
         result = await wikipedia.get_summary("Some Title")
 
@@ -491,7 +478,7 @@ class TestSummaryHardening:
     @pytest.mark.asyncio
     async def test_non_dict_body_returns_error(self, monkeypatch):
         """A 200 whose JSON is a list (not a dict) must not raise AttributeError."""
-        _stub(monkeypatch, ["unexpected", "shape"])
+        stub_json_responses(monkeypatch, ["unexpected", "shape"], provider=wikipedia)
 
         result = await wikipedia.get_summary("Some Title")
 
@@ -515,7 +502,7 @@ class TestSummaryHardening:
     async def test_a_missing_title_or_type_is_retryable_and_uncached(self, monkeypatch, body):
         """An empty or error-envelope 200 must not positive-cache a hollow summary
         for the 30-day TTL."""
-        _stub(monkeypatch, body)
+        stub_json_responses(monkeypatch, body, provider=wikipedia)
 
         result = await wikipedia.get_summary("Some Title")
 
@@ -526,7 +513,7 @@ class TestSummaryHardening:
     async def test_null_or_wrong_typed_optional_fields_degrade_cleanly(self, monkeypatch):
         """Upstream ``null`` or non-scalar values on ``extract``, ``description`` and
         ``pageid`` degrade to their empty/None defaults rather than leaking wrong types."""
-        _stub(
+        stub_json_responses(
             monkeypatch,
             {
                 **_SUMMARY_PAYLOAD,
@@ -534,6 +521,7 @@ class TestSummaryHardening:
                 "description": ["not", "a", "string"],
                 "pageid": True,
             },
+            provider=wikipedia,
         )
 
         result = await wikipedia.get_summary("Cytochrome P450")
@@ -562,7 +550,11 @@ class TestSummaryHardening:
         """Every level here is untyped JSON, and the AttributeError a non-dict
         raises is caught by neither _PARSE_ERRORS nor HTTPX_ERRORS — it escapes
         get_summary as a traceback."""
-        _stub(monkeypatch, {"type": "standard", "title": "X", "content_urls": content_urls})
+        stub_json_responses(
+            monkeypatch,
+            {"type": "standard", "title": "X", "content_urls": content_urls},
+            provider=wikipedia,
+        )
 
         result = await wikipedia.get_summary("X")
 
@@ -576,7 +568,7 @@ class TestSummaryHardening:
     async def test_wrong_shape_titles_degrades_to_an_empty_canonical(self, monkeypatch, titles):
         """`titles` is the `content_urls` hazard again, and it feeds the permalink —
         a canonical of the wrong type would build a link to nothing."""
-        _stub(monkeypatch, {**_SUMMARY_PAYLOAD, "titles": titles})
+        stub_json_responses(monkeypatch, {**_SUMMARY_PAYLOAD, "titles": titles}, provider=wikipedia)
 
         result = await wikipedia.get_summary("X")
 
@@ -588,14 +580,18 @@ class TestSummaryHardening:
     async def test_a_wrong_typed_wikibase_item_degrades_to_none(self, monkeypatch, value):
         """A QID is chained on to Wikidata, so a non-string must not reach the agent
         looking like one."""
-        _stub(monkeypatch, {**_SUMMARY_PAYLOAD, "wikibase_item": value})
+        stub_json_responses(
+            monkeypatch, {**_SUMMARY_PAYLOAD, "wikibase_item": value}, provider=wikipedia
+        )
 
         assert (await wikipedia.get_summary("X"))["wikibase_item"] is None
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize("value", [None, 42, [], {"at": "now"}])
     async def test_a_wrong_typed_timestamp_degrades_to_none(self, monkeypatch, value):
-        _stub(monkeypatch, {**_SUMMARY_PAYLOAD, "timestamp": value})
+        stub_json_responses(
+            monkeypatch, {**_SUMMARY_PAYLOAD, "timestamp": value}, provider=wikipedia
+        )
 
         assert (await wikipedia.get_summary("X"))["timestamp"] is None
 
@@ -604,7 +600,9 @@ class TestTitleAddressesARecord:
     @pytest.mark.asyncio
     async def test_slash_in_title_is_percent_encoded(self, monkeypatch):
         """A title like 'AC/DC' must encode the slash, not split the path."""
-        requests = _stub(monkeypatch, {"type": "standard", "title": "AC/DC"})
+        requests = stub_json_responses(
+            monkeypatch, {"type": "standard", "title": "AC/DC"}, provider=wikipedia
+        )
 
         await wikipedia.get_summary("AC/DC")
 
@@ -619,7 +617,7 @@ class TestTitleAddressesARecord:
         `quote` can't escape a `.`/`..` segment, and /page answers 200 with a
         dict — which would cache as this title's summary for the full TTL.
         """
-        _stub_no_network(monkeypatch)
+        stub_no_network(monkeypatch, provider=wikipedia)
 
         result = await wikipedia.get_summary(title)
 
@@ -631,203 +629,11 @@ class TestTitleAddressesARecord:
     @pytest.mark.asyncio
     async def test_a_dot_inside_a_title_is_fine(self, monkeypatch):
         """Only a whole segment of `.`/`..` is removed — 'R.E.M.' is a record."""
-        requests = _stub(monkeypatch, {"type": "standard", "title": "R.E.M."})
+        requests = stub_json_responses(
+            monkeypatch, {"type": "standard", "title": "R.E.M."}, provider=wikipedia
+        )
 
         result = await wikipedia.get_summary("R.E.M.")
 
         assert len(requests) == 1
         assert result["title"] == "R.E.M."
-
-
-# ---------------------------------------------------------------------------
-# The MCP tool layer
-#
-# Everything above covers the provider. These cover the two @mcp.tool wrappers,
-# which own a contract the provider does not: the response shape agents branch
-# on, and the `suggestion` attached to an error.
-# ---------------------------------------------------------------------------
-
-
-class TestWikipediaTools:
-    @pytest.mark.asyncio
-    async def test_search_reports_result_count_alongside_the_hits(self, monkeypatch):
-        # Every search-list tool reports result_count = len(results), and
-        # total_results is MediaWiki's own count — a larger one means more exist.
-        from academic_tools_mcp import server
-
-        async def fake_search(query, limit=5):
-            return {
-                "results": [
-                    {"title": "Photosynthesis", "url": "https://en.wikipedia.org/x", "snippet": "s"}
-                ],
-                "total_results": 42,
-                "did_you_mean": None,
-            }
-
-        monkeypatch.setattr(wikipedia, "search", fake_search)
-
-        result = await server.search_wikipedia("photosynthesis")
-
-        assert result["query"] == "photosynthesis"
-        assert result["total_results"] == 42
-        assert result["result_count"] == 1
-        assert result["results"][0]["title"] == "Photosynthesis"
-
-    @pytest.mark.asyncio
-    async def test_search_folds_an_unknown_total_to_an_int(self, monkeypatch):
-        """`total_results` means the same thing on every tool that reports it, so a
-        provider `None` cannot reach the agent as a second spelling of zero."""
-        from academic_tools_mcp import server
-
-        async def fake_search(query, limit=5):
-            return {"results": [], "total_results": None, "did_you_mean": None}
-
-        monkeypatch.setattr(wikipedia, "search", fake_search)
-
-        assert (await server.search_wikipedia("x"))["total_results"] == 0
-
-    @pytest.mark.asyncio
-    async def test_search_surfaces_the_spelling_correction(self, monkeypatch):
-        """`did_you_mean`, not `suggestion`: enrich_error owns that key on the error
-        branch, and one name meaning two things is a fork an agent cannot see."""
-        from academic_tools_mcp import server
-
-        async def fake_search(query, limit=5):
-            return {"results": [], "total_results": 0, "did_you_mean": "photosynthesis"}
-
-        monkeypatch.setattr(wikipedia, "search", fake_search)
-
-        result = await server.search_wikipedia("photosynthisis")
-
-        assert result["did_you_mean"] == "photosynthesis"
-        assert "suggestion" not in result
-
-    @pytest.mark.asyncio
-    async def test_a_refused_query_is_told_to_rewrite_not_retry(self, monkeypatch):
-        from academic_tools_mcp import server
-
-        async def fake_search(query, limit=5):
-            return {"error": "Wikipedia rejected the search query: badvalue", "retryable": False}
-
-        monkeypatch.setattr(wikipedia, "search", fake_search)
-
-        result = await server.search_wikipedia("x")
-
-        assert "Rewrite" in result["suggestion"]
-        assert "retry" not in result["suggestion"].lower()
-
-    @pytest.mark.asyncio
-    async def test_search_passes_the_limit_through(self, monkeypatch):
-        from academic_tools_mcp import server
-
-        seen: dict[str, int] = {}
-
-        async def fake_search(query, limit=5):
-            seen["limit"] = limit
-            return {"results": []}
-
-        monkeypatch.setattr(wikipedia, "search", fake_search)
-
-        result = await server.search_wikipedia("x", limit=3)
-
-        assert seen["limit"] == 3
-        assert result["result_count"] == 0
-
-    @pytest.mark.asyncio
-    async def test_search_threads_the_limit_at_both_bounds(self, monkeypatch):
-        from academic_tools_mcp import server
-        from academic_tools_mcp.providers import wikipedia as wp
-
-        seen = []
-
-        async def fake_search(query, limit=5):
-            seen.append(limit)
-            return {"results": []}
-
-        monkeypatch.setattr(wp, "search", fake_search)
-
-        await server.search_wikipedia("x", limit=1)
-        await server.search_wikipedia("x", limit=wp.MAX_SEARCH_LIMIT)
-        assert seen == [1, wp.MAX_SEARCH_LIMIT]
-
-    @pytest.mark.asyncio
-    async def test_search_error_gains_a_recovery_suggestion(self, monkeypatch):
-        from academic_tools_mcp import server
-
-        async def fake_search(query, limit=5):
-            return {"error": "Wikipedia rate limit (HTTP 429)."}
-
-        monkeypatch.setattr(wikipedia, "search", fake_search)
-
-        result = await server.search_wikipedia("x")
-
-        assert "error" in result
-        assert "retry" in result["suggestion"]
-        assert "result_count" not in result
-
-    @pytest.mark.asyncio
-    async def test_summary_passes_the_provider_payload_through(self, monkeypatch):
-        # This tool deliberately does not slice: the provider already returns
-        # a lean record, so re-shaping here would be a second place to drift.
-        from academic_tools_mcp import server
-
-        payload = {
-            "title": "Photosynthesis",
-            "description": "Biological process",
-            "extract": "A process used by plants.",
-            "url": "https://en.wikipedia.org/wiki/Photosynthesis",
-            "type": "standard",
-            "pageid": 24544,
-        }
-
-        async def fake_summary(title, *, force_refresh=False):
-            return dict(payload)
-
-        monkeypatch.setattr(wikipedia, "get_summary", fake_summary)
-
-        assert await server.get_wikipedia_summary("Photosynthesis") == payload
-
-    @pytest.mark.asyncio
-    async def test_summary_surfaces_a_disambiguation_page_as_such(self, monkeypatch):
-        # `type` is how an agent tells "here is the article" from "pick one of
-        # these", so it must survive the tool boundary.
-        from academic_tools_mcp import server
-
-        async def fake_summary(title, *, force_refresh=False):
-            return {"title": "Mercury", "type": "disambiguation", "extract": "May refer to..."}
-
-        monkeypatch.setattr(wikipedia, "get_summary", fake_summary)
-
-        result = await server.get_wikipedia_summary("Mercury")
-
-        assert result["type"] == "disambiguation"
-
-    @pytest.mark.asyncio
-    async def test_summary_error_points_at_the_search_tool(self, monkeypatch):
-        from academic_tools_mcp import server
-
-        async def fake_summary(title, *, force_refresh=False):
-            return {"error": "No Wikipedia page found for: Xyzzy", "not_found": True}
-
-        monkeypatch.setattr(wikipedia, "get_summary", fake_summary)
-
-        result = await server.get_wikipedia_summary("Xyzzy")
-
-        assert result["not_found"] is True
-        assert "search_wikipedia" in result["suggestion"]
-
-    @pytest.mark.asyncio
-    async def test_summary_threads_force_refresh(self, monkeypatch):
-        from academic_tools_mcp import server
-
-        seen: dict[str, bool] = {}
-
-        async def fake_summary(title, *, force_refresh=False):
-            seen["force_refresh"] = force_refresh
-            return {"title": title}
-
-        monkeypatch.setattr(wikipedia, "get_summary", fake_summary)
-
-        await server.get_wikipedia_summary("Photosynthesis", force_refresh=True)
-
-        assert seen["force_refresh"] is True

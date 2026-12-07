@@ -1,30 +1,16 @@
 """Unit tests for providers/pmc.py (Europe PMC open-access JATS XML)."""
 
-import httpx
 import pytest
 
 from academic_tools_mcp.providers import openalex, pmc
 from academic_tools_mcp.store import cache
+from tests.helpers.json_transport import Resp, stub_text_responses
 
 _JATS_XML = (
     "<article><front><article-meta><title-group><article-title>Sample</article-title>"
     "</title-group></article-meta></front><body><sec><title>Introduction</title>"
     "<p>Hello world.</p></sec></body></article>"
 )
-
-
-def _stub_pmc_client(monkeypatch: pytest.MonkeyPatch, responses: list[httpx.Response]) -> list[str]:
-    seen_urls: list[str] = []
-    queue = list(responses)
-
-    async def handler(request: httpx.Request) -> httpx.Response:
-        seen_urls.append(str(request.url))
-        return queue.pop(0)
-
-    transport = httpx.MockTransport(handler)
-    client = httpx.AsyncClient(transport=transport)
-    monkeypatch.setattr(pmc, "_get_client", lambda: client)
-    return seen_urls
 
 
 class TestPmcidNormalization:
@@ -57,15 +43,14 @@ class TestGetJats:
             return {"ids": {"pmcid": "https://www.ncbi.nlm.nih.gov/pmc/articles/PMC1234567"}}
 
         monkeypatch.setattr(openalex, "get_work", fake_work)
-        urls = _stub_pmc_client(
-            monkeypatch,
-            [httpx.Response(200, text=_JATS_XML)],
-        )
+        requests = stub_text_responses(monkeypatch, _JATS_XML, provider=pmc)
 
         result = await pmc.get_jats("10.1371/journal.pone.0000001")
 
         assert result == {"markup": _JATS_XML}
-        assert urls == ["https://www.ebi.ac.uk/europepmc/webservices/rest/PMC1234567/fullTextXML"]
+        assert [str(r.url) for r in requests] == [
+            "https://www.ebi.ac.uk/europepmc/webservices/rest/PMC1234567/fullTextXML"
+        ]
 
     @pytest.mark.asyncio
     async def test_no_pmcid_negative_caches_and_skips_second_lookup(self, monkeypatch):
@@ -114,22 +99,19 @@ class TestGetJats:
             return {"ids": {"pmcid": "PMC9999999"}}
 
         monkeypatch.setattr(openalex, "get_work", fake_work)
-        urls = _stub_pmc_client(
-            monkeypatch,
-            [httpx.Response(404), httpx.Response(200, text=_JATS_XML)],
-        )
+        requests = stub_text_responses(monkeypatch, Resp(404), _JATS_XML, provider=pmc)
 
         miss = await pmc.get_jats("10.1234/closed-pmc")
         assert miss["not_found"] is True
-        assert len(urls) == 1
+        assert len(requests) == 1
 
         cached_miss = await pmc.get_jats("10.1234/closed-pmc")
         assert cached_miss["not_found"] is True
-        assert len(urls) == 1
+        assert len(requests) == 1
 
         refreshed = await pmc.get_jats("10.1234/closed-pmc", force_refresh=True)
         assert refreshed == {"markup": _JATS_XML}
-        assert len(urls) == 2
+        assert len(requests) == 2
 
     @pytest.mark.asyncio
     async def test_europe_pmc_503_returns_retryable_without_negative_cache(self, monkeypatch):
@@ -137,10 +119,7 @@ class TestGetJats:
             return {"ids": {"pmcid": "PMC1111111"}}
 
         monkeypatch.setattr(openalex, "get_work", fake_work)
-        _stub_pmc_client(
-            monkeypatch,
-            [httpx.Response(503), httpx.Response(503)],
-        )
+        stub_text_responses(monkeypatch, Resp(503), provider=pmc)
 
         result = await pmc.get_jats("10.1234/outage")
         assert result["retryable"] is True
@@ -152,7 +131,7 @@ class TestGetJats:
             return {"ids": {"pmcid": "PMC2222222"}}
 
         monkeypatch.setattr(openalex, "get_work", fake_work)
-        _stub_pmc_client(monkeypatch, [httpx.Response(200, text="<html>not xml</html>")])
+        stub_text_responses(monkeypatch, "<html>not xml</html>", provider=pmc)
 
         result = await pmc.get_jats("10.1234/bad-xml")
         assert "error" in result
@@ -165,7 +144,7 @@ class TestGetJats:
             return {"ids": {"pmcid": "PMC3333333"}}
 
         monkeypatch.setattr(openalex, "get_work", fake_work)
-        _stub_pmc_client(monkeypatch, [httpx.Response(200, text=_JATS_XML)])
+        stub_text_responses(monkeypatch, _JATS_XML, provider=pmc)
 
         result = await pmc.get_jats("W4312223440")
         assert result == {"markup": _JATS_XML}
