@@ -172,28 +172,45 @@ async def get_paper_references_count(
     return {"doi": doi, "sources": sources}
 
 
-def _page(
-    entries: list[Any], *, source: str, key: str, doi: str, page: int, page_size: int
+def _page_envelope(
+    entries: list[Any],
+    *,
+    source: str,
+    key: str,
+    doi: str,
+    page: int,
+    page_size: int,
+    total: int,
+    has_more: bool,
 ) -> dict[str, Any]:
-    """The paginated-list response shape every graph tool returns.
-
-    One home for the slice arithmetic and the key set, so the references and
-    citations tools cannot drift apart on ``has_more`` or on which fields a
-    page carries. ``total`` is ``len(entries)`` — the list
-    actually being sliced, never a provider's own count field, since it is what
-    ``has_more`` and the offsets have to agree with.
-    """
-    total = len(entries)
-    start, end = page_bounds(page, page_size)
+    """Uniform paginated-list envelope shared by all graph tools."""
     return {
         "_source": source,
         "doi": doi,
         "total": total,
         "page": page,
         "page_size": page_size,
-        "has_more": end < total,
-        key: entries[start:end],
+        "has_more": has_more,
+        key: entries,
     }
+
+
+def _page(
+    entries: list[Any], *, source: str, key: str, doi: str, page: int, page_size: int
+) -> dict[str, Any]:
+    """Slice ``entries`` into the paginated-list response shape every graph tool returns."""
+    total = len(entries)
+    start, end = page_bounds(page, page_size)
+    return _page_envelope(
+        entries[start:end],
+        source=source,
+        key=key,
+        doi=doi,
+        page=page,
+        page_size=page_size,
+        total=total,
+        has_more=end < total,
+    )
 
 
 def _crossref_refs_page(
@@ -402,15 +419,16 @@ async def _openalex_citations_page(
     items = [format_openalex_work_triage(w) for w in response.get("items", [])]
     total = response.get("total_results") or 0
     _, end = page_bounds(page, page_size)
-    return {
-        "_source": "openalex",
-        "doi": echoed_id,
-        "total": total,
-        "page": page,
-        "page_size": page_size,
-        "has_more": end < total and bool(items),
-        "citations": items,
-    }
+    return _page_envelope(
+        items,
+        source="openalex",
+        key="citations",
+        doi=echoed_id,
+        page=page,
+        page_size=page_size,
+        total=total,
+        has_more=end < total and bool(items),
+    )
 
 
 @mcp.tool(annotations=READ_ONLY_NETWORK_ANNOTATIONS)

@@ -445,16 +445,10 @@ async def get_paper_section(
     offset: SECTION_OFFSET = 0,
     max_chars: SECTION_MAX_CHARS = 16000,
 ) -> dict[str, Any]:
-    """Read a slice of a section's body. Final step of the PDF pipeline.
+    """Read a slice of a section's body (final step of the PDF pipeline).
 
-    Returns: ``{index, title, content, offset, chars_returned, total_chars,
-    approx_tokens, has_more, next_offset}``. ``total_chars`` and
-    ``approx_tokens`` describe the full section, not the slice.
-
-    Errors: not yet converted → guidance to run convert_paper. Unknown or
-    ambiguous section title → error listing the available titles; an
-    out-of-range index → the valid range. Markdown with no readable text →
-    ``{error, suggestion, retryable: False}``.
+    Returns ``{index, title, content, offset, chars_returned, total_chars,
+    approx_tokens, has_more, next_offset}``.
     """
     try:
         section_key: int | str = int(section)
@@ -467,10 +461,7 @@ async def get_paper_section(
             markdown, section_key, offset=offset, max_chars=max_chars
         ),
     )
-    if isinstance(read, dict):
-        return read
-    _, content = read
-    return content
+    return read if isinstance(read, dict) else read[1]
 
 
 @mcp.tool(
@@ -484,27 +475,16 @@ async def get_paper_markdown(
 ) -> dict[str, Any]:
     """Read a slice of a converted paper's full markdown document.
 
-    Alternative to get_paper_section when you want the whole paper in one call
-    rather than reading section-by-section (check ``total_approx_tokens`` from
-    convert_paper or get_paper_sections first; for long papers or targeted
-    lookup, prefer find_in_paper and get_paper_section).
-
-    Returns: ``{content, offset, chars_returned, total_chars, approx_tokens,
-    has_more, next_offset}``. ``total_chars`` and ``approx_tokens`` describe
-    the full markdown document, not the slice.
-
-    Errors: not yet converted → guidance to run convert_paper. Offset beyond
-    document length → ``{error}``. Markdown with no readable text →
-    ``{error, suggestion, retryable: False}``.
+    Alternative to ``get_paper_section`` for reading the whole paper in one call;
+    for long papers or targeted lookup, prefer ``find_in_paper`` and
+    ``get_paper_section``. Returns ``{content, offset, chars_returned,
+    total_chars, approx_tokens, has_more, next_offset}``.
     """
     read = await read_markdown(
         identifier,
         lambda markdown: papers.get_markdown_content(markdown, offset=offset, max_chars=max_chars),
     )
-    if isinstance(read, dict):
-        return read
-    _, content = read
-    return content
+    return read if isinstance(read, dict) else read[1]
 
 
 @mcp.tool(annotations=CACHE_WRITE_LOCAL_ANNOTATIONS)
@@ -569,17 +549,10 @@ async def list_cached_papers(
     page: PAGE = 1,
     page_size: PAGE_SIZE = 50,
 ) -> dict[str, Any]:
-    """Inventory downloaded PDFs and converted markdown in the local cache.
-
-    Answers "what papers are already in my local cache?", whether each is
-    downloaded-only or converted (with ``conversion_mode`` and
-    ``total_approx_tokens``), and total local disk usage. Cheap — local
-    filesystem scan only, no network calls.
+    """Inventory downloaded PDFs and converted markdown in the local cache (local, no network).
 
     Returns ``{total_papers, converted_count, pdf_only_count, total_disk_bytes,
-    page, page_size, has_more, papers: [{namespace, canonical_id, has_pdf,
-    pdf_size_bytes, has_markdown, markdown_size_bytes, conversion_mode,
-    total_approx_tokens}, ...]}``. Chain ``canonical_id`` straight into
+    page, page_size, has_more, papers}``. Chain ``canonical_id`` into
     ``get_paper_sections``, ``get_paper_section``, ``get_paper_markdown``,
     ``find_in_paper``, or ``convert_paper``.
     """
@@ -589,10 +562,7 @@ async def list_cached_papers(
     all_papers = inventory["papers"]
     start, end = page_bounds(page, page_size)
     return {
-        "total_papers": inventory["total_papers"],
-        "converted_count": inventory["converted_count"],
-        "pdf_only_count": inventory["pdf_only_count"],
-        "total_disk_bytes": inventory["total_disk_bytes"],
+        **inventory,
         "page": page,
         "page_size": page_size,
         "has_more": end < len(all_papers),

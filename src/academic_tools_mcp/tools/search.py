@@ -98,6 +98,14 @@ def _wikipedia_search_suggestion(result: dict[str, Any]) -> str:
     return "Wikipedia is temporarily unavailable; retry in a few seconds."
 
 
+def _max_results_field(cap: int) -> Any:
+    return Field(description=f"Maximum results to return (1-{cap}).", ge=1, le=cap)
+
+
+def _year_field(description: str) -> Any:
+    return Field(description=description, ge=SEARCH_YEAR_MIN, le=SEARCH_YEAR_MAX)
+
+
 def _search_envelope(response: dict[str, Any], results: list[dict[str, Any]]) -> dict[str, Any]:
     """Uniform ``{total_results, result_count, results}`` search triage envelope."""
     return {
@@ -121,14 +129,7 @@ async def search_arxiv(
             "submittedDate:[201701010000 TO 201712312359]'"
         ),
     ],
-    max_results: Annotated[
-        int,
-        Field(
-            description=f"Maximum results to return (1-{arxiv.MAX_SEARCH_RESULTS}).",
-            ge=1,
-            le=arxiv.MAX_SEARCH_RESULTS,
-        ),
-    ] = 10,
+    max_results: Annotated[int, _max_results_field(arxiv.MAX_SEARCH_RESULTS)] = 10,
     page: PAGE = 1,
     sort_by: ARXIV_SORT_BY = "relevance",
     sort_order: ARXIV_SORT_ORDER = "descending",
@@ -167,20 +168,9 @@ async def search_crossref_by_title(
     ],
     year: Annotated[
         int | None,
-        Field(
-            description="Publication year to filter results. Optional but recommended.",
-            ge=SEARCH_YEAR_MIN,
-            le=SEARCH_YEAR_MAX,
-        ),
+        _year_field("Publication year to filter results. Optional but recommended."),
     ] = None,
-    max_results: Annotated[
-        int,
-        Field(
-            description=f"Maximum results to return (1-{crossref.MAX_SEARCH_ROWS}).",
-            ge=1,
-            le=crossref.MAX_SEARCH_ROWS,
-        ),
-    ] = 5,
+    max_results: Annotated[int, _max_results_field(crossref.MAX_SEARCH_ROWS)] = 5,
 ) -> dict[str, Any]:
     """Search Crossref by title/bibliographic string to discover a DOI (also covers bioRxiv).
 
@@ -233,27 +223,15 @@ async def search_openalex(
     ] = "",
     year: Annotated[
         int | None,
-        Field(
-            description="Exact publication year to filter results. Optional.",
-            ge=SEARCH_YEAR_MIN,
-            le=SEARCH_YEAR_MAX,
-        ),
+        _year_field("Exact publication year to filter results. Optional."),
     ] = None,
     from_year: Annotated[
         int | None,
-        Field(
-            description="Inclusive lower publication year bound. Ignored if year is set.",
-            ge=SEARCH_YEAR_MIN,
-            le=SEARCH_YEAR_MAX,
-        ),
+        _year_field("Inclusive lower publication year bound. Ignored if year is set."),
     ] = None,
     to_year: Annotated[
         int | None,
-        Field(
-            description="Inclusive upper publication year bound. Ignored if year is set.",
-            ge=SEARCH_YEAR_MIN,
-            le=SEARCH_YEAR_MAX,
-        ),
+        _year_field("Inclusive upper publication year bound. Ignored if year is set."),
     ] = None,
     author_id: Annotated[
         str | None,
@@ -269,14 +247,7 @@ async def search_openalex(
     ] = None,
     sort: OPENALEX_SORT = "relevance",
     page: PAGE = 1,
-    max_results: Annotated[
-        int,
-        Field(
-            description=f"Maximum results to return (1-{openalex.MAX_SEARCH_RESULTS}).",
-            ge=1,
-            le=openalex.MAX_SEARCH_RESULTS,
-        ),
-    ] = 10,
+    max_results: Annotated[int, _max_results_field(openalex.MAX_SEARCH_RESULTS)] = 10,
 ) -> dict[str, Any]:
     """Search or filter OpenAlex works (slim triage list; warms the works cache).
 
@@ -344,14 +315,7 @@ async def search_authors(
             min_length=1,
         ),
     ],
-    max_results: Annotated[
-        int,
-        Field(
-            description=f"Maximum results to return (1-{openalex.MAX_SEARCH_RESULTS}).",
-            ge=1,
-            le=openalex.MAX_SEARCH_RESULTS,
-        ),
-    ] = 10,
+    max_results: Annotated[int, _max_results_field(openalex.MAX_SEARCH_RESULTS)] = 10,
 ) -> dict[str, Any]:
     """Find an author by name on OpenAlex (slim triage list; warms ``get_author`` cache).
 
@@ -480,21 +444,11 @@ async def find_in_paper(
         ),
     ] = False,
 ) -> dict[str, Any]:
-    """Find every occurrence of a query inside one converted paper.
+    """Find every literal occurrence of ``query`` inside one converted paper (local, no network).
 
-    Jumps to the part of a paper that discusses X instead of paging sections;
-    search_cached_papers finds *which* paper mentions X.
-
-    Returns ``{query, paper_identifier, result_count, truncated, results:
-    [{section_index, section, char_offset, match, snippet}, ...]}``. Chain into
-    ``get_paper_section(identifier, str(section_index), offset=char_offset)``;
-    offsets align with that tool's stripped text. ``truncated`` means more
-    matches exist than ``max_results`` returned. ``paper_identifier`` is the
-    canonical cache key, which may differ from the spelling you passed
-    (``arXiv:2301.00001v2`` → ``2301.00001v2``).
-
-    Errors: not converted yet → ``{error, suggestion}`` naming the pipeline.
-    No matches is not an error — ``{result_count: 0, results: []}``.
+    Returns ``{query, paper_identifier, result_count, truncated, results}``.
+    Chain hits into ``get_paper_section(identifier, str(section_index), offset=char_offset)``.
+    Use ``search_cached_papers`` to find *which* paper mentions a topic.
     """
     read = await read_markdown(
         identifier,
@@ -637,31 +591,13 @@ async def search_wikipedia(
         str,
         Field(description="Search term or phrase to find Wikipedia articles for."),
     ],
-    limit: Annotated[
-        int,
-        Field(
-            description=f"Maximum results to return (1-{wikipedia.MAX_SEARCH_LIMIT}).",
-            ge=1,
-            le=wikipedia.MAX_SEARCH_LIMIT,
-        ),
-    ] = 5,
+    limit: Annotated[int, _max_results_field(wikipedia.MAX_SEARCH_LIMIT)] = 5,
 ) -> dict[str, Any]:
-    """Search the full text of Wikipedia articles. Returns a slim triage list.
+    """Search the full text of Wikipedia articles (slim triage list).
 
-    Matches article content, not just titles, so a description of a topic finds it
-    without naming its article. Use it to situate a concept, method or person
-    encountered in a paper.
-
-    Returns ``{query, total_results, result_count, did_you_mean, results: [{title,
-    url, snippet}, ...]}``. ``total_results`` is Wikipedia's own match count,
-    ``result_count`` what this call returned. ``snippet`` is the matched text as
-    plain prose. ``did_you_mean`` is Wikipedia's spelling correction, null when it
-    offers none — on zero hits it is the retry to make, not evidence the topic is
-    absent. Pass a hit's title to get_wikipedia_summary for the article extract.
-
-    Errors: ``{error, suggestion}`` plus Wikipedia's verdict — ``retryable: false``
-    for a query it rejected, ``retryable: true`` for a transport or parse failure,
-    with ``retry_after_seconds`` when the server advertises one.
+    Returns ``{query, total_results, result_count, did_you_mean, results}``.
+    Pass a hit's title to ``get_wikipedia_summary`` for the article extract, or
+    retry with ``did_you_mean`` on zero hits.
     """
     response = await wikipedia.search(query, limit=limit)
     if "error" in response:
@@ -669,11 +605,8 @@ async def search_wikipedia(
     results = response.get("results", [])
     return {
         "query": query,
-        # An int on every search tool that reports it, so agents can branch on it.
-        "total_results": response.get("total_results") or 0,
-        "result_count": len(results),
+        **_search_envelope(response, results),
         "did_you_mean": response.get("did_you_mean"),
-        "results": results,
     }
 
 

@@ -255,7 +255,7 @@ class TestGetPaperVersions:
         result = await server.get_paper_versions("2301.99999")
 
         assert result["not_found"] is True
-        assert result["suggestion"] == paper._ARXIV_METADATA_HINT
+        assert result["suggestion"] == paper._METADATA_HINT_BY_SOURCE["arxiv"]
 
     @pytest.mark.asyncio
     async def test_a_biorxiv_doi_reads_the_details_record(self, monkeypatch):
@@ -327,7 +327,7 @@ class TestGetPaperVersions:
         result = await server.get_paper_versions("10.1101/2024.01.01.573838")
 
         assert result["retryable"] is True
-        assert result["suggestion"] == paper._BIORXIV_METADATA_HINT
+        assert result["suggestion"] == paper._METADATA_HINT_BY_SOURCE["biorxiv"]
 
 
 _RETRACTED_WORK = {

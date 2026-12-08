@@ -311,7 +311,7 @@ class TestGetPapersMetadataTool:
         assert "error" in result["papers"][1]
         assert result["papers"][1]["_input"] == "2301.00099"
         # Enriched with the shared arXiv hint, like the single-paper tools.
-        assert result["papers"][1]["suggestion"] == paper._ARXIV_METADATA_HINT
+        assert result["papers"][1]["suggestion"] == paper._METADATA_HINT_BY_SOURCE["arxiv"]
         assert result["papers"][2]["_source"] == "arxiv"
 
 
