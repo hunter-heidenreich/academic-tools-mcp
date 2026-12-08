@@ -19,6 +19,18 @@ def has_pdf_magic(head: bytes) -> bool:
     return _PDF_MAGIC in head[:PDF_HEADER_SEARCH_BYTES]
 
 
+def _usable_pdf_size(path: Path) -> int | None:
+    """Return byte size when ``path`` is a non-empty file with a ``%PDF-`` header, else None."""
+    try:
+        size = path.stat().st_size
+        if size == 0:
+            return None
+        with path.open("rb") as f:
+            return size if has_pdf_magic(f.read(PDF_HEADER_SEARCH_BYTES)) else None
+    except OSError:
+        return None
+
+
 def is_usable_pdf(path: Path) -> bool:
     """Whether a cached PDF should be trusted as a hit.
 
@@ -29,24 +41,12 @@ def is_usable_pdf(path: Path) -> bool:
     that is recoverable (the converter fails) where silently serving an empty
     file is not.
     """
-    try:
-        if path.stat().st_size == 0:
-            return False
-        with path.open("rb") as f:
-            return has_pdf_magic(f.read(PDF_HEADER_SEARCH_BYTES))
-    except OSError:
-        return False
+    return _usable_pdf_size(path) is not None
 
 
 def cached_hit(dest: Path) -> dict[str, Any] | None:
-    """Return the ``{path, size_bytes, cached}`` hit for ``dest``, or None to re-download.
-
-    Owns the ``stat``, so a file unlinked between the usability check and the
-    size read is a miss rather than an ``OSError`` out of the caller.
-    """
-    try:
-        if not is_usable_pdf(dest):
-            return None
-        return {"path": str(dest), "size_bytes": dest.stat().st_size, "cached": True}
-    except OSError:
+    """Return the ``{path, size_bytes, cached}`` hit for ``dest``, or None to re-download."""
+    size = _usable_pdf_size(dest)
+    if size is None:
         return None
+    return {"path": str(dest), "size_bytes": size, "cached": True}

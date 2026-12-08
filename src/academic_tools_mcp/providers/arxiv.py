@@ -574,7 +574,7 @@ async def get_html(arxiv_id: str, *, force_refresh: bool = False) -> dict[str, A
         )
 
     # Tuple-keyed to stay distinct from get_paper's and download_pdf's slots.
-    return await cache.negative_cached_lookup(
+    return await cache.cached_lookup(
         single_flight=_single_flight,
         namespace=NAMESPACE,
         entity="html",

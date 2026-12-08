@@ -55,28 +55,8 @@ class TestCheckCharacter:
         assert orcidnorm.looks_like_orcid("0000-0003-3293-488X")
         assert orcidnorm.looks_like_orcid("0000-0003-3293-488x")
 
-    def test_the_two_cases_are_one_key(self):
-        assert orcidnorm.canonical("0000-0003-3293-488X") == "0000-0003-3293-488x"
-
     def test_x_is_only_legal_in_the_last_position(self):
         assert not orcidnorm.looks_like_orcid("0000-0003-329X-4881")
-
-
-class TestCanonical:
-    def test_lowercases_the_normalized_form(self):
-        assert orcidnorm.canonical(f"HTTPS://ORCID.ORG/{ORCID}") == ORCID
-
-    def test_every_spelling_is_one_key(self):
-        keys = {
-            orcidnorm.canonical(s)
-            for s in (
-                ORCID,
-                f"orcid:{ORCID}",
-                f"https://orcid.org/{ORCID}",
-                f"http://orcid.org/{ORCID}",
-            )
-        }
-        assert keys == {ORCID}
 
 
 class TestLooksLikeOrcid:

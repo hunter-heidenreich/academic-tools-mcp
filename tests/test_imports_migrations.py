@@ -160,14 +160,12 @@ class TestMigrateMisroutedArxiv:
     def test_a_linked_markdown_keeps_its_manual_section_index(self, misrouted):
         """Only a moved markdown orphans its index; a linked one is still readable."""
         for stem in ("cond-mat.stat-mech_0501001", "arxiv%3Ahep-th_9901001"):
-            cache.put(routing.NAMESPACE, "sections", stems.sections_key_for_stem(stem), {"s": 1})
+            cache.put(routing.NAMESPACE, "sections", stem, {"s": 1})
 
         imports.migrate_misrouted_arxiv()
 
-        linked = stems.sections_key_for_stem("cond-mat.stat-mech_0501001")
-        moved = stems.sections_key_for_stem("arxiv%3Ahep-th_9901001")
-        assert cache.get(routing.NAMESPACE, "sections", linked) is not None
-        assert cache.get(routing.NAMESPACE, "sections", moved) is None
+        assert cache.get(routing.NAMESPACE, "sections", "cond-mat.stat-mech_0501001") is not None
+        assert cache.get(routing.NAMESPACE, "sections", "arxiv%3Ahep-th_9901001") is None
 
     def test_is_idempotent(self, misrouted):
         assert imports.migrate_misrouted_arxiv() == 8

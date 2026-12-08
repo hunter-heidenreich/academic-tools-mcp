@@ -293,24 +293,6 @@ class TestMigrateLegacyStemsSkips:
         assert not (d / "my%20paper.pdf").exists()
 
 
-class TestSectionsKeyForStem:
-    """The sections key for a paper already named by a stem on disk.
-
-    The identity, and it has to stay one: re-sanitizing would encode the stem's
-    own ``%`` escapes, so ``imports.migrate_misrouted_arxiv`` would invalidate a
-    key nothing was ever stored under and leave the stale index in place.
-    """
-
-    def test_agrees_with_sections_key_for_the_identifier_that_named_the_file(self):
-        for canonical in ["2301.00001", "10.1016/s1-6(03)02831-9", "notes~draft 2024", "a/b"]:
-            stem = stems.safe_stem(canonical)
-            assert stems.sections_key_for_stem(stem) == stems.sections_key(canonical)
-
-    def test_re_sanitizing_a_stem_would_not_agree(self):
-        stem = stems.safe_stem("my paper")
-        assert stems.safe_stem(stem) != stems.sections_key_for_stem(stem)
-
-
 class TestMarkdownPathForStem:
     def test_agrees_with_markdown_path_for_the_identifier_that_named_the_file(self):
         """One naming rule, whether the caller holds the id or the stem.

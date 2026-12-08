@@ -167,7 +167,7 @@ async def stream_to_file(
                     )
 
             checked_pdf = not require_pdf
-            with atomic.staged_write(dest, mode="wb") as stage:
+            with atomic.staged_write(dest) as stage:
                 async for chunk in response.aiter_bytes(_CHUNK_SIZE):
                     if not checked_pdf:
                         # First chunk suffices: ByteChunker shortens only the last.
@@ -204,7 +204,7 @@ async def stream_to_file(
     except OSError as e:
         # Retryable, so a full disk is never recorded against the paper.
         stats.incr(namespace, "cache_write_failures")
-        return {
-            "error": f"{provider_label}: could not write the PDF to {dest}: {e}",
-            "retryable": True,
-        }
+        return _err(
+            f"{provider_label}: could not write the PDF to {dest}: {e}",
+            retryable=True,
+        )

@@ -104,10 +104,6 @@ def number(
     return None if on_nonpositive == "disable" else default
 
 
-def _expand(value: str) -> Path:
-    return Path(value).expanduser()
-
-
 def project_root() -> Path:
     """The directory holding ``src/``, found by name rather than by counting.
 
@@ -125,22 +121,22 @@ def project_root() -> Path:
     raise RuntimeError(f"{here} is not inside a directory named {package!r}")
 
 
-def _xdg_config_home() -> Path:
-    xdg = get("XDG_CONFIG_HOME")
-    return _expand(xdg) if xdg else Path.home() / ".config"
-
-
 def _candidate_env_paths() -> list[Path]:
     """Ordered ``.env`` locations to try. See the module docstring."""
     explicit = get("ACADEMIC_TOOLS_ENV_FILE")
     builders: list[Callable[[], Path]]
     if explicit:
-        builders = [lambda: _expand(explicit)]
+        builders = [lambda: Path(explicit).expanduser()]
     else:
+        xdg = get("XDG_CONFIG_HOME")
         builders = [
             lambda: project_root() / ".env",
             lambda: Path.cwd() / ".env",
-            lambda: _xdg_config_home() / "academic-tools-mcp" / ".env",
+            lambda: (
+                (Path(xdg).expanduser() if xdg else Path.home() / ".config")
+                / "academic-tools-mcp"
+                / ".env"
+            ),
         ]
 
     candidates: list[Path] = []

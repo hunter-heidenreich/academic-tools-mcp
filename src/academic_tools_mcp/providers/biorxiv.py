@@ -517,7 +517,7 @@ async def get_jats(doi: str, *, force_refresh: bool = False) -> dict[str, Any]:
         )
 
     # Tuple-keyed to stay distinct from get_paper's slot, which _fetch awaits.
-    return await cache.negative_cached_lookup(
+    return await cache.cached_lookup(
         single_flight=_single_flight,
         namespace=NAMESPACE,
         entity="jats",

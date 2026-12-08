@@ -122,7 +122,7 @@ async def get_jats(identifier: str, *, force_refresh: bool = False) -> dict[str,
             parse_detail="was not a JATS article",
         )
 
-    return await cache.negative_cached_lookup(
+    return await cache.cached_lookup(
         single_flight=_single_flight,
         namespace=NAMESPACE,
         entity="jats",

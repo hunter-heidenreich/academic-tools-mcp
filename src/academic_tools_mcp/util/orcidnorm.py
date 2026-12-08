@@ -40,15 +40,6 @@ def normalize(orcid: str) -> str:
     return orcid
 
 
-def canonical(orcid: str) -> str:
-    """Cache-key form: ``normalize`` plus a case fold.
-
-    OpenAlex resolves the check character in either case, so folding it cannot
-    cost a lookup — and not folding it keys one person twice.
-    """
-    return normalize(orcid).lower()
-
-
 def looks_like_orcid(identifier: str) -> bool:
     """Whether ``identifier`` normalizes to something ORCID-shaped."""
     return bool(_ORCID_RE.match(normalize(identifier)))

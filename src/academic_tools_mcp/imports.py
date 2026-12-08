@@ -120,7 +120,7 @@ def _carry_sections(
     """
     papers.rekey_sections(src_namespace, src_stem, dst_namespace, dst_canonical)
     if outcome == "moved":
-        cache.invalidate(src_namespace, "sections", stems.sections_key_for_stem(src_stem))
+        cache.invalidate(src_namespace, "sections", src_stem)
 
 
 def _place(path: Path, target: Path, outcome: RefileOutcome) -> bool:

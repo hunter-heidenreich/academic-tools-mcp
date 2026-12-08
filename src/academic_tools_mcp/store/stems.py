@@ -104,28 +104,14 @@ def migrate_legacy_stems() -> int:
     return moved
 
 
-def sections_key(canonical: str) -> str:
-    """Cache key for section index JSON.
-
-    Deliberately ``safe_stem`` itself rather than a hash of its own: the key has to
-    agree with the markdown filename beside it, so a stem recovered off disk can be
-    traded for the index describing it.
-    """
-    return safe_stem(canonical)
-
-
-def sections_key_for_stem(stem: str) -> str:
-    """The sections key for a paper already named by ``stem`` on disk.
-
-    The identity: a stored stem is already ``safe_stem`` output, which is not
-    idempotent, so re-sanitizing would encode its own escapes and key an entry
-    nobody wrote.
-    """
-    return stem
+# Cache key for section index JSON — deliberately ``safe_stem`` itself so the key
+# agrees with the markdown filename beside it (a stem recovered off disk is already
+# ``safe_stem`` output and is used as-is without re-sanitizing).
+sections_key = safe_stem
 
 
 def markdown_path_for_stem(namespace: str, stem: str) -> Path:
-    """Markdown path for a stem already on disk; as-is, per :func:`sections_key_for_stem`."""
+    """Markdown path for a stem already on disk (used as-is without re-sanitizing)."""
     return cache.cache_dir(namespace, "markdown") / (stem + ".md")
 
 

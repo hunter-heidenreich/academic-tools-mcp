@@ -323,7 +323,7 @@ async def _fetch_collection(collection_id: str, *, force_refresh: bool) -> dict[
             return _parse_error_dict()
         return {"records": records}
 
-    return await cache.negative_cached_lookup(
+    return await cache.cached_lookup(
         single_flight=_single_flight,
         namespace=NAMESPACE,
         entity="collections",
