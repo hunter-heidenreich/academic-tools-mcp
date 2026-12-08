@@ -9,17 +9,24 @@ from typing import Annotated, Any
 from pydantic import Field
 
 from ..app import (
-    ARXIV_ID,
     FORCE_REFRESH,
     READ_ONLY_NETWORK_ANNOTATIONS,
     enrich_error,
     is_openalex_traded_id,
     mcp,
     openalex_arxiv_id,
+    openalex_refresh_needed,
     resolve_paper_identifier,
 )
 from ..providers import arxiv, openalex, paperswithcode
 from ..util import doinorm
+
+ARXIV_ID = Annotated[
+    str,
+    Field(
+        description="arXiv ID (bare, arXiv:, or URL), or a DOI/PMID/PMCID/OpenAlex work ID resolved to arXiv via OpenAlex."
+    ),
+]
 
 PWC_PAGE = Annotated[
     int,
@@ -88,7 +95,9 @@ async def _resolve_to_arxiv_id(
     if doinorm.looks_like_doi(routed) or openalex.is_work_id(routed):
         work = await openalex.get_work(
             routed,
-            force_refresh=force_refresh and not (was_non_doi and openalex.is_work_id(routed)),
+            force_refresh=openalex_refresh_needed(
+                routed, was_non_doi=was_non_doi, force_refresh=force_refresh
+            ),
         )
         if "error" in work:
             if work.get("not_found") is True:
