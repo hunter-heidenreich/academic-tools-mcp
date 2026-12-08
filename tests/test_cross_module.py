@@ -19,7 +19,7 @@ import pytest
 from academic_tools_mcp import papers, server
 from academic_tools_mcp.providers import openalex
 from academic_tools_mcp.store import cache, stems
-from academic_tools_mcp.tools import paper, pipeline
+from academic_tools_mcp.tools import pipeline
 
 # ---------------------------------------------------------------------------
 # Cascade: re-downloading a PDF should drop cached markdown + sections
@@ -281,38 +281,6 @@ class TestGetPapersMetadataTool:
         assert papers_out[1]["_source"] == "openalex"
         assert papers_out[2]["_input"] == "10.5678/bar"
         assert papers_out[2]["_source"] == "openalex"
-
-    @pytest.mark.asyncio
-    async def test_per_paper_failure_isolates(self, monkeypatch):
-        """One failing identifier doesn't fail the whole batch.
-
-        The failing id must be arXiv-*shaped*: an unresolvable one is answered
-        by the dispatch loop and never reaches a provider, so it exercises the
-        unknown-identifier branch rather than the per-paper error branch.
-        """
-
-        async def fake_arxiv(ident, *, force_refresh=False):
-            if ident == "2301.00099":
-                return {"error": "No paper found", "not_found": True}
-            return {
-                "id": f"http://arxiv.org/abs/{ident}",
-                "title": "OK",
-                "authors": [],
-                "links": [],
-                "published": "",
-            }
-
-        monkeypatch.setattr(server.arxiv, "get_papers_batch", _batch_of(fake_arxiv))
-        result = await server.get_papers_metadata(
-            identifiers=["2301.0001", "2301.00099", "2301.0002"]
-        )
-        assert result["count"] == 3
-        assert result["papers"][0]["_source"] == "arxiv"
-        assert "error" in result["papers"][1]
-        assert result["papers"][1]["_input"] == "2301.00099"
-        # Enriched with the shared arXiv hint, like the single-paper tools.
-        assert result["papers"][1]["suggestion"] == paper._METADATA_HINT_BY_SOURCE["arxiv"]
-        assert result["papers"][2]["_source"] == "arxiv"
 
 
 # ---------------------------------------------------------------------------

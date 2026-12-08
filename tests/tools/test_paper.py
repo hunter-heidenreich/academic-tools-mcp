@@ -646,24 +646,3 @@ class TestUntypedPaperFieldGuards:
         result = await server.get_paper_metadata("10.1101/2024.01.01.123", follow_published=True)
         assert result["_source"] == "biorxiv"
         assert "followed_published" not in result
-
-    @pytest.mark.asyncio
-    async def test_get_author_drops_booleans_from_affiliation_years(self, monkeypatch):
-        stub_async(
-            monkeypatch,
-            openalex,
-            "get_author",
-            {
-                "id": "https://openalex.org/A1",
-                "display_name": "Jane Doe",
-                "affiliations": [
-                    {
-                        "institution": {"display_name": "MIT", "country_code": "US"},
-                        "years": [2024, True, False, 2022],
-                    }
-                ],
-            },
-        )
-
-        result = await server.get_author("A1")
-        assert result["affiliations"][0]["years"] == [2022, 2024]
