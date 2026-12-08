@@ -34,16 +34,13 @@ from ..util import doinorm
 from ..util.jsonshape import dict_list, unwrap_first
 from .formatting import (
     authors_envelope,
-    format_arxiv_metadata,
     format_author_profile,
-    format_biorxiv_metadata,
     format_crossref_authors,
     format_crossref_metadata,
     format_institution_profile,
     format_metadata_by_source,
     format_openalex_authors,
-    format_openalex_via_arxiv,
-    format_openalex_via_biorxiv,
+    format_openalex_via_preprint,
 )
 
 PREPRINT_ID = Annotated[
@@ -79,23 +76,6 @@ AUTHORS_PAGE_SIZE = Annotated[
 ]
 
 
-def _canonical_for_source(source: routing.MetadataSource | None, identifier: str) -> str | None:
-    """The provider's canonical form of ``identifier``, echoed as ``_canonical_id``."""
-    if source == "arxiv":
-        return arxiv.canonical_arxiv_id(identifier)
-    if source == "biorxiv":
-        return biorxiv.canonical_key(identifier)
-    if source == "acl_anthology":
-        return acl.canonical_key(identifier)
-    if source == "openalex":
-        return (
-            openalex.canonical_work_id(identifier)
-            if openalex.is_work_id(identifier)
-            else openalex.canonical_doi(identifier)
-        )
-    return None
-
-
 def _unknown_identifier_error(identifier: str) -> dict[str, Any]:
     """Return an error dict for identifiers that don't resolve to any provider."""
     return {
@@ -125,6 +105,28 @@ _BIBTEX_GENERATORS: dict[routing.MetadataSource, Callable[[dict[str, Any]], str]
 }
 
 
+async def _fetch_resolved(
+    source: routing.MetadataSource,
+    canonical_id: str,
+    routed: str,
+    *,
+    force_refresh: bool,
+    oa_refresh: bool,
+) -> tuple[routing.MetadataSource, str, dict[str, Any]]:
+    """Fetch a raw provider object for an already-routed ``(source, canonical_id)``."""
+    if source in ("arxiv", "biorxiv"):
+        fetcher = arxiv.get_paper if source == "arxiv" else biorxiv.get_paper
+        obj = await fetcher(routed, force_refresh=force_refresh)
+        source, obj = await _openalex_outage_fallback(
+            source, canonical_id, obj, force_refresh=force_refresh
+        )
+    elif source == "acl_anthology":
+        obj = await acl.get_paper(routed, force_refresh=force_refresh)
+    else:
+        obj = await openalex.get_work(routed, force_refresh=oa_refresh)
+    return source, canonical_id, obj
+
+
 async def _fetch_source(
     identifier: str, *, force_refresh: bool = False
 ) -> tuple[routing.MetadataSource | None, str | None, dict[str, Any]]:
@@ -144,31 +146,14 @@ async def _fetch_source(
     if pmid_error is not None:
         return None, None, pmid_error
 
-    source = routing.resolve_metadata_source(routed)
-    canonical_id = _canonical_for_source(source, routed)
-    if source in ("arxiv", "biorxiv"):
-        fetcher = arxiv.get_paper if source == "arxiv" else biorxiv.get_paper
-        lookup_id = (
-            _arxiv_datacite_doi(canonical_id)
-            if source == "arxiv" and canonical_id
-            else canonical_id
-        )
-        obj = await fetcher(routed, force_refresh=force_refresh)
-        work, oa_retryable = await _openalex_outage_fallback(
-            lookup_id, obj, force_refresh=force_refresh
-        )
-        if work is not None:
-            return "openalex", canonical_id, {**work, f"{source}_unavailable": True}
-        if oa_retryable:
-            obj = {**obj, "openalex_fallback_retryable": True}
-    elif source == "acl_anthology":
-        obj = await acl.get_paper(routed, force_refresh=force_refresh)
-    elif source == "openalex":
-        oa_refresh = openalex_refresh_needed(identifier, routed, force_refresh=force_refresh)
-        obj = await openalex.get_work(routed, force_refresh=oa_refresh)
-    else:
+    source, canonical_id = routing.resolve_metadata(routed)
+    if source is None or canonical_id is None:
         return None, None, _unknown_identifier_error(routed)
-    return source, canonical_id, obj
+
+    oa_refresh = openalex_refresh_needed(identifier, routed, force_refresh=force_refresh)
+    return await _fetch_resolved(
+        source, canonical_id, routed, force_refresh=force_refresh, oa_refresh=oa_refresh
+    )
 
 
 def _arxiv_published_doi(paper: dict[str, Any]) -> str | None:
@@ -195,7 +180,7 @@ async def _follow_published(
         return journal(work, openalex.canonical_doi(published_doi))
     # Not indexed yet: fall back to the preprint — the agent asked for the best
     # version, not a failure.
-    result = preprint()
+    result = {**preprint(), "followed_published": False}
     if work.get("retryable") is True:
         result["published_lookup_retryable"] = True
     return result
@@ -250,15 +235,26 @@ def _arxiv_datacite_doi(arxiv_id: str) -> str:
 
 
 async def _openalex_outage_fallback(
-    lookup_id: str | None, obj: dict[str, Any], *, force_refresh: bool
-) -> tuple[dict[str, Any] | None, bool]:
-    """OpenAlex's work when a preprint provider fails transiently, and whether OpenAlex failed transiently."""
+    source: routing.MetadataSource,
+    canonical_id: str,
+    obj: dict[str, Any],
+    *,
+    force_refresh: bool,
+) -> tuple[routing.MetadataSource, dict[str, Any]]:
+    """Fall back to OpenAlex when a preprint provider fails transiently.
+
+    Returns ``("openalex", tagged_work)`` on a hit, else ``(source, obj)`` with
+    ``openalex_fallback_retryable: True`` when OpenAlex also failed transiently.
+    """
+    lookup_id = _arxiv_datacite_doi(canonical_id) if source == "arxiv" else canonical_id
     if not (lookup_id and _is_upstream_transient(obj)):
-        return None, False
+        return source, obj
     work = await openalex.get_work(lookup_id, force_refresh=force_refresh)
     if "error" not in work:
-        return work, False
-    return None, work.get("retryable") is True
+        return "openalex", {**work, f"{source}_unavailable": True}
+    if work.get("retryable") is True:
+        return source, {**obj, "openalex_fallback_retryable": True}
+    return source, obj
 
 
 def _flag_fallback(result: dict[str, Any], obj: dict[str, Any]) -> dict[str, Any]:
@@ -344,34 +340,27 @@ async def get_paper_metadata(
     if source is None:
         return obj  # unknown-identifier error
 
-    if (
-        follow_published
-        and source == "biorxiv"
-        and "error" not in obj
-        and isinstance(published_doi := obj.get("published_doi"), str)
-        and published_doi
-    ):
-        return await _follow_published(
-            published_doi,
-            journal=lambda work, doi: format_openalex_via_biorxiv(work, obj.get("doi"), doi),
-            preprint=lambda: format_biorxiv_metadata(obj, canonical_id, followed_published=False),
-            force_refresh=force_refresh,
-        )
-
-    if (
-        follow_published
-        and source == "arxiv"
-        and "error" not in obj
-        and (published_doi := _arxiv_published_doi(obj))
-    ):
-        return await _follow_published(
-            published_doi,
-            journal=lambda work, doi: format_openalex_via_arxiv(
-                work, arxiv.id_from_entry(obj), doi
-            ),
-            preprint=lambda: format_arxiv_metadata(obj, canonical_id, followed_published=False),
-            force_refresh=force_refresh,
-        )
+    if follow_published and source in ("biorxiv", "arxiv") and "error" not in obj:
+        if source == "biorxiv":
+            raw_doi = obj.get("published_doi")
+            published_doi = raw_doi if isinstance(raw_doi, str) and raw_doi else None
+            preprint_key, preprint_val = "preprint_doi", obj.get("doi")
+        else:
+            published_doi = _arxiv_published_doi(obj)
+            preprint_key, preprint_val = "preprint_arxiv_id", arxiv.id_from_entry(obj)
+        if published_doi is not None:
+            return await _follow_published(
+                published_doi,
+                journal=lambda work, doi: format_openalex_via_preprint(
+                    work,
+                    doi,
+                    source=f"openalex_via_{source}",
+                    preprint_key=preprint_key,
+                    preprint=preprint_val,
+                ),
+                preprint=lambda: format_metadata_by_source(source, obj, canonical_id),
+                force_refresh=force_refresh,
+            )
 
     return await _finish_paper_dispatch(
         source,
@@ -530,16 +519,19 @@ async def get_papers_metadata(
 
     singleton_sem = asyncio.Semaphore(2)
 
-    async def _singleton_one(slot: int, routed: str, ident: str) -> None:
+    async def _singleton_one(
+        slot: int,
+        source: routing.MetadataSource,
+        canonical: str,
+        routed: str,
+        ident: str,
+    ) -> None:
         async with singleton_sem:
             sub_refresh = force_refresh and not openalex.is_work_id(routed)
-            source, canonical, obj = await _fetch_source(routed, force_refresh=sub_refresh)
-        if source is None:
-            # Unreachable: the loop routes only bioRxiv/ACL/DOI-less OpenAlex here.
-            # Guards the hint lookup against a None key regardless.
-            results[slot] = {"_input": ident, **obj}
-            return
-        results[slot] = _format_slot(source, canonical, obj, ident)
+            final_source, final_canonical, obj = await _fetch_resolved(
+                source, canonical, routed, force_refresh=sub_refresh, oa_refresh=sub_refresh
+            )
+        results[slot] = _format_slot(final_source, final_canonical, obj, ident)
 
     prebatched_idents = await prebatch_openalex_trades(identifiers, force_refresh=force_refresh)
 
@@ -559,7 +551,7 @@ async def get_papers_metadata(
         if pmid_error is not None:
             results[i] = {"_input": ident, **pmid_error}
             continue
-        source = routing.resolve_metadata_source(routed)
+        source, canonical = routing.resolve_metadata(routed)
         plan = (
             by_source.get(source)
             if source is not None and not openalex.is_work_id(routed)
@@ -567,8 +559,10 @@ async def get_papers_metadata(
         )
         if plan is not None:
             plan.pending.append((i, routed, ident))
-        elif source in ("biorxiv", "acl_anthology", "openalex"):
-            singleton_tasks.append(asyncio.create_task(_singleton_one(i, routed, ident)))
+        elif source in ("biorxiv", "acl_anthology", "openalex") and canonical is not None:
+            singleton_tasks.append(
+                asyncio.create_task(_singleton_one(i, source, canonical, routed, ident))
+            )
         else:
             results[i] = {"_input": ident, **_unknown_identifier_error(ident)}
 
@@ -593,16 +587,10 @@ async def get_papers_metadata(
                 slot: int, canonical: str, ident: str, err: dict[str, Any]
             ) -> None:
                 async with singleton_sem:
-                    work, oa_retryable = await _openalex_outage_fallback(
-                        _arxiv_datacite_doi(canonical), err, force_refresh=force_refresh
+                    final_source, entry = await _openalex_outage_fallback(
+                        "arxiv", canonical, err, force_refresh=force_refresh
                     )
-                if work is not None:
-                    results[slot] = _format_slot(
-                        "openalex", canonical, {**work, "arxiv_unavailable": True}, ident
-                    )
-                    return
-                entry = {**err, "openalex_fallback_retryable": True} if oa_retryable else err
-                results[slot] = _format_slot("arxiv", canonical, entry, ident)
+                results[slot] = _format_slot(final_source, canonical, entry, ident)
 
             await asyncio.gather(
                 *(

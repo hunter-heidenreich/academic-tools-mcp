@@ -49,17 +49,15 @@ def _first_author_name(paper: dict[str, Any]) -> str | None:
 
 
 def _crossref_first_author(authors: list[dict[str, Any]]) -> str | None:
-    """The first Crossref author's name, falling back to a consortium ``name``.
-
-    Values are ``isinstance``-checked and non-empty-checked: the rows arrive verbatim.
-    """
-    for a in authors:
-        name_parts = [p for raw in (a.get("given"), a.get("family")) if (p := non_empty_str(raw))]
-        if name_parts:
-            return " ".join(name_parts)
-        if org := non_empty_str(a.get("name")):
-            return org
-    return None
+    """The first Crossref author's name, falling back to a given-only or consortium name."""
+    return next(
+        (
+            name
+            for a in authors
+            if (name := crossref.author_name(a) or non_empty_str(a.get("given")))
+        ),
+        None,
+    )
 
 
 def _published_year(paper: dict[str, Any]) -> int | None:

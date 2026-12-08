@@ -28,26 +28,12 @@ class TestPaperFormatting:
             == "u"
         )
 
-    def test_format_arxiv_and_biorxiv_followed_published_flag(self) -> None:
+    def test_format_arxiv_omits_followed_published(self) -> None:
         arxiv_meta = formatting.format_arxiv_metadata(
             {"id": "http://arxiv.org/abs/1706.03762v1", "title": "Attention"},
             "1706.03762",
         )
         assert "followed_published" not in arxiv_meta
-
-        arxiv_followed = formatting.format_arxiv_metadata(
-            {"id": "http://arxiv.org/abs/1706.03762v1", "title": "Attention"},
-            "1706.03762",
-            followed_published=False,
-        )
-        assert arxiv_followed["followed_published"] is False
-
-        bio_followed = formatting.format_biorxiv_metadata(
-            {"doi": "10.1101/2020.01.01.123456", "title": "Preprint"},
-            "10.1101/2020.01.01.123456",
-            followed_published=False,
-        )
-        assert bio_followed["followed_published"] is False
 
     def test_format_openalex_and_crossref_share_metadata_key_set(self) -> None:
         oa_meta = formatting.format_openalex_metadata(
@@ -60,20 +46,24 @@ class TestPaperFormatting:
         )
         assert set(oa_meta.keys()) == set(cr_meta.keys())
 
-    def test_format_openalex_via_biorxiv_and_arxiv(self) -> None:
-        via_bio = formatting.format_openalex_via_biorxiv(
+    def test_format_openalex_via_preprint(self) -> None:
+        via_bio = formatting.format_openalex_via_preprint(
             {"title": "Journal", "doi": "https://doi.org/10.1038/j"},
-            "10.1101/2020.01.01.123456",
             "10.1038/j",
+            source="openalex_via_biorxiv",
+            preprint_key="preprint_doi",
+            preprint="10.1101/2020.01.01.123456",
         )
         assert via_bio["_source"] == "openalex_via_biorxiv"
         assert via_bio["preprint_doi"] == "10.1101/2020.01.01.123456"
         assert via_bio["followed_published"] is True
 
-        via_arxiv = formatting.format_openalex_via_arxiv(
+        via_arxiv = formatting.format_openalex_via_preprint(
             {"title": "Journal", "doi": "https://doi.org/10.1038/j"},
-            "1706.03762",
             "10.1038/j",
+            source="openalex_via_arxiv",
+            preprint_key="preprint_arxiv_id",
+            preprint="1706.03762",
         )
         assert via_arxiv["_source"] == "openalex_via_arxiv"
         assert via_arxiv["preprint_arxiv_id"] == "1706.03762"

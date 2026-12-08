@@ -93,43 +93,25 @@ _ACL_KEYS = (
 )
 
 
-def format_arxiv_metadata(
-    paper: dict[str, Any],
-    canonical_id: str | None,
-    *,
-    followed_published: bool | None = None,
-) -> dict[str, Any]:
+def format_arxiv_metadata(paper: dict[str, Any], canonical_id: str | None) -> dict[str, Any]:
     """Shape an arXiv entry into the ``get_paper_metadata`` response envelope."""
-    result: dict[str, Any] = {
+    return {
         "_source": "arxiv",
         "_canonical_id": canonical_id,
         "arxiv_id": arxiv.id_from_entry(paper),
         **_pick(paper, _ARXIV_KEYS),
         "pdf_url": arxiv_pdf_url(paper),
     }
-    # Absent unless a chain was attempted, so the default shape is unchanged.
-    if followed_published is not None:
-        result["followed_published"] = followed_published
-    return result
 
 
-def format_biorxiv_metadata(
-    paper: dict[str, Any],
-    canonical_id: str | None,
-    *,
-    followed_published: bool | None = None,
-) -> dict[str, Any]:
+def format_biorxiv_metadata(paper: dict[str, Any], canonical_id: str | None) -> dict[str, Any]:
     """Shape a bioRxiv/medRxiv record into the ``get_paper_metadata`` response envelope."""
-    result: dict[str, Any] = {
+    return {
         "_source": "biorxiv",
         "_canonical_id": canonical_id,
         **_pick(paper, _BIORXIV_KEYS),
         "funding": dict_list(paper.get("funding")),
     }
-    # Absent unless a chain was attempted, so the default shape is unchanged.
-    if followed_published is not None:
-        result["followed_published"] = followed_published
-    return result
 
 
 def format_acl_metadata(paper: dict[str, Any], canonical_id: str | None) -> dict[str, Any]:
@@ -171,42 +153,12 @@ def format_openalex_via_preprint(
     preprint_key: str,
     preprint: Any,
 ) -> dict[str, Any]:
-    """The journal work a ``follow_published`` chain reached, tagged with its preprint.
-
-    The two wrappers below keep the per-source names, since ``_source`` and the
-    preprint key differ together and a caller reads them as a pair.
-    """
+    """The journal work a ``follow_published`` chain reached, tagged with its preprint."""
     base = format_openalex_metadata(work, journal_canonical)
     base["_source"] = source
     base[preprint_key] = preprint
     base["followed_published"] = True  # symmetric with the False on fall-through
     return base
-
-
-def format_openalex_via_biorxiv(
-    work: dict[str, Any], preprint_doi: str | None, journal_canonical: str
-) -> dict[str, Any]:
-    """Shape an OpenAlex journal work reached from a bioRxiv/medRxiv preprint."""
-    return format_openalex_via_preprint(
-        work,
-        journal_canonical,
-        source="openalex_via_biorxiv",
-        preprint_key="preprint_doi",
-        preprint=preprint_doi,
-    )
-
-
-def format_openalex_via_arxiv(
-    work: dict[str, Any], preprint_arxiv_id: str, journal_canonical: str
-) -> dict[str, Any]:
-    """Shape an OpenAlex journal work reached from an arXiv preprint."""
-    return format_openalex_via_preprint(
-        work,
-        journal_canonical,
-        source="openalex_via_arxiv",
-        preprint_key="preprint_arxiv_id",
-        preprint=preprint_arxiv_id,
-    )
 
 
 def format_crossref_metadata(work: dict[str, Any], canonical_id: str | None) -> dict[str, Any]:
