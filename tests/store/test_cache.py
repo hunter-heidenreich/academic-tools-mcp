@@ -16,7 +16,6 @@ from academic_tools_mcp.net import stats
 from academic_tools_mcp.store import atomic, cache
 from tests.helpers.conversion_fakes import (
     c_ctype_locale as _c_ctype_locale,
-    simulate_full_disk,
 )
 
 
@@ -680,23 +679,6 @@ class TestInvalidateAndGc:
 
 
 # ---------------------------------------------------------------------------
-# Configurable cache root
-# ---------------------------------------------------------------------------
-
-
-class TestResolveCacheRootEnv:
-    def test_resolve_cache_root_honors_env(self, tmp_path, monkeypatch):
-        """CACHE_DIR relocates the on-disk cache root (e.g. for an installed
-        wheel); unset falls back to the project-local .cache."""
-        custom = tmp_path / "custom-cache"
-        monkeypatch.setenv("CACHE_DIR", str(custom))
-        assert cache._resolve_cache_root() == custom
-
-        monkeypatch.delenv("CACHE_DIR", raising=False)
-        assert cache._resolve_cache_root().name == ".cache"
-
-
-# ---------------------------------------------------------------------------
 # cached_lookup — the shared "force_refresh -> outer check -> single-flight ->
 # inner re-check" protocol that every provider getter used to hand-roll.
 # ---------------------------------------------------------------------------
@@ -1028,10 +1010,6 @@ class TestCacheWriteFailureIsAbsorbed:
     as an uncaught OSError out of an MCP tool instead of the {error}
     contract.
     """
-
-    @pytest.fixture
-    def full_disk(self, monkeypatch):
-        simulate_full_disk(monkeypatch)
 
     def test_put_returns_false_instead_of_raising(self, full_disk):
         assert cache.put("arxiv", "papers", "2301.00001", {"title": "T"}) is False

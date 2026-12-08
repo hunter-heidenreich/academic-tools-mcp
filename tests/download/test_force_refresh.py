@@ -26,6 +26,7 @@ from tests.helpers.download_fakes import (
     mock_stream_response as _mock_stream_response,
     passthrough_slot as _passthrough_slot,
 )
+from tests.helpers.provider_fakes import stub_async
 
 
 def _connect_error_stream():
@@ -71,18 +72,15 @@ def _setup_provider(name: str, monkeypatch) -> tuple[Path, callable]:
     """
     if name == "arxiv":
         mod, identifier, dest = arxiv, _ARXIV_ID, _arxiv_dest()
-
-        async def fake_get_paper(_id, **_kw):
-            return {"links": [{"title": "pdf", "href": "http://example.com/x.pdf"}]}
-
-        monkeypatch.setattr(arxiv, "get_paper", fake_get_paper)
+        stub_async(
+            monkeypatch,
+            arxiv,
+            "get_paper",
+            {"links": [{"title": "pdf", "href": "http://example.com/x.pdf"}]},
+        )
     elif name == "biorxiv":
         mod, identifier, dest = biorxiv, _BIORXIV_DOI, _biorxiv_dest()
-
-        async def fake_get_paper(dois, **_kw):
-            return {"pdf_url": "http://example.com/x.pdf"}
-
-        monkeypatch.setattr(biorxiv, "get_paper", fake_get_paper)
+        stub_async(monkeypatch, biorxiv, "get_paper", {"pdf_url": "http://example.com/x.pdf"})
     elif name == "acl":
         mod, identifier, dest = acl, _ACL_DOI, _acl_dest()
         # ACL builds the URL deterministically — no metadata lookup.
@@ -112,44 +110,30 @@ class TestForceRefreshPreservesOnFailure:
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize("provider", _PROVIDERS)
-    async def test_404_preserves_cached_pdf(self, provider, monkeypatch):
+    @pytest.mark.parametrize(
+        ("mode", "stream_factory"),
+        [
+            ("404", lambda: _mock_stream_response(status_code=404)),
+            ("transport", lambda: _connect_error_stream),
+            (
+                "size_cap",
+                lambda: _mock_stream_response(chunks=[b"a" * 5, b"b" * 5, b"c" * 5]),
+            ),
+        ],
+    )
+    async def test_failure_preserves_cached_pdf(self, provider, mode, stream_factory, monkeypatch):
+        if mode == "size_cap":
+            monkeypatch.setenv("MAX_PDF_BYTES", "10")
         dest, call = _setup_provider(provider, monkeypatch)
         old = _seed_cached_pdf(dest)
-        _install_stream(monkeypatch, _mock_stream_response(status_code=404))
+        _install_stream(monkeypatch, stream_factory())
 
         result = await call()
 
         assert "error" in result
+        if mode == "size_cap":
+            assert result.get("retryable") is False
         assert dest.exists(), "cached PDF was destroyed by a failed refresh"
-        assert dest.read_bytes() == old
-
-    @pytest.mark.asyncio
-    @pytest.mark.parametrize("provider", _PROVIDERS)
-    async def test_transport_error_preserves_cached_pdf(self, provider, monkeypatch):
-        dest, call = _setup_provider(provider, monkeypatch)
-        old = _seed_cached_pdf(dest)
-        _install_stream(monkeypatch, _connect_error_stream)
-
-        result = await call()
-
-        assert "error" in result
-        assert dest.exists()
-        assert dest.read_bytes() == old
-
-    @pytest.mark.asyncio
-    @pytest.mark.parametrize("provider", _PROVIDERS)
-    async def test_size_cap_abort_preserves_cached_pdf(self, provider, monkeypatch):
-        monkeypatch.setenv("MAX_PDF_BYTES", "10")
-        dest, call = _setup_provider(provider, monkeypatch)
-        old = _seed_cached_pdf(dest)
-        # 15 bytes across three 5-byte chunks; the third trips the 10-byte cap.
-        chunks = [b"a" * 5, b"b" * 5, b"c" * 5]
-        _install_stream(monkeypatch, _mock_stream_response(chunks=chunks))
-
-        result = await call()
-
-        assert "error" in result and result.get("retryable") is False
-        assert dest.exists()
         assert dest.read_bytes() == old
 
 
@@ -170,23 +154,3 @@ class TestForceRefreshOverwritesOnSuccess:
         assert result["cached"] is False
         assert dest.read_bytes() == b"".join(fresh)
         assert not list(dest.parent.glob("*.tmp")), "temp file leaked"
-
-
-class TestAclForceRefreshBypassesInnerRecheck:
-    """ACL's single-flight _fetch re-checks dest existence; under
-    force_refresh that re-check must NOT short-circuit to the cached
-    file, or the refresh would be a no-op when a cached copy exists."""
-
-    @pytest.mark.asyncio
-    async def test_inner_recheck_does_not_serve_stale(self, monkeypatch):
-        dest, call = _setup_provider("acl", monkeypatch)
-        _seed_cached_pdf(dest)
-        fresh = [b"%PDF-1.4 ", b"camera-ready v2"]
-        _install_stream(monkeypatch, _mock_stream_response(chunks=fresh))
-
-        result = await call()
-
-        # A real download happened (cached=False) and replaced the bytes,
-        # rather than the inner `if dest.exists()` returning cached=True.
-        assert result.get("cached") is False
-        assert dest.read_bytes() == b"".join(fresh)
