@@ -121,3 +121,17 @@ def stub_async(
 
     monkeypatch.setattr(target, attr, _fake)
     return calls
+
+
+def stub_async_fail(
+    monkeypatch: pytest.MonkeyPatch,
+    target: object,
+    attr: str,
+    message: str = "unexpected call",
+) -> None:
+    """Replace ``target.<attr>`` with an async stub that fails the test if called."""
+
+    async def _boom(*_args: Any, **_kwargs: Any) -> Any:
+        raise AssertionError(message)
+
+    monkeypatch.setattr(target, attr, _boom)

@@ -97,3 +97,26 @@ def spawning(proc_cls):
         return proc_cls()
 
     return _spawn
+
+
+def hanging_proc(*, pid: int = 424242, wait_delay: float = 0.0):
+    """A subprocess stand-in whose ``communicate()`` hangs until cancelled/timed out."""
+    import asyncio
+
+    class HangingProc:
+        def __init__(self):
+            self.pid = pid
+            self.returncode = None
+            self.waited = False
+
+        async def communicate(self):
+            await asyncio.Future()
+
+        async def wait(self):
+            if wait_delay:
+                await asyncio.sleep(wait_delay)
+            self.waited = True
+            self.returncode = -9
+            return -9
+
+    return HangingProc

@@ -508,3 +508,27 @@ class TestMarkdownWriteFailure:
         assert result["retryable"] is True
         assert result["conversion_mode"] == "html"
         assert not md_path.exists()
+
+
+class TestSectionsSummary:
+    def test_missing_entry_returns_all_none(self):
+        assert papers.sections_summary("arxiv", "missing") == (None, None, None)
+
+    def test_returns_canonical_mode_and_summed_tokens(self):
+        cache.put(
+            "arxiv",
+            "sections",
+            stems.sections_key("2301.00001"),
+            {
+                "canonical_id": "2301.00001",
+                "conversion_mode": "html",
+                "sections": [{"approx_tokens": 100}, {"approx_tokens": 50}, "bad"],
+            },
+        )
+        stem = stems.safe_stem("2301.00001")
+        assert papers.sections_summary("arxiv", stem) == ("2301.00001", "html", 150)
+        assert papers.sections_summary("arxiv", stem, include_markdown_stats=False) == (
+            "2301.00001",
+            None,
+            None,
+        )

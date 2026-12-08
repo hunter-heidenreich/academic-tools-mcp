@@ -68,6 +68,22 @@ class TestFold:
         assert textnorm.fold("transformer") == "transformer"
 
 
+class TestStripMarkup:
+    @pytest.mark.parametrize(
+        ("raw", "expected"),
+        [
+            ("", ""),
+            ("plain text", "plain text"),
+            ("<jats:p>Hello &amp; <i>world</i></jats:p>", "Hello & world"),
+            ('<span class="searchmatch">foo</span>bar', "foo bar"),
+            ("  a  &lt;b&gt;  \n  c  ", "a <b> c"),
+            ("empty<>tag", "empty tag"),
+        ],
+    )
+    def test_strips_tags_unescapes_entities_and_collapses_whitespace(self, raw, expected):
+        assert textnorm.strip_markup(raw) == expected
+
+
 class TestFoldWithMap:
     def test_map_length_and_end_sentinel(self):
         folded, index_map = textnorm.fold_with_map("café")

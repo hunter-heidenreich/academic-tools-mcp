@@ -103,3 +103,21 @@ class TestBlockProperties:
         assert len(set(pipe_counts)) == 1, rendered
         assert pipe_counts[0] >= 2
         assert re.fullmatch(r"\|(?: --- \|)+", lines[1]), lines[1]
+
+
+class TestSharedBlockHelpers:
+    def test_descendants_stops_at_matches(self):
+        tree = ("root", [("wrap", [("hit", [("hit", [])]), ("other", [("hit", [])])])])
+        found = blocks.descendants(tree, lambda n: n[1], lambda n: n[0] == "hit")
+        assert len(found) == 2
+        assert found[0] == ("hit", [("hit", [])])
+
+    def test_heading_clamps_level_and_drops_blank(self):
+        assert blocks.heading(1, "Title") == "# Title"
+        assert blocks.heading(99, "Deep") == f"{'#' * blocks.DEEPEST_LEVEL} Deep"
+        assert blocks.heading(2, "") == ""
+
+    def test_join_blocks_drops_blank_and_adds_trailing_newline(self):
+        assert blocks.join_blocks([]) == ""
+        assert blocks.join_blocks(["", "  \n  "]) == ""
+        assert blocks.join_blocks(["# A", "   ", "para"]) == "# A\n\npara\n"

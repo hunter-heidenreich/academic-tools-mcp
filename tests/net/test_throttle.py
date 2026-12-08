@@ -895,3 +895,30 @@ class TestSubGapWiden:
         await gap.wait()
 
         assert time.monotonic() - started < 1.0
+
+
+class TestSubGapGet:
+    @pytest.mark.asyncio
+    async def test_waits_then_delegates_to_parent_throttle(self, monkeypatch):
+        parent = _make(min_gap_seconds=0.0)
+        gap = SubGap(parent, min_gap_seconds=0.0)
+        order: list[str] = []
+
+        orig_wait = gap.wait
+
+        async def _wait():
+            order.append("wait")
+            await orig_wait()
+
+        async def _get(client, url, *, metered=True, **kwargs):
+            order.append(f"get:{url}:metered={metered}:params={kwargs.get('params')}")
+            return "ok"
+
+        monkeypatch.setattr(gap, "wait", _wait)
+        monkeypatch.setattr(parent, "get", _get)
+
+        out = await gap.get(
+            client=None, url="https://example.org/q", metered=False, params={"q": "x"}
+        )
+        assert out == "ok"
+        assert order == ["wait", "get:https://example.org/q:metered=False:params={'q': 'x'}"]

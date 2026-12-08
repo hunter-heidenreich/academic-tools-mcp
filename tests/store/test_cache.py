@@ -1130,3 +1130,71 @@ class TestSurrogateInAProviderResponse:
             fetch=fetch,
         )
         assert result == self.SURROGATE
+
+
+class TestCoalesceNegativeAndBatch:
+    @pytest.mark.asyncio
+    async def test_negative_cached_lookup_short_circuits_and_force_refreshes(self):
+        from academic_tools_mcp.store import singleflight
+
+        sf = singleflight.SingleFlight()
+        calls = 0
+
+        async def fetch():
+            nonlocal calls
+            calls += 1
+            err = {"error": "missing", "not_found": True}
+            cache.put_negative("pmc", "jats", "k1", err, ttl_seconds=60.0)
+            return err
+
+        first = await cache.negative_cached_lookup(
+            single_flight=sf, namespace="pmc", entity="jats", canonical="k1", fetch=fetch
+        )
+        second = await cache.negative_cached_lookup(
+            single_flight=sf, namespace="pmc", entity="jats", canonical="k1", fetch=fetch
+        )
+        assert first == second == {"error": "missing", "not_found": True}
+        assert first is not second
+        assert calls == 1
+        assert stats.snapshot()["providers"].get("pmc", {}).get("cache_misses", 0) == 0
+
+        third = await cache.negative_cached_lookup(
+            single_flight=sf,
+            namespace="pmc",
+            entity="jats",
+            canonical="k1",
+            fetch=fetch,
+            force_refresh=True,
+        )
+        assert third == first
+        assert calls == 2
+
+    def test_partition_batch_splits_live_expired_invalid_negative_and_refresh(self):
+        import os
+
+        cache.put("openalex", "works", "live", {"ok": True})
+        cache.put("openalex", "works", "invalid", {"ok": False})
+        cache.put("openalex", "works", "expired", {"ok": True})
+        expired_path = cache._entry_path("openalex", "works", "expired")
+        old = expired_path.stat().st_mtime - 3600.0
+        os.utime(expired_path, (old, old))
+        cache.put_negative("openalex", "works", "neg", {"error": "404", "not_found": True})
+
+        keys = ["live", "invalid", "expired", "neg", "miss"]
+        resolved, misses = cache.partition_batch(
+            "openalex",
+            "works",
+            keys,
+            positive_ttl=60.0,
+            validate=lambda d: bool(d.get("ok")),
+        )
+        assert resolved == {"live": {"ok": True}, "neg": {"error": "404", "not_found": True}}
+        assert misses == ["invalid", "expired", "miss"]
+
+        resolved_refresh, misses_refresh = cache.partition_batch(
+            "openalex", "works", ["live", "neg"], positive_ttl=60.0, force_refresh=True
+        )
+        assert resolved_refresh == {}
+        assert misses_refresh == ["live", "neg"]
+        assert cache.get("openalex", "works", "live") is None
+        assert cache.get_negative("openalex", "works", "neg") is None
