@@ -1,4 +1,4 @@
-"""Tests for the Papers with Code tools in ``tools/catalog.py``.
+"""Tests for the Papers with Code tools in ``tools/paperswithcode.py``.
 
 The provider is patched at the module object, so these cover the tool layer only:
 slices, envelopes, suggestions and bounds.
@@ -13,6 +13,7 @@ import pytest
 from academic_tools_mcp import server
 from academic_tools_mcp.providers import openalex, paperswithcode
 from academic_tools_mcp.tools import paperswithcode as catalog
+from tests.helpers.provider_fakes import stub_async
 
 _RECORD: dict[str, Any] = {
     "pwc_id": "755",
@@ -74,17 +75,11 @@ _ROW = {
 
 @pytest.fixture(autouse=True)
 def _stub_openalex_work(monkeypatch):
-    async def _not_found(doi, *, force_refresh=False):
-        return {"error": "not found", "not_found": True}
-
-    monkeypatch.setattr(openalex, "get_work", _not_found)
+    stub_async(monkeypatch, openalex, "get_work", {"error": "not found", "not_found": True})
 
 
 def _patch_paper(monkeypatch, result):
-    async def fake(arxiv_id, *, force_refresh=False):
-        return dict(result)
-
-    monkeypatch.setattr(paperswithcode, "get_paper", fake)
+    return stub_async(monkeypatch, paperswithcode, "get_paper", result)
 
 
 class TestGetPaperCode:
@@ -157,30 +152,33 @@ class TestPagedTools:
     @pytest.mark.asyncio
     async def test_paper_evaluations_drop_the_redundant_paper_fields(self, monkeypatch):
         _patch_paper(monkeypatch, _RECORD)
-
-        async def fake(paper, *, page, page_size, force_refresh):
-            assert paper["pwc_id"] == "755"
-            return {"total_results": 3, "next_page": 2, "evaluations": [_ROW]}
-
-        monkeypatch.setattr(paperswithcode, "get_paper_evaluations", fake)
+        eval_calls = stub_async(
+            monkeypatch,
+            paperswithcode,
+            "get_paper_evaluations",
+            {"total_results": 3, "next_page": 2, "evaluations": [_ROW]},
+        )
 
         result = await server.get_paper_evaluations("1706.03762", page=1, page_size=1)
 
+        assert eval_calls[0][0][0]["pwc_id"] == "755"
         assert result["has_more"] is True and result["total_results"] == 3
         assert "paper_title" not in result["evaluations"][0]
         assert result["evaluations"][0]["benchmark"] == "WMT14"
 
     @pytest.mark.asyncio
     async def test_leaderboard_drops_the_redundant_benchmark_fields(self, monkeypatch):
-        async def fake(benchmark, *, page, page_size, is_open, force_refresh):
-            return {
+        stub_async(
+            monkeypatch,
+            paperswithcode,
+            "get_leaderboard",
+            {
                 "benchmark": {"name": "WMT14"},
                 "total_results": None,
                 "next_page": None,
                 "evaluations": [_ROW],
-            }
-
-        monkeypatch.setattr(paperswithcode, "get_leaderboard", fake)
+            },
+        )
 
         result = await server.get_benchmark_leaderboard("wmt14")
 
@@ -190,10 +188,12 @@ class TestPagedTools:
 
     @pytest.mark.asyncio
     async def test_search_envelope(self, monkeypatch):
-        async def fake(query, **kwargs):
-            return {"next_page": 2, "results": [{"title": "Hit"}]}
-
-        monkeypatch.setattr(paperswithcode, "search", fake)
+        stub_async(
+            monkeypatch,
+            paperswithcode,
+            "search",
+            {"next_page": 2, "results": [{"title": "Hit"}]},
+        )
 
         result = await server.search_paperswithcode("attention")
 
@@ -206,10 +206,7 @@ class TestPagedTools:
 
     @pytest.mark.asyncio
     async def test_task_not_found_suggests_the_catalog(self, monkeypatch):
-        async def fake(task, *, force_refresh=False):
-            return {"error": "none", "not_found": True}
-
-        monkeypatch.setattr(paperswithcode, "get_task", fake)
+        stub_async(monkeypatch, paperswithcode, "get_task", {"error": "none", "not_found": True})
 
         result = await server.get_pwc_task("nope")
 
@@ -261,61 +258,50 @@ class TestCatalogForceRefreshThreading:
     still read `pwc_id` out of a stale record.
     """
 
-    @staticmethod
-    def _record_flag(monkeypatch, seen):
-        async def fake(arxiv_id, *, force_refresh=False):
-            seen.append(force_refresh)
-            return dict(_RECORD)
-
-        monkeypatch.setattr(paperswithcode, "get_paper", fake)
-
     @pytest.mark.asyncio
     @pytest.mark.parametrize("flag", [True, False])
     async def test_paper_tools_thread_the_flag(self, monkeypatch, flag):
-        seen: list[bool] = []
-        self._record_flag(monkeypatch, seen)
+        calls = _patch_paper(monkeypatch, _RECORD)
 
         await server.get_paper_code("1706.03762", force_refresh=flag)
         await server.get_paper_catalog("1706.03762", force_refresh=flag)
 
-        assert seen == [flag, flag]
+        assert [kw["force_refresh"] for _, kw in calls] == [flag, flag]
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize("flag", [True, False])
     async def test_evaluations_threads_it_to_both_calls(self, monkeypatch, flag):
-        seen: list[bool] = []
-        self._record_flag(monkeypatch, seen)
-        page_flags: list[bool] = []
-
-        async def fake(paper, *, page, page_size, force_refresh):
-            page_flags.append(force_refresh)
-            return {"total_results": 1, "next_page": None, "evaluations": []}
-
-        monkeypatch.setattr(paperswithcode, "get_paper_evaluations", fake)
+        paper_calls = _patch_paper(monkeypatch, _RECORD)
+        eval_calls = stub_async(
+            monkeypatch,
+            paperswithcode,
+            "get_paper_evaluations",
+            {"total_results": 1, "next_page": None, "evaluations": []},
+        )
 
         await server.get_paper_evaluations("1706.03762", force_refresh=flag)
 
-        assert seen == [flag] and page_flags == [flag]
+        assert [kw["force_refresh"] for _, kw in paper_calls] == [flag]
+        assert [kw["force_refresh"] for _, kw in eval_calls] == [flag]
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize("flag", [True, False])
     async def test_leaderboard_threads_the_flag(self, monkeypatch, flag):
-        seen: list[bool] = []
-
-        async def fake(benchmark, *, page, page_size, is_open, force_refresh):
-            seen.append(force_refresh)
-            return {
+        calls = stub_async(
+            monkeypatch,
+            paperswithcode,
+            "get_leaderboard",
+            {
                 "benchmark": {"name": "WMT14"},
                 "total_results": 1,
                 "next_page": None,
                 "evaluations": [],
-            }
-
-        monkeypatch.setattr(paperswithcode, "get_leaderboard", fake)
+            },
+        )
 
         await server.get_benchmark_leaderboard("wmt14", force_refresh=flag)
 
-        assert seen == [flag]
+        assert [kw["force_refresh"] for _, kw in calls] == [flag]
 
 
 class TestCatalogNonArxivResolution:
@@ -323,32 +309,30 @@ class TestCatalogNonArxivResolution:
 
     @pytest.mark.asyncio
     async def test_published_doi_resolves_to_arxiv_id_across_all_three_tools(self, monkeypatch):
-        seen_ids: list[str] = []
-
-        async def fake_get_work(doi, *, force_refresh=False):
-            assert doi == "10.5555/3295222.3295349"
-            return {
+        oa_calls = stub_async(
+            monkeypatch,
+            openalex,
+            "get_work",
+            {
                 "id": "https://openalex.org/W2963403868",
                 "doi": "https://doi.org/10.5555/3295222.3295349",
                 "ids": {"arxiv": "https://arxiv.org/abs/1706.03762v2"},
-            }
-
-        async def fake_pwc_paper(arxiv_id, *, force_refresh=False):
-            seen_ids.append(arxiv_id)
-            return dict(_RECORD)
-
-        async def fake_evals(paper, *, page, page_size, force_refresh):
-            return {"total_results": 1, "next_page": None, "evaluations": [_ROW]}
-
-        monkeypatch.setattr(openalex, "get_work", fake_get_work)
-        monkeypatch.setattr(paperswithcode, "get_paper", fake_pwc_paper)
-        monkeypatch.setattr(paperswithcode, "get_paper_evaluations", fake_evals)
+            },
+        )
+        pwc_calls = _patch_paper(monkeypatch, _RECORD)
+        stub_async(
+            monkeypatch,
+            paperswithcode,
+            "get_paper_evaluations",
+            {"total_results": 1, "next_page": None, "evaluations": [_ROW]},
+        )
 
         code = await server.get_paper_code("10.5555/3295222.3295349")
         cat = await server.get_paper_catalog("10.5555/3295222.3295349")
         evals = await server.get_paper_evaluations("10.5555/3295222.3295349")
 
-        assert seen_ids == ["1706.03762", "1706.03762", "1706.03762"]
+        assert all(args[0] == "10.5555/3295222.3295349" for args, _ in oa_calls)
+        assert [args[0] for args, _ in pwc_calls] == ["1706.03762", "1706.03762", "1706.03762"]
         assert code["arxiv_id"] == "1706.03762"
         assert cat["arxiv_id"] == "1706.03762"
         assert evals["arxiv_id"] == "1706.03762"
@@ -357,72 +341,65 @@ class TestCatalogNonArxivResolution:
     async def test_published_doi_resolves_from_location_preserving_old_archive_case(
         self, monkeypatch
     ):
-        seen_ids: list[str] = []
-
-        async def fake_get_work(doi, *, force_refresh=False):
-            return {
+        stub_async(
+            monkeypatch,
+            openalex,
+            "get_work",
+            {
                 "id": "https://openalex.org/W1",
                 "doi": "https://doi.org/10.1090/jams/1",
                 "locations": [{"landing_page_url": "https://arxiv.org/abs/math.GT/0309136v1"}],
-            }
-
-        async def fake_pwc_paper(arxiv_id, *, force_refresh=False):
-            seen_ids.append(arxiv_id)
-            return {**_RECORD, "arxiv_id": "math.GT/0309136"}
-
-        monkeypatch.setattr(openalex, "get_work", fake_get_work)
-        monkeypatch.setattr(paperswithcode, "get_paper", fake_pwc_paper)
+            },
+        )
+        pwc_calls = _patch_paper(monkeypatch, {**_RECORD, "arxiv_id": "math.GT/0309136"})
 
         result = await server.get_paper_code("10.1090/jams/1")
 
-        assert seen_ids == ["math.GT/0309136"]
+        assert [args[0] for args, _ in pwc_calls] == ["math.GT/0309136"]
         assert result["arxiv_id"] == "math.gt/0309136"
 
     @pytest.mark.asyncio
     async def test_pmid_and_work_id_resolve_through_openalex(self, monkeypatch):
-        seen_pwc: list[str] = []
-        seen_oa_refresh: list[bool] = []
-
-        async def fake_resolve_pmid(pmid, *, force_refresh=False):
-            return {"doi": "10.48550/arxiv.1706.03762", "openalex_id": "https://openalex.org/W1"}
-
-        async def fake_resolve_work_id(work_id, *, force_refresh=False):
-            return {"doi": None, "openalex_id": "https://openalex.org/W2963403868"}
-
-        async def fake_get_work(identifier, *, force_refresh=False):
-            seen_oa_refresh.append(force_refresh)
-            return {
+        stub_async(
+            monkeypatch,
+            openalex,
+            "resolve_pmid",
+            {"doi": "10.48550/arxiv.1706.03762", "openalex_id": "https://openalex.org/W1"},
+        )
+        stub_async(
+            monkeypatch,
+            openalex,
+            "resolve_work_id",
+            {"doi": None, "openalex_id": "https://openalex.org/W2963403868"},
+        )
+        oa_calls = stub_async(
+            monkeypatch,
+            openalex,
+            "get_work",
+            {
                 "id": "https://openalex.org/W2963403868",
                 "doi": None,
                 "best_oa_location": {"pdf_url": "https://arxiv.org/pdf/1706.03762v5.pdf"},
-            }
-
-        async def fake_pwc_paper(arxiv_id, *, force_refresh=False):
-            seen_pwc.append(arxiv_id)
-            return dict(_RECORD)
-
-        monkeypatch.setattr(openalex, "resolve_pmid", fake_resolve_pmid)
-        monkeypatch.setattr(openalex, "resolve_work_id", fake_resolve_work_id)
-        monkeypatch.setattr(openalex, "get_work", fake_get_work)
-        monkeypatch.setattr(paperswithcode, "get_paper", fake_pwc_paper)
+            },
+        )
+        pwc_calls = _patch_paper(monkeypatch, _RECORD)
 
         by_pmid = await server.get_paper_code("pmid:20079334")
         by_work = await server.get_paper_catalog("W2963403868", force_refresh=True)
 
         assert by_pmid["arxiv_id"] == "1706.03762"
         assert by_work["arxiv_id"] == "1706.03762"
-        assert seen_pwc == ["10.48550/arxiv.1706.03762", "1706.03762"]
-        assert seen_oa_refresh == [False]
+        assert [args[0] for args, _ in pwc_calls] == ["10.48550/arxiv.1706.03762", "1706.03762"]
+        assert [kw["force_refresh"] for _, kw in oa_calls] == [False]
 
     @pytest.mark.asyncio
     async def test_doi_without_arxiv_id_in_openalex_returns_not_arxiv_suggestion(self, monkeypatch):
-        async def fake_get_work(doi, *, force_refresh=False):
-            return {
-                "id": "https://openalex.org/W1",
-                "doi": "https://doi.org/10.1038/nature12373",
-            }
-
-        monkeypatch.setattr(openalex, "get_work", fake_get_work)
+        stub_async(
+            monkeypatch,
+            openalex,
+            "get_work",
+            {"id": "https://openalex.org/W1", "doi": "https://doi.org/10.1038/nature12373"},
+        )
 
         result = await server.get_paper_code("10.1038/nature12373")
 
@@ -431,10 +408,7 @@ class TestCatalogNonArxivResolution:
 
     @pytest.mark.asyncio
     async def test_transient_openalex_error_forwards_retryable_with_suggestion(self, monkeypatch):
-        async def fake_get_work(doi, *, force_refresh=False):
-            return {"error": "503", "retryable": True}
-
-        monkeypatch.setattr(openalex, "get_work", fake_get_work)
+        stub_async(monkeypatch, openalex, "get_work", {"error": "503", "retryable": True})
 
         result = await server.get_paper_code("10.5555/3295222.3295349")
 
@@ -443,10 +417,7 @@ class TestCatalogNonArxivResolution:
 
     @pytest.mark.asyncio
     async def test_pmid_trade_error_returns_without_calling_pwc(self, monkeypatch):
-        async def fake_resolve_pmid(pmid, *, force_refresh=False):
-            return {"error": "503", "retryable": True}
-
-        monkeypatch.setattr(openalex, "resolve_pmid", fake_resolve_pmid)
+        stub_async(monkeypatch, openalex, "resolve_pmid", {"error": "503", "retryable": True})
 
         result = await server.get_paper_code("pmid:20079334")
 

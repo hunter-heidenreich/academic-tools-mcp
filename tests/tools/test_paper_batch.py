@@ -372,3 +372,56 @@ class TestBatchBackpressureAndSearchChaining:
         assert target["namespace"] == "manual"
         assert target["canonical"] == "w4312223440"
         assert target["pdf_path"].exists()
+
+
+def _batch_of(get_paper):
+    """An ``arxiv.get_papers_batch`` stub answering each id as the singleton stub would."""
+
+    async def batch(arxiv_ids, *, force_refresh=False):
+        return {server.arxiv.canonical_arxiv_id(i): await get_paper(i) for i in arxiv_ids}
+
+    return batch
+
+
+class TestGetPapersMetadataTool:
+    @pytest.mark.asyncio
+    async def test_mixed_sources_dispatched_correctly(self, monkeypatch):
+        """A mix of arxiv ID + DOI dispatches each to the right backend
+        and returns one entry per input in order."""
+
+        async def fake_arxiv(ident, *, force_refresh=False):
+            return {
+                "id": f"http://arxiv.org/abs/{ident}",
+                "title": "ArXiv Paper",
+                "authors": [{"name": "A"}],
+                "links": [{"title": "pdf", "href": f"http://arxiv.org/pdf/{ident}"}],
+                "published": "2023-01-01T00:00:00Z",
+            }
+
+        async def fake_batch(dois, *, force_refresh=False):
+            return {
+                openalex.canonical_doi(d): {
+                    "doi": f"https://doi.org/{openalex.canonical_doi(d)}",
+                    "title": f"OA {d}",
+                    "primary_location": {"source": {"display_name": "Journal"}},
+                    "open_access": {"is_oa": True, "oa_status": "gold"},
+                }
+                for d in dois
+            }
+
+        monkeypatch.setattr(server.arxiv, "get_papers_batch", _batch_of(fake_arxiv))
+        monkeypatch.setattr(server.openalex, "get_works_batch", fake_batch)
+
+        result = await server.get_papers_metadata(
+            identifiers=["2301.00001", "10.1234/foo", "10.5678/bar"]
+        )
+
+        assert result["count"] == 3
+        papers_out = result["papers"]
+        assert len(papers_out) == 3
+        assert papers_out[0]["_input"] == "2301.00001"
+        assert papers_out[0]["_source"] == "arxiv"
+        assert papers_out[1]["_input"] == "10.1234/foo"
+        assert papers_out[1]["_source"] == "openalex"
+        assert papers_out[2]["_input"] == "10.5678/bar"
+        assert papers_out[2]["_source"] == "openalex"

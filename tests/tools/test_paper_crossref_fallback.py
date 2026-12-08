@@ -12,7 +12,7 @@ import pytest
 
 from academic_tools_mcp import server
 from academic_tools_mcp.providers import arxiv, biorxiv, crossref, openalex
-from tests.helpers.provider_fakes import make_crossref_work, stub_async
+from tests.helpers.provider_fakes import make_crossref_work, stub_async, stub_async_fail
 
 
 # A canonical OpenAlex 404 error dict, as get_work now produces it.
@@ -28,15 +28,7 @@ class TestCrossrefFallbackOn404:
     @pytest.mark.asyncio
     async def test_falls_back_to_crossref_on_404(self, monkeypatch):
         """OpenAlex 404 + fallback_crossref=True → Crossref-sourced record."""
-
-        async def fake_openalex(doi, **kwargs):
-            return _openalex_404(doi)
-
-        async def fake_crossref(doi, **kwargs):
-            return dict(_CROSSREF_WORK)
-
-        monkeypatch.setattr(openalex, "get_work", fake_openalex)
-        monkeypatch.setattr(crossref, "get_work", fake_crossref)
+        _stub_404_then_crossref(monkeypatch, work=_CROSSREF_WORK)
 
         result = await server.get_paper_metadata("10.1162/tacl_a_99999", fallback_crossref=True)
         assert result["_source"] == "crossref"
@@ -56,23 +48,13 @@ class TestCrossrefFallbackOn404:
     async def test_default_off_does_not_call_crossref(self, monkeypatch):
         """Default (fallback_crossref=False) returns the OpenAlex error and
         never touches Crossref."""
-        called = False
-
-        async def fake_openalex(doi, **kwargs):
-            return _openalex_404(doi)
-
-        async def fake_crossref(doi, **kwargs):
-            nonlocal called
-            called = True
-            return dict(_CROSSREF_WORK)
-
-        monkeypatch.setattr(openalex, "get_work", fake_openalex)
-        monkeypatch.setattr(crossref, "get_work", fake_crossref)
+        stub_async(monkeypatch, openalex, "get_work", lambda doi, **kw: _openalex_404(doi))
+        crossref_calls = stub_async(monkeypatch, crossref, "get_work", _CROSSREF_WORK)
 
         result = await server.get_paper_metadata("10.1162/tacl_a_99999")
         assert "error" in result
         assert result.get("_source") != "crossref"
-        assert called is False, "Crossref must not be called when fallback is off"
+        assert crossref_calls == [], "Crossref must not be called when fallback is off"
         # The error is still enriched with the OpenAlex hint.
         assert "suggestion" in result
 
@@ -81,38 +63,30 @@ class TestCrossrefFallbackOn404:
         """A transient OpenAlex error has no not_found marker, so even with
         fallback_crossref=True we surface the OpenAlex error rather than
         masking a retryable failure with a Crossref lookup."""
-        called = False
-
-        async def fake_openalex(doi, **kwargs):
-            # Shape of a transient error from http.error_dict — no not_found.
-            return {"error": "OpenAlex server error (HTTP 503). Transient — retry."}
-
-        async def fake_crossref(doi, **kwargs):
-            nonlocal called
-            called = True
-            return dict(_CROSSREF_WORK)
-
-        monkeypatch.setattr(openalex, "get_work", fake_openalex)
-        monkeypatch.setattr(crossref, "get_work", fake_crossref)
+        stub_async(
+            monkeypatch,
+            openalex,
+            "get_work",
+            {"error": "OpenAlex server error (HTTP 503). Transient — retry."},
+        )
+        crossref_calls = stub_async(monkeypatch, crossref, "get_work", _CROSSREF_WORK)
 
         result = await server.get_paper_metadata("10.1162/tacl_a_99999", fallback_crossref=True)
         assert "error" in result
         assert "Transient" in result["error"]
-        assert called is False, "transient errors must NOT trigger the fallback"
+        assert crossref_calls == [], "transient errors must NOT trigger the fallback"
 
     @pytest.mark.asyncio
     async def test_crossref_also_misses_returns_openalex_error(self, monkeypatch):
         """OpenAlex 404 + Crossref also errors → fall through to the
         OpenAlex error (not the Crossref one)."""
-
-        async def fake_openalex(doi, **kwargs):
-            return _openalex_404(doi)
-
-        async def fake_crossref(doi, **kwargs):
-            return {"error": f"No work found on Crossref for DOI: {doi}"}
-
-        monkeypatch.setattr(openalex, "get_work", fake_openalex)
-        monkeypatch.setattr(crossref, "get_work", fake_crossref)
+        stub_async(monkeypatch, openalex, "get_work", lambda doi, **kw: _openalex_404(doi))
+        stub_async(
+            monkeypatch,
+            crossref,
+            "get_work",
+            lambda doi, **kw: {"error": f"No work found on Crossref for DOI: {doi}"},
+        )
 
         result = await server.get_paper_metadata("10.1162/tacl_a_99999", fallback_crossref=True)
         assert "error" in result
@@ -129,41 +103,33 @@ class TestFallbackHonoursForceRefresh:
 
     @pytest.mark.asyncio
     async def test_force_refresh_reaches_crossref(self, monkeypatch):
-        seen: dict[str, object] = {}
-
-        async def fake_openalex(doi, **kwargs):
-            return {"error": "No work found", "not_found": True}
-
-        async def fake_crossref(doi, **kwargs):
-            seen["force_refresh"] = kwargs.get("force_refresh")
-            return {"DOI": doi, "title": ["T"], "type": "journal-article"}
-
-        monkeypatch.setattr(openalex, "get_work", fake_openalex)
-        monkeypatch.setattr(crossref, "get_work", fake_crossref)
+        stub_async(monkeypatch, openalex, "get_work", {"error": "No work found", "not_found": True})
+        calls = stub_async(
+            monkeypatch,
+            crossref,
+            "get_work",
+            lambda doi, **kw: {"DOI": doi, "title": ["T"], "type": "journal-article"},
+        )
 
         await server.get_paper_metadata(
             "10.1234/brand-new", force_refresh=True, fallback_crossref=True
         )
 
-        assert seen["force_refresh"] is True
+        assert calls[0][1].get("force_refresh") is True
 
     @pytest.mark.asyncio
     async def test_default_does_not_force_refresh(self, monkeypatch):
-        seen: dict[str, object] = {}
-
-        async def fake_openalex(doi, **kwargs):
-            return {"error": "No work found", "not_found": True}
-
-        async def fake_crossref(doi, **kwargs):
-            seen["force_refresh"] = kwargs.get("force_refresh")
-            return {"DOI": doi, "title": ["T"], "type": "journal-article"}
-
-        monkeypatch.setattr(openalex, "get_work", fake_openalex)
-        monkeypatch.setattr(crossref, "get_work", fake_crossref)
+        stub_async(monkeypatch, openalex, "get_work", {"error": "No work found", "not_found": True})
+        calls = stub_async(
+            monkeypatch,
+            crossref,
+            "get_work",
+            lambda doi, **kw: {"DOI": doi, "title": ["T"], "type": "journal-article"},
+        )
 
         await server.get_paper_metadata("10.1234/x", fallback_crossref=True)
 
-        assert seen["force_refresh"] is False
+        assert calls[0][1].get("force_refresh") is False
 
 
 # A fuller Crossref work: the fields authors / abstract / BibTeX actually read.
@@ -309,14 +275,15 @@ class TestFallbackReachesAllFourTools:
         """The precondition is a *definitive* 404. A 5xx means OpenAlex may still
         have the paper, so answering from Crossref would silently downgrade it."""
 
-        async def fake_openalex(doi, **kwargs):
-            return {"error": "OpenAlex unavailable", "retryable": True}
-
-        async def boom(*args, **kwargs):
-            raise AssertionError("a transient OpenAlex error must not trigger the fallback")
-
-        monkeypatch.setattr(openalex, "get_work", fake_openalex)
-        monkeypatch.setattr(crossref, "get_work", boom)
+        stub_async(
+            monkeypatch, openalex, "get_work", {"error": "OpenAlex unavailable", "retryable": True}
+        )
+        stub_async_fail(
+            monkeypatch,
+            crossref,
+            "get_work",
+            "a transient OpenAlex error must not trigger the fallback",
+        )
 
         for call in (
             server.get_paper_authors("10.1162/tacl_a_99999", fallback_crossref=True),
@@ -335,14 +302,10 @@ class TestFallbackFailureIsNotSwallowed:
 
     @pytest.mark.asyncio
     async def test_transient_crossref_failure_is_reported(self, monkeypatch):
-        async def fake_openalex(doi, **kwargs):
-            return _openalex_404(doi)
-
-        async def fake_crossref(doi, **kwargs):
-            return {"error": "Crossref unavailable", "retryable": True}
-
-        monkeypatch.setattr(openalex, "get_work", fake_openalex)
-        monkeypatch.setattr(crossref, "get_work", fake_crossref)
+        stub_async(monkeypatch, openalex, "get_work", lambda doi, **kw: _openalex_404(doi))
+        stub_async(
+            monkeypatch, crossref, "get_work", {"error": "Crossref unavailable", "retryable": True}
+        )
 
         for call in (
             server.get_paper_metadata("10.1162/tacl_a_99999", fallback_crossref=True),
@@ -358,15 +321,10 @@ class TestFallbackFailureIsNotSwallowed:
     async def test_a_definitive_crossref_miss_carries_no_retry_hint(self, monkeypatch):
         """Neither index has it. `crossref_fallback_retryable` would send the
         agent back at a call that cannot succeed."""
-
-        async def fake_openalex(doi, **kwargs):
-            return _openalex_404(doi)
-
-        async def fake_crossref(doi, **kwargs):
-            return {"error": "not in Crossref", "not_found": True}
-
-        monkeypatch.setattr(openalex, "get_work", fake_openalex)
-        monkeypatch.setattr(crossref, "get_work", fake_crossref)
+        stub_async(monkeypatch, openalex, "get_work", lambda doi, **kw: _openalex_404(doi))
+        stub_async(
+            monkeypatch, crossref, "get_work", {"error": "not in Crossref", "not_found": True}
+        )
 
         result = await server.get_paper_bibtex("10.1162/tacl_a_99999", fallback_crossref=True)
 
@@ -384,17 +342,6 @@ class TestFallbackIsOpenalexOnly:
     does, and an agent branching on `_source` would be told the wrong provider.
     """
 
-    @staticmethod
-    def _recording_crossref(monkeypatch):
-        calls: list[str] = []
-
-        async def fake_get_work(doi, **kwargs):
-            calls.append(doi)
-            return dict(_CROSSREF_WORK)
-
-        monkeypatch.setattr(crossref, "get_work", fake_get_work)
-        return calls
-
     @pytest.mark.asyncio
     @pytest.mark.parametrize(
         "tool",
@@ -402,12 +349,16 @@ class TestFallbackIsOpenalexOnly:
     )
     async def test_an_arxiv_miss_never_reaches_crossref(self, monkeypatch, tool):
         """An arXiv id is not a DOI — consulting Crossref spends a request on nothing."""
-
-        async def fake_arxiv(arxiv_id, **kwargs):
-            return {"error": f"No paper found for arXiv ID: {arxiv_id}", "not_found": True}
-
-        monkeypatch.setattr(arxiv, "get_paper", fake_arxiv)
-        calls = self._recording_crossref(monkeypatch)
+        stub_async(
+            monkeypatch,
+            arxiv,
+            "get_paper",
+            lambda arxiv_id, **kw: {
+                "error": f"No paper found for arXiv ID: {arxiv_id}",
+                "not_found": True,
+            },
+        )
+        calls = stub_async(monkeypatch, crossref, "get_work", _CROSSREF_WORK)
 
         result = await getattr(server, tool)("2301.99999", fallback_crossref=True)
 
@@ -422,12 +373,13 @@ class TestFallbackIsOpenalexOnly:
     )
     async def test_a_biorxiv_miss_is_not_answered_by_crossref(self, monkeypatch, tool):
         """Crossref indexes 10.1101 DOIs, so this one would silently succeed."""
-
-        async def fake_biorxiv(doi, **kwargs):
-            return {"error": f"No paper found for DOI: {doi}", "not_found": True}
-
-        monkeypatch.setattr(biorxiv, "get_paper", fake_biorxiv)
-        calls = self._recording_crossref(monkeypatch)
+        stub_async(
+            monkeypatch,
+            biorxiv,
+            "get_paper",
+            lambda doi, **kw: {"error": f"No paper found for DOI: {doi}", "not_found": True},
+        )
+        calls = stub_async(monkeypatch, crossref, "get_work", _CROSSREF_WORK)
 
         result = await getattr(server, tool)("10.1101/2026.01.01.999999", fallback_crossref=True)
 

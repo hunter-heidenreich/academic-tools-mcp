@@ -6,9 +6,11 @@ error contract, and ``find_in_paper``.
 
 import pytest
 
-from academic_tools_mcp import server
+from academic_tools_mcp import corpus, server
 from academic_tools_mcp.app import SEARCH_YEAR_MAX, SEARCH_YEAR_MIN
 from academic_tools_mcp.providers import arxiv, crossref, openalex
+from academic_tools_mcp.store import stems
+from academic_tools_mcp.tools import search as search_tools
 from tests.helpers.conversion_fakes import seed_markdown as _seed_markdown
 
 # ---------------------------------------------------------------------------
@@ -958,3 +960,146 @@ class TestSearchOpenAlexFiltersTool:
         result = await server.search_openalex(query="llm", from_year=2025, to_year=2020)
         assert result["retryable"] is False
         assert "from_year" in result["error"]
+
+
+# ---------------------------------------------------------------------------
+# find_in_paper normalization & search_cached_papers unindexable reporting
+# ---------------------------------------------------------------------------
+
+
+class TestFindInPaperTool:
+    @pytest.mark.asyncio
+    async def test_normalize_matches_accented_text(self):
+        identifier = "2301.55556"
+        canonical = server.arxiv.canonical_arxiv_id(identifier)
+        md_path = stems.markdown_path("arxiv", canonical)
+        md_path.parent.mkdir(parents=True, exist_ok=True)
+        md_path.write_text(
+            "## References\n\nWork by Gutiérrez on the café method.\n",
+            encoding="utf-8",
+        )
+
+        plain = await server.find_in_paper(identifier=identifier, query="Gutierrez")
+        assert plain["result_count"] == 0
+
+        folded = await server.find_in_paper(
+            identifier=identifier, query="Gutierrez", normalize=True
+        )
+        assert folded["result_count"] == 1
+        assert folded["results"][0]["match"] == "Gutiérrez"
+
+
+class TestSearchCachedPapersUnindexable:
+    """Tool-level reporting of unindexable documents in ``search_cached_papers``."""
+
+    @pytest.fixture
+    def markdown_corpus(self, tmp_path):
+        md = tmp_path / "manual" / "markdown"
+        md.mkdir(parents=True)
+        (md / "english.md").write_text("# A\n\nTransformer attention.\n", encoding="utf-8")
+        (md / "punctuation.md").write_text("# ---\n\n... !!! ??? ***\n", encoding="utf-8")
+        (md / "emoji.md").write_text("# \U0001f642\n\n\U0001f600 \U0001f389\n", encoding="utf-8")
+        return md
+
+    @pytest.mark.asyncio
+    async def test_tool_surfaces_the_gap(self, markdown_corpus):
+        result = await search_tools.search_cached_papers("transformer")
+
+        assert result["unindexable_count"] == 2
+        assert {r["stem"] for r in result["unindexable"]} == {"punctuation", "emoji"}
+        assert "find_in_paper" in result["unindexable_note"]
+
+    @pytest.mark.asyncio
+    async def test_the_note_states_the_actual_reason(self, markdown_corpus):
+        note = (await search_tools.search_cached_papers("transformer"))["unindexable_note"]
+
+        assert "no letters or digits" in note
+        assert "ASCII" not in note
+        assert "non-Latin" not in note
+
+    @pytest.mark.asyncio
+    async def test_an_unreadable_paper_gets_its_own_reason(self, markdown_corpus, monkeypatch):
+        monkeypatch.setattr(
+            corpus,
+            "unindexable",
+            lambda *a, **kw: [{"namespace": "manual", "stem": "x", "reason": "unreadable"}],
+        )
+
+        note = (await search_tools.search_cached_papers("transformer"))["unindexable_note"]
+
+        assert "could not be read" in note
+        assert "import_paper" in note
+
+    @pytest.mark.asyncio
+    async def test_both_reasons_are_explained_when_both_are_present(
+        self, markdown_corpus, monkeypatch
+    ):
+        monkeypatch.setattr(
+            corpus,
+            "unindexable",
+            lambda *a, **kw: [
+                {"namespace": "manual", "stem": "a", "canonical_id": "a", "reason": "unreadable"},
+                {
+                    "namespace": "manual",
+                    "stem": "b",
+                    "canonical_id": "b",
+                    "reason": "no_indexable_tokens",
+                },
+            ],
+        )
+
+        note = (await search_tools.search_cached_papers("transformer"))["unindexable_note"]
+
+        assert "no letters or digits" in note
+        assert "could not be read" in note
+        assert "; " in note
+
+    @pytest.mark.asyncio
+    async def test_the_reported_list_is_a_sample_and_the_count_is_not(
+        self, markdown_corpus, monkeypatch
+    ):
+        skipped = [
+            {
+                "namespace": "manual",
+                "stem": f"s{i}",
+                "canonical_id": f"s{i}",
+                "reason": "no_indexable_tokens",
+            }
+            for i in range(search_tools._UNINDEXABLE_SAMPLE + 5)
+        ]
+        monkeypatch.setattr(corpus, "unindexable", lambda *a, **kw: skipped)
+
+        result = await search_tools.search_cached_papers("transformer")
+
+        assert result["unindexable_count"] == len(skipped)
+        assert len(result["unindexable"]) == search_tools._UNINDEXABLE_SAMPLE
+
+    @pytest.mark.asyncio
+    async def test_the_reported_id_chains_back_into_find_in_paper(self, markdown_corpus):
+        entry = (await search_tools.search_cached_papers("transformer"))["unindexable"][0]
+
+        assert entry["canonical_id"] in {"punctuation", "emoji"}
+        assert "error" not in await search_tools.find_in_paper(entry["canonical_id"], "x")
+
+    @pytest.mark.asyncio
+    async def test_clean_corpus_stays_lean(self, tmp_path):
+        md = tmp_path / "manual" / "markdown"
+        md.mkdir(parents=True)
+        (md / "english.md").write_text("# A\n\nTransformer attention.\n", encoding="utf-8")
+
+        result = await search_tools.search_cached_papers("transformer")
+
+        assert "unindexable_count" not in result
+        assert "unindexable_note" not in result
+
+    @pytest.mark.asyncio
+    async def test_non_latin_corpus_reports_no_gap(self, tmp_path):
+        md = tmp_path / "manual" / "markdown"
+        md.mkdir(parents=True)
+        (md / "russian.md").write_text("# Сети\n\nнейронных сетей.\n", encoding="utf-8")
+
+        result = await search_tools.search_cached_papers("нейронных")
+
+        assert result["result_count"] == 1
+        assert "unindexable_count" not in result
+        assert "unindexable_note" not in result

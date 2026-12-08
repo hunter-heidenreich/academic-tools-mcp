@@ -8,15 +8,18 @@ import pytest
 
 from academic_tools_mcp import server
 from academic_tools_mcp.providers import acl, crossref, openalex, opencitations
+from tests.helpers.provider_fakes import stub_async, stub_async_fail
 
 
 def _stub_openalex_work(monkeypatch, work=None):
     """The citations survey reads OpenAlex too; most tests only care about the other source."""
 
-    async def fake(doi, **kwargs):
-        return {"id": "W1", "cited_by_count": 0} if work is None else work
-
-    monkeypatch.setattr(openalex, "get_work", fake)
+    stub_async(
+        monkeypatch,
+        openalex,
+        "get_work",
+        {"id": "W1", "cited_by_count": 0} if work is None else work,
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -37,14 +40,19 @@ class TestReferencesAutoSource:
         # Crossref errors (e.g. no record), OpenCitations succeeds —
         # auto must serve from OpenCitations, not propagate the Crossref
         # error.
-        async def fake_cr(doi, **kwargs):
-            return {"error": "No work found on Crossref for DOI: 10.1234/x"}
 
-        async def fake_oc(doi, **kwargs):
-            return {"references": [{"doi": "10.2/a"}], "count": 1}
-
-        monkeypatch.setattr(crossref, "get_work", fake_cr)
-        monkeypatch.setattr(opencitations, "get_references", fake_oc)
+        stub_async(
+            monkeypatch,
+            crossref,
+            "get_work",
+            {"error": "No work found on Crossref for DOI: 10.1234/x"},
+        )
+        stub_async(
+            monkeypatch,
+            opencitations,
+            "get_references",
+            {"references": [{"doi": "10.2/a"}], "count": 1},
+        )
 
         result = await server.get_paper_references("10.1234/x", source="auto")
         assert result["_source"] == "opencitations"
@@ -52,14 +60,9 @@ class TestReferencesAutoSource:
 
     @pytest.mark.asyncio
     async def test_auto_returns_combined_error_when_both_sources_fail(self, monkeypatch):
-        async def fake_cr(doi, **kwargs):
-            return {"error": "Crossref says no"}
 
-        async def fake_oc(doi, **kwargs):
-            return {"error": "OpenCitations says no"}
-
-        monkeypatch.setattr(crossref, "get_work", fake_cr)
-        monkeypatch.setattr(opencitations, "get_references", fake_oc)
+        stub_async(monkeypatch, crossref, "get_work", {"error": "Crossref says no"})
+        stub_async(monkeypatch, opencitations, "get_references", {"error": "OpenCitations says no"})
 
         result = await server.get_paper_references("10.1234/x", source="auto")
         assert "error" in result
@@ -72,16 +75,18 @@ class TestReferencesAutoSource:
         # Important — paginating page=2..N must not re-survey.
         cr_called = False
 
-        async def fake_oc(doi, **kwargs):
-            return {"references": [{"doi": f"10.2/{i}"} for i in range(50)], "count": 50}
-
         async def fake_cr(doi, **kwargs):
             nonlocal cr_called
             cr_called = True
             return {"reference": []}
 
         monkeypatch.setattr(crossref, "get_work", fake_cr)
-        monkeypatch.setattr(opencitations, "get_references", fake_oc)
+        stub_async(
+            monkeypatch,
+            opencitations,
+            "get_references",
+            {"references": [{"doi": f"10.2/{i}"} for i in range(50)], "count": 50},
+        )
 
         result = await server.get_paper_references(
             "10.1234/x", source="opencitations", page=2, page_size=10
@@ -95,10 +100,13 @@ class TestReferencesAutoSource:
         # No survivor to fall back on when the agent pinned the source, so the
         # provider's structured error has to reach the agent intact — and
         # `not_found` must survive, since that is what says "stop retrying".
-        async def fake_oc(doi, **kwargs):
-            return {"error": "No references found on OpenCitations", "not_found": True}
 
-        monkeypatch.setattr(opencitations, "get_references", fake_oc)
+        stub_async(
+            monkeypatch,
+            opencitations,
+            "get_references",
+            {"error": "No references found on OpenCitations", "not_found": True},
+        )
 
         result = await server.get_paper_references("10.1234/x", source="opencitations")
 
@@ -111,14 +119,19 @@ class TestReferencesAutoSource:
         # OpenCitations has one more entry, but Crossref's richer per-row
         # metadata should win the near-tie — OpenCitations only takes over
         # when it has materially more references.
-        async def fake_cr(doi, **kwargs):
-            return {"reference": [{"DOI": f"10.1/{i}"} for i in range(10)]}
 
-        async def fake_oc(doi, **kwargs):
-            return {"references": [{"doi": f"10.2/{i}"} for i in range(11)], "count": 11}
-
-        monkeypatch.setattr(crossref, "get_work", fake_cr)
-        monkeypatch.setattr(opencitations, "get_references", fake_oc)
+        stub_async(
+            monkeypatch,
+            crossref,
+            "get_work",
+            {"reference": [{"DOI": f"10.1/{i}"} for i in range(10)]},
+        )
+        stub_async(
+            monkeypatch,
+            opencitations,
+            "get_references",
+            {"references": [{"doi": f"10.2/{i}"} for i in range(11)], "count": 11},
+        )
 
         result = await server.get_paper_references("10.1234/x", source="auto")
         assert result["_source"] == "crossref"
@@ -127,14 +140,19 @@ class TestReferencesAutoSource:
     async def test_auto_picks_opencitations_when_materially_more(self, monkeypatch):
         # 15 vs 10 clears the hysteresis margin — the breadth is worth the
         # metadata-poorer payload.
-        async def fake_cr(doi, **kwargs):
-            return {"reference": [{"DOI": f"10.1/{i}"} for i in range(10)]}
 
-        async def fake_oc(doi, **kwargs):
-            return {"references": [{"doi": f"10.2/{i}"} for i in range(15)], "count": 15}
-
-        monkeypatch.setattr(crossref, "get_work", fake_cr)
-        monkeypatch.setattr(opencitations, "get_references", fake_oc)
+        stub_async(
+            monkeypatch,
+            crossref,
+            "get_work",
+            {"reference": [{"DOI": f"10.1/{i}"} for i in range(10)]},
+        )
+        stub_async(
+            monkeypatch,
+            opencitations,
+            "get_references",
+            {"references": [{"doi": f"10.2/{i}"} for i in range(15)], "count": 15},
+        )
 
         result = await server.get_paper_references("10.1234/x", source="auto")
         assert result["_source"] == "opencitations"
@@ -146,14 +164,14 @@ class TestReferencesAutoSource:
         # references. The empty OpenCitations page must NOT read as a
         # confident "no references" — it carries partial_failure so the
         # agent knows Crossref failed and is worth a retry.
-        async def fake_cr(doi, **kwargs):
-            return {"error": "Transient: Crossref 503", "retryable": True}
 
-        async def fake_oc(doi, **kwargs):
-            return {"references": [], "count": 0}
-
-        monkeypatch.setattr(crossref, "get_work", fake_cr)
-        monkeypatch.setattr(opencitations, "get_references", fake_oc)
+        stub_async(
+            monkeypatch,
+            crossref,
+            "get_work",
+            {"error": "Transient: Crossref 503", "retryable": True},
+        )
+        stub_async(monkeypatch, opencitations, "get_references", {"references": [], "count": 0})
 
         result = await server.get_paper_references("10.1234/x", source="auto")
         assert result["_source"] == "opencitations"
@@ -167,14 +185,14 @@ class TestReferencesAutoSource:
         # The combined-error response must forward the structured retryable
         # flag, not just the message string, so the agent can tell a
         # transient failure from a definitive one.
-        async def fake_cr(doi, **kwargs):
-            return {"error": "Transient: Crossref 503", "retryable": True}
 
-        async def fake_oc(doi, **kwargs):
-            return {"error": "OpenCitations says no"}
-
-        monkeypatch.setattr(crossref, "get_work", fake_cr)
-        monkeypatch.setattr(opencitations, "get_references", fake_oc)
+        stub_async(
+            monkeypatch,
+            crossref,
+            "get_work",
+            {"error": "Transient: Crossref 503", "retryable": True},
+        )
+        stub_async(monkeypatch, opencitations, "get_references", {"error": "OpenCitations says no"})
 
         result = await server.get_paper_references("10.1234/x", source="auto")
         assert "error" in result
@@ -219,13 +237,25 @@ class TestGraphToolsRejectNonDois:
 
     @pytest.fixture(autouse=True)
     def _no_provider_calls(self, monkeypatch):
-        async def boom(*args, **kwargs):
-            raise AssertionError("a non-DOI must be rejected before any provider call")
 
-        monkeypatch.setattr(crossref, "get_work", boom)
-        monkeypatch.setattr(opencitations, "get_references", boom)
-        monkeypatch.setattr(opencitations, "get_citations", boom)
-        monkeypatch.setattr(openalex, "get_work", boom)
+        stub_async_fail(
+            monkeypatch, crossref, "get_work", "a non-DOI must be rejected before any provider call"
+        )
+        stub_async_fail(
+            monkeypatch,
+            opencitations,
+            "get_references",
+            "a non-DOI must be rejected before any provider call",
+        )
+        stub_async_fail(
+            monkeypatch,
+            opencitations,
+            "get_citations",
+            "a non-DOI must be rejected before any provider call",
+        )
+        stub_async_fail(
+            monkeypatch, openalex, "get_work", "a non-DOI must be rejected before any provider call"
+        )
 
     @pytest.mark.parametrize(
         "identifier", ["2301.00001", "hep-th/9901001", "my-paper-2024", "", "10.123/x"]
@@ -246,10 +276,8 @@ class TestGraphToolsRejectNonDois:
     @pytest.mark.asyncio
     async def test_a_doi_url_is_accepted_not_rejected(self, monkeypatch):
         # The guard normalizes first, so every accepted DOI spelling passes it.
-        async def fake_oc(doi, **kwargs):
-            return {"count": 7}
 
-        monkeypatch.setattr(opencitations, "get_citations", fake_oc)
+        stub_async(monkeypatch, opencitations, "get_citations", {"count": 7})
         _stub_openalex_work(monkeypatch)
 
         result = await server.get_paper_citations_count("https://doi.org/10.1234/x")
@@ -265,10 +293,13 @@ class TestGraphToolsAcceptPmids:
 
     @pytest.fixture(autouse=True)
     def _resolve(self, monkeypatch):
-        async def fake_resolve_pmid(pmid, **kwargs):
-            return {"doi": "10.1234/x", "openalex_id": "https://openalex.org/W1"}
 
-        monkeypatch.setattr(openalex, "resolve_pmid", fake_resolve_pmid)
+        stub_async(
+            monkeypatch,
+            openalex,
+            "resolve_pmid",
+            {"doi": "10.1234/x", "openalex_id": "https://openalex.org/W1"},
+        )
 
     @pytest.mark.parametrize(
         "spelling", ["pmid:20079334", "20079334", "https://pubmed.ncbi.nlm.nih.gov/20079334/"]
@@ -293,14 +324,19 @@ class TestGraphToolsAcceptPmids:
 
     @pytest.mark.asyncio
     async def test_an_unresolvable_pmid_errors_rather_than_reaching_a_provider(self, monkeypatch):
-        async def boom(*args, **kwargs):
-            raise AssertionError("a PMID that did not resolve must not reach a provider")
 
-        async def fake_resolve_pmid(pmid, **kwargs):
-            return {"error": "No work found for PMID: 99999999", "not_found": True}
-
-        monkeypatch.setattr(openalex, "resolve_pmid", fake_resolve_pmid)
-        monkeypatch.setattr(opencitations, "get_citations", boom)
+        stub_async(
+            monkeypatch,
+            openalex,
+            "resolve_pmid",
+            {"error": "No work found for PMID: 99999999", "not_found": True},
+        )
+        stub_async_fail(
+            monkeypatch,
+            opencitations,
+            "get_citations",
+            "a PMID that did not resolve must not reach a provider",
+        )
 
         result = await server.get_paper_citations_count("pmid:99999999")
 
@@ -320,14 +356,16 @@ class TestReferencesCount:
 
     @pytest.mark.asyncio
     async def test_reports_both_counts(self, monkeypatch):
-        async def fake_cr(doi, **kwargs):
-            return {"reference": [{"DOI": "10.1/a"}, {"DOI": "10.1/b"}]}
 
-        async def fake_oc(doi, **kwargs):
-            return {"references": [{"doi": "10.2/a"}], "count": 1}
-
-        monkeypatch.setattr(crossref, "get_work", fake_cr)
-        monkeypatch.setattr(opencitations, "get_references", fake_oc)
+        stub_async(
+            monkeypatch, crossref, "get_work", {"reference": [{"DOI": "10.1/a"}, {"DOI": "10.1/b"}]}
+        )
+        stub_async(
+            monkeypatch,
+            opencitations,
+            "get_references",
+            {"references": [{"doi": "10.2/a"}], "count": 1},
+        )
 
         result = await server.get_paper_references_count("10.1234/x")
 
@@ -339,14 +377,9 @@ class TestReferencesCount:
     async def test_a_work_with_no_reference_list_counts_zero(self, monkeypatch):
         # Crossref omits `reference` entirely when the publisher deposited
         # none — that is a count of 0, not an error.
-        async def fake_cr(doi, **kwargs):
-            return {"DOI": "10.1234/x"}
 
-        async def fake_oc(doi, **kwargs):
-            return {"references": [], "count": 0}
-
-        monkeypatch.setattr(crossref, "get_work", fake_cr)
-        monkeypatch.setattr(opencitations, "get_references", fake_oc)
+        stub_async(monkeypatch, crossref, "get_work", {"DOI": "10.1234/x"})
+        stub_async(monkeypatch, opencitations, "get_references", {"references": [], "count": 0})
 
         result = await server.get_paper_references_count("10.1234/x")
 
@@ -355,14 +388,16 @@ class TestReferencesCount:
 
     @pytest.mark.asyncio
     async def test_one_source_failing_does_not_hide_the_other(self, monkeypatch):
-        async def fake_cr(doi, **kwargs):
-            return {"error": "Crossref timed out", "retryable": True}
 
-        async def fake_oc(doi, **kwargs):
-            return {"references": [{"doi": "10.2/a"}], "count": 1}
-
-        monkeypatch.setattr(crossref, "get_work", fake_cr)
-        monkeypatch.setattr(opencitations, "get_references", fake_oc)
+        stub_async(
+            monkeypatch, crossref, "get_work", {"error": "Crossref timed out", "retryable": True}
+        )
+        stub_async(
+            monkeypatch,
+            opencitations,
+            "get_references",
+            {"references": [{"doi": "10.2/a"}], "count": 1},
+        )
 
         result = await server.get_paper_references_count("10.1234/x")
 
@@ -375,20 +410,25 @@ class TestReferencesCount:
         # The survey exists so an agent can choose a source. A bare message
         # can't distinguish "transiently unavailable" from "definitively
         # absent", so the whole structured signal rides along.
-        async def fake_cr(doi, **kwargs):
-            return {
+
+        stub_async(
+            monkeypatch,
+            crossref,
+            "get_work",
+            {
                 "error": "Local backpressure",
                 "retryable": True,
                 "backpressure": True,
                 "max_concurrency": 3,
                 "retry_after_seconds": 0.1,
-            }
-
-        async def fake_oc(doi, **kwargs):
-            return {"error": "No references found", "not_found": True}
-
-        monkeypatch.setattr(crossref, "get_work", fake_cr)
-        monkeypatch.setattr(opencitations, "get_references", fake_oc)
+            },
+        )
+        stub_async(
+            monkeypatch,
+            opencitations,
+            "get_references",
+            {"error": "No references found", "not_found": True},
+        )
 
         result = await server.get_paper_references_count("10.1234/x")
 
@@ -402,14 +442,9 @@ class TestReferencesCount:
     async def test_both_failing_still_reports_per_source(self, monkeypatch):
         # Unlike get_paper_references, this tool has no page to return, so a
         # double failure is not a top-level error — it is two error entries.
-        async def fake_cr(doi, **kwargs):
-            return {"error": "Crossref down"}
 
-        async def fake_oc(doi, **kwargs):
-            return {"error": "OpenCitations down"}
-
-        monkeypatch.setattr(crossref, "get_work", fake_cr)
-        monkeypatch.setattr(opencitations, "get_references", fake_oc)
+        stub_async(monkeypatch, crossref, "get_work", {"error": "Crossref down"})
+        stub_async(monkeypatch, opencitations, "get_references", {"error": "OpenCitations down"})
 
         result = await server.get_paper_references_count("10.1234/x")
 
@@ -447,10 +482,8 @@ class TestGraphPagination:
 
     @pytest.mark.asyncio
     async def test_consecutive_pages_are_disjoint_and_cover_the_list(self, monkeypatch):
-        async def fake_oc(doi, **kwargs):
-            return TestGraphPagination._refs(25)
 
-        monkeypatch.setattr(opencitations, "get_references", fake_oc)
+        stub_async(monkeypatch, opencitations, "get_references", TestGraphPagination._refs(25))
 
         first = await server.get_paper_references(
             "10.1234/x", source="opencitations", page=1, page_size=10
@@ -473,10 +506,8 @@ class TestGraphPagination:
 
     @pytest.mark.asyncio
     async def test_a_page_past_the_end_is_empty_and_says_so(self, monkeypatch):
-        async def fake_oc(doi, **kwargs):
-            return TestGraphPagination._refs(3)
 
-        monkeypatch.setattr(opencitations, "get_references", fake_oc)
+        stub_async(monkeypatch, opencitations, "get_references", TestGraphPagination._refs(3))
 
         result = await server.get_paper_references(
             "10.1234/x", source="opencitations", page=9, page_size=20
@@ -490,10 +521,8 @@ class TestGraphPagination:
     @pytest.mark.asyncio
     async def test_both_page_size_bounds_are_honoured(self, monkeypatch, page_size):
         # Exactly at a cap must pass; the MCP boundary refuses anything past it.
-        async def fake_oc(doi, **kwargs):
-            return TestGraphPagination._refs(60)
 
-        monkeypatch.setattr(opencitations, "get_references", fake_oc)
+        stub_async(monkeypatch, opencitations, "get_references", TestGraphPagination._refs(60))
 
         result = await server.get_paper_references(
             "10.1234/x", source="opencitations", page=1, page_size=page_size
@@ -504,10 +533,13 @@ class TestGraphPagination:
 
     @pytest.mark.asyncio
     async def test_citations_paginate_on_the_same_arithmetic(self, monkeypatch):
-        async def fake_oc(doi, **kwargs):
-            return {"citations": [{"doi": f"10.3/{i}"} for i in range(7)], "count": 7}
 
-        monkeypatch.setattr(opencitations, "get_citations", fake_oc)
+        stub_async(
+            monkeypatch,
+            opencitations,
+            "get_citations",
+            {"citations": [{"doi": f"10.3/{i}"} for i in range(7)], "count": 7},
+        )
 
         result = await server.get_paper_citations("10.1234/x", page=2, page_size=5)
 
@@ -586,10 +618,10 @@ class TestCrossrefReferenceRowsAreTypeChecked:
 
     @pytest.mark.asyncio
     async def test_a_non_dict_row_yields_a_page_not_a_traceback(self, monkeypatch):
-        async def fake_cr(doi, **kwargs):
-            return {"reference": ["10.1/x", None, 7, {"DOI": "10.1/a"}]}
 
-        monkeypatch.setattr(crossref, "get_work", fake_cr)
+        stub_async(
+            monkeypatch, crossref, "get_work", {"reference": ["10.1/x", None, 7, {"DOI": "10.1/a"}]}
+        )
 
         result = await server.get_paper_references("10.1234/x", source="crossref")
 
@@ -599,14 +631,9 @@ class TestCrossrefReferenceRowsAreTypeChecked:
     async def test_the_survey_and_the_page_agree_about_the_same_work(self, monkeypatch):
         # Both read the list through `_crossref_refs`, so the count tool can
         # never send an agent to page a source that then raises on it.
-        async def fake_cr(doi, **kwargs):
-            return {"reference": ["10.1/x", {"DOI": "10.1/a"}]}
 
-        async def fake_oc(doi, **kwargs):
-            return {"error": "OpenCitations down"}
-
-        monkeypatch.setattr(crossref, "get_work", fake_cr)
-        monkeypatch.setattr(opencitations, "get_references", fake_oc)
+        stub_async(monkeypatch, crossref, "get_work", {"reference": ["10.1/x", {"DOI": "10.1/a"}]})
+        stub_async(monkeypatch, opencitations, "get_references", {"error": "OpenCitations down"})
 
         survey = await server.get_paper_references_count("10.1234/x")
         page = await server.get_paper_references("10.1234/x", source="crossref")
@@ -615,10 +642,8 @@ class TestCrossrefReferenceRowsAreTypeChecked:
 
     @pytest.mark.asyncio
     async def test_a_non_list_reference_field_is_no_references(self, monkeypatch):
-        async def fake_cr(doi, **kwargs):
-            return {"reference": "10.1/x"}
 
-        monkeypatch.setattr(crossref, "get_work", fake_cr)
+        stub_async(monkeypatch, crossref, "get_work", {"reference": "10.1/x"})
 
         result = await server.get_paper_references("10.1234/x", source="crossref")
 
@@ -636,15 +661,20 @@ class TestGraphEchoesACanonicalDoi:
 
     @pytest.fixture(autouse=True)
     def _stub(self, monkeypatch):
-        async def fake_oc(doi, **kwargs):
-            return {"references": [], "citations": [], "count": 0}
 
-        async def fake_cr(doi, **kwargs):
-            return {"reference": []}
-
-        monkeypatch.setattr(crossref, "get_work", fake_cr)
-        monkeypatch.setattr(opencitations, "get_references", fake_oc)
-        monkeypatch.setattr(opencitations, "get_citations", fake_oc)
+        stub_async(monkeypatch, crossref, "get_work", {"reference": []})
+        stub_async(
+            monkeypatch,
+            opencitations,
+            "get_references",
+            {"references": [], "citations": [], "count": 0},
+        )
+        stub_async(
+            monkeypatch,
+            opencitations,
+            "get_citations",
+            {"references": [], "citations": [], "count": 0},
+        )
         _stub_openalex_work(monkeypatch)
 
     @pytest.mark.parametrize(
@@ -674,14 +704,14 @@ class TestGraphErrorsCarryAVerdict:
 
     @pytest.mark.asyncio
     async def test_both_failing_is_retryable_when_either_source_might_answer(self, monkeypatch):
-        async def fake_cr(doi, **kwargs):
-            return {"error": "Crossref 503", "retryable": True}
 
-        async def fake_oc(doi, **kwargs):
-            return {"error": "No references found", "not_found": True}
-
-        monkeypatch.setattr(crossref, "get_work", fake_cr)
-        monkeypatch.setattr(opencitations, "get_references", fake_oc)
+        stub_async(monkeypatch, crossref, "get_work", {"error": "Crossref 503", "retryable": True})
+        stub_async(
+            monkeypatch,
+            opencitations,
+            "get_references",
+            {"error": "No references found", "not_found": True},
+        )
 
         result = await server.get_paper_references("10.1234/x", source="auto")
 
@@ -689,11 +719,11 @@ class TestGraphErrorsCarryAVerdict:
 
     @pytest.mark.asyncio
     async def test_both_definitively_absent_is_not_retryable(self, monkeypatch):
-        async def fake(doi, **kwargs):
-            return {"error": "No record", "not_found": True}
 
-        monkeypatch.setattr(crossref, "get_work", fake)
-        monkeypatch.setattr(opencitations, "get_references", fake)
+        stub_async(monkeypatch, crossref, "get_work", {"error": "No record", "not_found": True})
+        stub_async(
+            monkeypatch, opencitations, "get_references", {"error": "No record", "not_found": True}
+        )
 
         result = await server.get_paper_references("10.1234/x", source="auto")
 
@@ -775,10 +805,13 @@ class TestGraphSingleSourceErrors:
 
     @pytest.mark.asyncio
     async def test_crossref_error_names_the_title_search(self, monkeypatch):
-        async def fake_cr(doi, **kwargs):
-            return {"error": "No work found on Crossref", "not_found": True}
 
-        monkeypatch.setattr(crossref, "get_work", fake_cr)
+        stub_async(
+            monkeypatch,
+            crossref,
+            "get_work",
+            {"error": "No work found on Crossref", "not_found": True},
+        )
 
         result = await server.get_paper_references("10.1234/x", source="crossref")
 
@@ -790,11 +823,18 @@ class TestGraphSingleSourceErrors:
     async def test_the_citations_count_reports_a_failure_per_source(self, monkeypatch):
         """A survey has a survivor, so one source dying is not the whole answer."""
 
-        async def fake_oc(doi, **kwargs):
-            return {"error": "OpenCitations 503", "retryable": True}
-
-        monkeypatch.setattr(opencitations, "get_citations", fake_oc)
-        monkeypatch.setattr(opencitations, "get_citation_count", fake_oc)
+        stub_async(
+            monkeypatch,
+            opencitations,
+            "get_citations",
+            {"error": "OpenCitations 503", "retryable": True},
+        )
+        stub_async(
+            monkeypatch,
+            opencitations,
+            "get_citation_count",
+            {"error": "OpenCitations 503", "retryable": True},
+        )
         _stub_openalex_work(monkeypatch, {"id": "W1", "cited_by_count": 42})
 
         result = await server.get_paper_citations_count("10.1234/x")
@@ -806,10 +846,13 @@ class TestGraphSingleSourceErrors:
 
     @pytest.mark.asyncio
     async def test_a_providers_own_suggestion_is_forwarded(self, monkeypatch):
-        async def fake_oc(doi, **kwargs):
-            return {"error": "nope", "suggestion": "Do this instead."}
 
-        monkeypatch.setattr(opencitations, "get_citations", fake_oc)
+        stub_async(
+            monkeypatch,
+            opencitations,
+            "get_citations",
+            {"error": "nope", "suggestion": "Do this instead."},
+        )
         _stub_openalex_work(monkeypatch)
 
         result = await server.get_paper_citations_count("10.1234/x")
@@ -824,14 +867,14 @@ class TestPartialFailureBothDirections:
 
     @pytest.mark.asyncio
     async def test_opencitations_failing_is_named(self, monkeypatch):
-        async def fake_cr(doi, **kwargs):
-            return {"reference": [{"DOI": "10.1/a"}]}
 
-        async def fake_oc(doi, **kwargs):
-            return {"error": "OpenCitations 503", "retryable": True}
-
-        monkeypatch.setattr(crossref, "get_work", fake_cr)
-        monkeypatch.setattr(opencitations, "get_references", fake_oc)
+        stub_async(monkeypatch, crossref, "get_work", {"reference": [{"DOI": "10.1/a"}]})
+        stub_async(
+            monkeypatch,
+            opencitations,
+            "get_references",
+            {"error": "OpenCitations 503", "retryable": True},
+        )
 
         result = await server.get_paper_references("10.1234/x")
 
@@ -844,14 +887,9 @@ class TestPartialFailureBothDirections:
 
     @pytest.mark.asyncio
     async def test_no_partial_failure_when_both_answered(self, monkeypatch):
-        async def fake_cr(doi, **kwargs):
-            return {"reference": [{"DOI": "10.1/a"}]}
 
-        async def fake_oc(doi, **kwargs):
-            return {"references": [], "count": 0}
-
-        monkeypatch.setattr(crossref, "get_work", fake_cr)
-        monkeypatch.setattr(opencitations, "get_references", fake_oc)
+        stub_async(monkeypatch, crossref, "get_work", {"reference": [{"DOI": "10.1/a"}]})
+        stub_async(monkeypatch, opencitations, "get_references", {"references": [], "count": 0})
 
         result = await server.get_paper_references("10.1234/x")
 
@@ -865,17 +903,22 @@ class TestHysteresisBoundary:
 
     @staticmethod
     def _stub(monkeypatch, cr_count, oc_count):
-        async def fake_cr(doi, **kwargs):
-            return {"reference": [{"DOI": f"10.1/{i}"} for i in range(cr_count)]}
 
-        async def fake_oc(doi, **kwargs):
-            return {
+        stub_async(
+            monkeypatch,
+            crossref,
+            "get_work",
+            {"reference": [{"DOI": f"10.1/{i}"} for i in range(cr_count)]},
+        )
+        stub_async(
+            monkeypatch,
+            opencitations,
+            "get_references",
+            {
                 "references": [{"doi": f"10.2/{i}"} for i in range(oc_count)],
                 "count": oc_count,
-            }
-
-        monkeypatch.setattr(crossref, "get_work", fake_cr)
-        monkeypatch.setattr(opencitations, "get_references", fake_oc)
+            },
+        )
 
     @pytest.mark.parametrize(
         ("cr_count", "oc_count", "expected"),
@@ -907,10 +950,13 @@ class TestCitationsDispatch:
 
     @pytest.mark.asyncio
     async def test_auto_dispatches_to_opencitations(self, monkeypatch):
-        async def fake_oc(doi, **kwargs):
-            return {"citations": [{"doi": "10.x/a"}], "count": 1}
 
-        monkeypatch.setattr(opencitations, "get_citations", fake_oc)
+        stub_async(
+            monkeypatch,
+            opencitations,
+            "get_citations",
+            {"citations": [{"doi": "10.x/a"}], "count": 1},
+        )
 
         result = await server.get_paper_citations("10.1234/x")
         assert result["_source"] == "opencitations"
@@ -929,10 +975,13 @@ class TestCitationsDispatch:
         # OpenCitations is the only source of incoming citations, so there is
         # no survivor: its error is the whole response, and a retryable one
         # must stay flagged as such rather than reading as an empty page.
-        async def fake_oc(doi, **kwargs):
-            return {"error": "OpenCitations is unreachable", "retryable": True}
 
-        monkeypatch.setattr(opencitations, "get_citations", fake_oc)
+        stub_async(
+            monkeypatch,
+            opencitations,
+            "get_citations",
+            {"error": "OpenCitations is unreachable", "retryable": True},
+        )
 
         result = await server.get_paper_citations("10.1234/x")
 
@@ -944,10 +993,8 @@ class TestCitationsDispatch:
     async def test_count_missing_count_key_is_zero(self, monkeypatch):
         # If a success response ever lacks the 'count' key, the count tool
         # must degrade to 0 rather than KeyError into a raw 500.
-        async def fake_oc(doi, **kwargs):
-            return {"citations": []}
 
-        monkeypatch.setattr(opencitations, "get_citations", fake_oc)
+        stub_async(monkeypatch, opencitations, "get_citations", {"citations": []})
         _stub_openalex_work(monkeypatch)
 
         result = await server.get_paper_citations_count("10.1234/x")
@@ -1052,20 +1099,15 @@ class TestCitationsCountSurvey:
 
     @staticmethod
     def _stub(monkeypatch, *, oc, oa, oc_count=None):
-        async def fake_oc(doi, **kwargs):
-            return oc
 
-        async def fake_oa(doi, **kwargs):
-            return oa
-
-        async def fake_oc_count(doi, **kwargs):
-            # A retryable `oc` reaches the count endpoint, so every case must answer
-            # it; the default keeps the fallback failing too, leaving the list's error.
-            return oc_count if oc_count is not None else {"error": "count down"}
-
-        monkeypatch.setattr(opencitations, "get_citations", fake_oc)
-        monkeypatch.setattr(opencitations, "get_citation_count", fake_oc_count)
-        monkeypatch.setattr(openalex, "get_work", fake_oa)
+        stub_async(monkeypatch, opencitations, "get_citations", oc)
+        stub_async(
+            monkeypatch,
+            opencitations,
+            "get_citation_count",
+            oc_count if oc_count is not None else {"error": "count down"},
+        )
+        stub_async(monkeypatch, openalex, "get_work", oa)
 
     @pytest.mark.asyncio
     async def test_reports_both_sources(self, monkeypatch):
@@ -1097,10 +1139,12 @@ class TestCitationsCountSurvey:
 
         assert result["count"] == 3
 
-        async def fake_oc(doi, **kwargs):
-            return {"citations": [{"doi": f"10.9/{i}"} for i in range(3)], "count": 3}
-
-        monkeypatch.setattr(opencitations, "get_citations", fake_oc)
+        stub_async(
+            monkeypatch,
+            opencitations,
+            "get_citations",
+            {"citations": [{"doi": f"10.9/{i}"} for i in range(3)], "count": 3},
+        )
         page = await server.get_paper_citations("10.1234/x")
 
         assert page["total"] == result["count"]
@@ -1163,8 +1207,6 @@ class TestGraphToolsAcceptAnthologyIds:
 
     @pytest.mark.asyncio
     async def test_an_anthology_id_resolves_to_its_doi(self, monkeypatch):
-        async def fake_get_paper(identifier, **kwargs):
-            return {"anthology_id": "P16-1160", "doi": "10.18653/v1/P16-1160"}
 
         seen: list[str] = []
 
@@ -1172,7 +1214,12 @@ class TestGraphToolsAcceptAnthologyIds:
             seen.append(doi)
             return {"count": 3}
 
-        monkeypatch.setattr(acl, "get_paper", fake_get_paper)
+        stub_async(
+            monkeypatch,
+            acl,
+            "get_paper",
+            {"anthology_id": "P16-1160", "doi": "10.18653/v1/P16-1160"},
+        )
         monkeypatch.setattr(opencitations, "get_citations", fake_oc)
         _stub_openalex_work(monkeypatch)
 
@@ -1183,10 +1230,8 @@ class TestGraphToolsAcceptAnthologyIds:
 
     @pytest.mark.asyncio
     async def test_a_paper_without_a_doi_is_a_definitive_error(self, monkeypatch):
-        async def fake_get_paper(identifier, **kwargs):
-            return {"anthology_id": "W04-1013", "doi": None}
 
-        monkeypatch.setattr(acl, "get_paper", fake_get_paper)
+        stub_async(monkeypatch, acl, "get_paper", {"anthology_id": "W04-1013", "doi": None})
 
         result = await server.get_paper_citations_count("W04-1013")
 
@@ -1196,10 +1241,10 @@ class TestGraphToolsAcceptAnthologyIds:
 
     @pytest.mark.asyncio
     async def test_a_transient_record_failure_stays_retryable(self, monkeypatch):
-        async def fake_get_paper(identifier, **kwargs):
-            return {"error": "ACL Anthology: timeout", "retryable": True}
 
-        monkeypatch.setattr(acl, "get_paper", fake_get_paper)
+        stub_async(
+            monkeypatch, acl, "get_paper", {"error": "ACL Anthology: timeout", "retryable": True}
+        )
 
         result = await server.get_paper_citations_count("W04-1013")
 
@@ -1209,10 +1254,13 @@ class TestGraphToolsAcceptAnthologyIds:
 
     @pytest.mark.asyncio
     async def test_an_unknown_anthology_id_is_not_told_to_retry(self, monkeypatch):
-        async def fake_get_paper(identifier, **kwargs):
-            return {"error": "No ACL Anthology paper: W04-9999", "not_found": True}
 
-        monkeypatch.setattr(acl, "get_paper", fake_get_paper)
+        stub_async(
+            monkeypatch,
+            acl,
+            "get_paper",
+            {"error": "No ACL Anthology paper: W04-9999", "not_found": True},
+        )
 
         result = await server.get_paper_citations_count("W04-9999")
 
@@ -1254,10 +1302,8 @@ class TestCountEndpointFallback:
 
     @staticmethod
     def _stub_crossref(monkeypatch):
-        async def fake(doi, **kwargs):
-            return {"reference": []}
 
-        monkeypatch.setattr(crossref, "get_work", fake)
+        stub_async(monkeypatch, crossref, "get_work", {"reference": []})
 
     @pytest.mark.asyncio
     async def test_a_timed_out_reference_list_still_yields_a_count(self, monkeypatch):
@@ -1356,14 +1402,13 @@ class TestCountEndpointFallback:
     async def test_force_refresh_reaches_the_fallback(self, monkeypatch):
         seen: dict[str, bool] = {}
 
-        async def fake_edges(doi, *, force_refresh=False):
-            return {"error": "timed out", "retryable": True}
-
         async def fake_tally(doi, *, force_refresh=False):
             seen["tally"] = force_refresh
             return {"count": 1}
 
-        monkeypatch.setattr(opencitations, "get_citations", fake_edges)
+        stub_async(
+            monkeypatch, opencitations, "get_citations", {"error": "timed out", "retryable": True}
+        )
         monkeypatch.setattr(opencitations, "get_citation_count", fake_tally)
         _stub_openalex_work(monkeypatch)
 
@@ -1395,14 +1440,16 @@ class TestGraphToolsAcceptWorkIds:
     async def test_a_work_id_resolves_to_its_doi(self, monkeypatch):
         seen: list[str] = []
 
-        async def fake_resolve(work_id, **kwargs):
-            return {"doi": "10.1234/x", "openalex_id": "https://openalex.org/W4312223440"}
-
         async def fake_oc(doi, **kwargs):
             seen.append(doi)
             return {"citations": [], "count": 0}
 
-        monkeypatch.setattr(openalex, "resolve_work_id", fake_resolve)
+        stub_async(
+            monkeypatch,
+            openalex,
+            "resolve_work_id",
+            {"doi": "10.1234/x", "openalex_id": "https://openalex.org/W4312223440"},
+        )
         monkeypatch.setattr(opencitations, "get_citations", fake_oc)
 
         result = await server.get_paper_citations("openalex:W4312223440")
@@ -1412,14 +1459,14 @@ class TestGraphToolsAcceptWorkIds:
 
     @pytest.mark.asyncio
     async def test_a_work_id_with_no_doi_is_refused_before_a_request(self, monkeypatch):
-        async def fake_resolve(work_id, **kwargs):
-            return {"doi": None, "openalex_id": "https://openalex.org/W1"}
 
-        async def fake_oc(doi, **kwargs):
-            raise AssertionError("must not reach OpenCitations")
-
-        monkeypatch.setattr(openalex, "resolve_work_id", fake_resolve)
-        monkeypatch.setattr(opencitations, "get_citations", fake_oc)
+        stub_async(
+            monkeypatch,
+            openalex,
+            "resolve_work_id",
+            {"doi": None, "openalex_id": "https://openalex.org/W1"},
+        )
+        stub_async_fail(monkeypatch, opencitations, "get_citations", "must not reach OpenCitations")
 
         result = await server.get_paper_citations("W4312223440")
 
@@ -1483,14 +1530,17 @@ class TestOpenAlexCitationsPaging:
 
     @pytest.mark.asyncio
     async def test_supports_doi_less_openalex_work_id_directly(self, monkeypatch):
-        async def fake_resolve(work_id, **kwargs):
-            return {"doi": None, "openalex_id": "https://openalex.org/W4312223440"}
 
         async def fake_citing(work_id, *, page=1, per_page=20, sort="cited_by_count"):
             assert work_id == "W4312223440"
             return {"total_results": 1, "items": [{"id": "https://openalex.org/W2", "title": "C"}]}
 
-        monkeypatch.setattr(openalex, "resolve_work_id", fake_resolve)
+        stub_async(
+            monkeypatch,
+            openalex,
+            "resolve_work_id",
+            {"doi": None, "openalex_id": "https://openalex.org/W4312223440"},
+        )
         monkeypatch.setattr(openalex, "get_citing_works", fake_citing)
 
         result = await server.get_paper_citations("W4312223440", source="openalex")
@@ -1501,10 +1551,13 @@ class TestOpenAlexCitationsPaging:
 
     @pytest.mark.asyncio
     async def test_transient_opencitations_error_suggests_openalex(self, monkeypatch):
-        async def fake_oc(doi, **kwargs):
-            return {"error": "OpenCitations 504", "retryable": True}
 
-        monkeypatch.setattr(opencitations, "get_citations", fake_oc)
+        stub_async(
+            monkeypatch,
+            opencitations,
+            "get_citations",
+            {"error": "OpenCitations 504", "retryable": True},
+        )
 
         result = await server.get_paper_citations("10.1234/x")
         assert "source='openalex'" in result["suggestion"]
