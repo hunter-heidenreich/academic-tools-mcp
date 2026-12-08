@@ -18,7 +18,7 @@ import httpx
 import pytest
 
 import academic_tools_mcp
-from academic_tools_mcp.download import openaccess
+from academic_tools_mcp import openaccess
 from academic_tools_mcp.net import http
 from academic_tools_mcp.providers import crossref, openalex, opencitations, paperswithcode
 

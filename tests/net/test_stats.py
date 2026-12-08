@@ -211,7 +211,7 @@ class TestSnapshot:
         """One row per provider. Keying in-flight off anything but the
         throttle's own namespace splits a provider across two rows, and an
         operator reading the hit rate of a module sees half its story."""
-        from academic_tools_mcp.download import openaccess
+        from academic_tools_mcp import openaccess
 
         stats.incr(openaccess.NAMESPACE, "cache_hits")
         monkeypatch.setattr(openaccess._throttle, "pending", 2)

@@ -18,13 +18,13 @@ from typing import Any
 
 import httpx
 
-from .. import manual
-from ..net import clients
-from ..net.throttle import Throttle
-from ..providers import openalex
-from ..store import singleflight
-from ..util import jsonshape, useragent
-from . import protocol, streaming
+from . import manual
+from .download import protocol, streaming
+from .net import clients
+from .net.throttle import Throttle
+from .providers import openalex
+from .store import singleflight
+from .util import jsonshape, useragent
 
 NAMESPACE = "oa_download"
 

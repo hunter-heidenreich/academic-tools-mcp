@@ -15,8 +15,7 @@ import asyncio
 
 from hypothesis import HealthCheck, given, settings, strategies as st
 
-from academic_tools_mcp import manual
-from academic_tools_mcp.download import openaccess
+from academic_tools_mcp import manual, openaccess
 from academic_tools_mcp.providers import openalex
 from tests.helpers.download_fakes import install_stream, mock_stream_response, passthrough_slot
 from tests.util.test_doinorm_properties import generic_dois

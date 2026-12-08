@@ -18,8 +18,8 @@ from unittest.mock import MagicMock
 import httpx
 import pytest
 
-from academic_tools_mcp import manual
-from academic_tools_mcp.download import openaccess, streaming
+from academic_tools_mcp import manual, openaccess
+from academic_tools_mcp.download import streaming
 from academic_tools_mcp.net import clients
 from academic_tools_mcp.providers import acl, arxiv, biorxiv, openalex
 from academic_tools_mcp.store import cache, stems

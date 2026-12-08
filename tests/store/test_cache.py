@@ -78,7 +78,7 @@ class TestNamespaceVocabulary:
     def test_a_module_rename_does_not_move_its_namespace(self):
         declared = self._declared()
         assert declared["academic_tools_mcp.providers.acl"] == "acl_anthology"
-        assert declared["academic_tools_mcp.download.openaccess"] == "oa_download"
+        assert declared["academic_tools_mcp.openaccess"] == "oa_download"
 
 
 class TestCacheRootResolution:

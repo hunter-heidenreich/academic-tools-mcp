@@ -31,19 +31,11 @@ _LAYERS: tuple[tuple[str, frozenset[str]], ...] = (
     ("leaf", frozenset({"util", "fast_extract"})),
     ("net", frozenset({"net"})),
     ("store", frozenset({"store"})),
-    # `download/` groups by job, not by layer, and these two really are at
-    # different heights: `streaming` is the transport every provider uses,
-    # while `openaccess` decides *which* URL may be fetched and so consumes
-    # `openalex` and `manual`. Listed per module rather than pretending the
-    # directory is one rank.
-    (
-        "download",
-        frozenset({"download", "download.artifact", "download.protocol", "download.streaming"}),
-    ),
+    ("download", frozenset({"download"})),
     ("providers", frozenset({"providers"})),
     (
         "content",
-        frozenset({"papers", "manual", "corpus", "bibtex", "download.openaccess"}),
+        frozenset({"papers", "manual", "corpus", "bibtex", "openaccess"}),
     ),
     ("app", frozenset({"app"})),
     ("tools", frozenset({"tools"})),
@@ -59,7 +51,7 @@ _LAYER_NAME = {rank: label for rank, (label, _) in enumerate(_LAYERS)}
 # need it for their `_get_client() -> httpx.AsyncClient` annotation. Nothing
 # above them talks HTTP directly.
 _MAY_IMPORT_HTTPX = frozenset(
-    {"net.clients", "net.http", "net.throttle", "download.streaming", "download.openaccess"}
+    {"net.clients", "net.http", "net.throttle", "download.streaming", "openaccess"}
 )
 
 

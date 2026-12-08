@@ -28,8 +28,7 @@ from typing import Any
 import pytest
 from hypothesis import HealthCheck, given, settings, strategies as st
 
-from academic_tools_mcp import manual, papers, server
-from academic_tools_mcp.download import openaccess
+from academic_tools_mcp import manual, openaccess, papers, server
 from academic_tools_mcp.providers import acl, arxiv, biorxiv
 from academic_tools_mcp.store import cache, stems
 from academic_tools_mcp.tools import pipeline
