@@ -12,7 +12,7 @@ import pytest
 
 from academic_tools_mcp import server
 from academic_tools_mcp.providers import openalex, paperswithcode
-from academic_tools_mcp.tools import catalog
+from academic_tools_mcp.tools import paperswithcode as catalog
 
 _RECORD: dict[str, Any] = {
     "pwc_id": "755",
