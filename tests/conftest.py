@@ -335,3 +335,11 @@ def real_pdf(tmp_path: Any) -> Any:
     pdf = tmp_path / "fake.pdf"
     pdf.write_bytes(b"%PDF-1.4 stub")
     return pdf
+
+
+@pytest.fixture
+def full_disk(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Make ``atomic.write_text`` raise ``ENOSPC`` for the current test."""
+    from tests.helpers.conversion_fakes import simulate_full_disk
+
+    simulate_full_disk(monkeypatch)

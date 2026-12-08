@@ -529,3 +529,68 @@ class TestFormatOpenalexWorkTriage:
         assert out["pmid"] is None
         assert out["pmcid"] is None
         assert out["arxiv_id"] is None
+
+    @pytest.mark.parametrize("bad_authorships", [["not a dict"], [{"author": None}]])
+    def test_malformed_authorship_entries_degrade_cleanly(self, bad_authorships) -> None:
+        out = app.format_openalex_work_triage({"authorships": bad_authorships})
+        assert out["first_author"] is None
+
+
+class TestResolvePaperTargetAndTrades:
+    @pytest.mark.asyncio
+    async def test_resolve_paper_target_returns_target_or_error(self, monkeypatch) -> None:
+        stub_async(monkeypatch, openalex, "resolve_pmid", {"doi": "10.1038/x", "openalex_id": "W1"})
+        res = await app.resolve_paper_target("pmid:20079334")
+        assert isinstance(res, tuple)
+        resolved, target = res
+        assert resolved == "10.1038/x"
+        assert target["canonical"] == "10.1038/x"
+
+        stub_async(
+            monkeypatch, openalex, "resolve_pmid", {"error": "No work found", "not_found": True}
+        )
+        err = await app.resolve_paper_target("pmid:99999999")
+        assert isinstance(err, dict) and "error" in err
+
+    def test_openalex_refresh_needed(self) -> None:
+        assert (
+            app.openalex_refresh_needed("W123456789", was_non_doi=True, force_refresh=True) is False
+        )
+        assert (
+            app.openalex_refresh_needed("10.1038/x", was_non_doi=True, force_refresh=True) is True
+        )
+        assert (
+            app.openalex_refresh_needed("W123456789", was_non_doi=False, force_refresh=True) is True
+        )
+        assert (
+            app.openalex_refresh_needed("10.1038/x", was_non_doi=False, force_refresh=False)
+            is False
+        )
+
+    @pytest.mark.asyncio
+    async def test_prebatch_openalex_trades_batches_buckets_gt_1_only(self, monkeypatch) -> None:
+        batch_calls = stub_async(monkeypatch, openalex, "resolve_pmids_batch", {})
+        work_batch_calls = stub_async(monkeypatch, openalex, "resolve_work_ids_batch", {})
+
+        prebatched = await app.prebatch_openalex_trades(
+            ["pmid:1", "pmid:2", "openalex:W1", "10.1038/x"], force_refresh=True
+        )
+        assert prebatched == {"pmid:1", "pmid:2"}
+        assert len(batch_calls) == 1
+        assert batch_calls[0][0] == (["pmid:1", "pmid:2"],)
+        assert batch_calls[0][1] == {"force_refresh": True}
+        assert work_batch_calls == []
+
+    @pytest.mark.asyncio
+    async def test_read_markdown_reads_utf8_under_c_locale(self) -> None:
+        from academic_tools_mcp.store import stems
+        from tests.helpers.conversion_fakes import c_ctype_locale
+
+        md_path = stems.markdown_path("arxiv", "2301.00001")
+        md_path.parent.mkdir(parents=True, exist_ok=True)
+        md_path.write_text("# Café\n\nSchrödinger — αβγ\n", encoding="utf-8")
+
+        with c_ctype_locale():
+            res = await app.read_markdown("2301.00001", lambda text: text)
+        assert isinstance(res, tuple)
+        assert "Schrödinger" in res[1]
