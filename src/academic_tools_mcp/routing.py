@@ -78,18 +78,25 @@ _METADATA_SOURCE_BY_NAMESPACE: dict[str, MetadataSource] = {
 }
 
 
-def resolve_metadata_source(identifier: str) -> MetadataSource | None:
-    """Detect which provider should serve *metadata* for *identifier*.
+def resolve_metadata(identifier: str) -> tuple[MetadataSource, str] | tuple[None, None]:
+    """Detect ``(metadata_source, canonical_id)`` for *identifier*, or ``(None, None)``.
 
-    ``None`` when nothing claims it. Derived from :func:`resolve_target`, not a
-    second pass over the shapes, so storage and metadata cannot disagree; only
-    the ``manual`` fallback re-tests its key.
+    Derived from :func:`resolve_target`, not a second pass over the shapes, so
+    storage and metadata routing cannot disagree; only the ``manual`` fallback
+    re-tests its key.
     """
     target = resolve_target(identifier)
 
     if source := _METADATA_SOURCE_BY_NAMESPACE.get(target["namespace"]):
-        return source
+        return source, target["canonical"]
 
-    if doinorm.looks_like_doi(target["canonical"]) or openalex.is_work_id(identifier):
-        return "openalex"
-    return None
+    if doinorm.looks_like_doi(target["canonical"]):
+        return "openalex", target["canonical"]
+    if openalex.is_work_id(identifier):
+        return "openalex", openalex.canonical_work_id(identifier)
+    return None, None
+
+
+def resolve_metadata_source(identifier: str) -> MetadataSource | None:
+    """Detect which provider should serve *metadata* for *identifier*, or ``None``."""
+    return resolve_metadata(identifier)[0]

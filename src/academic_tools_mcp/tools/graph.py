@@ -13,13 +13,13 @@ from ..app import (
     PAGE_SIZE,
     READ_ONLY_NETWORK_ANNOTATIONS,
     enrich_error,
-    format_openalex_work_triage,
     mcp,
     page_bounds,
     resolve_doi_identifier,
 )
 from ..providers import crossref, openalex, opencitations
 from ..util.jsonshape import as_int, dict_list
+from .formatting import format_openalex_work_triage
 
 REF_SOURCE = Annotated[
     Literal["auto", "crossref", "opencitations"],

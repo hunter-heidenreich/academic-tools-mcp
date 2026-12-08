@@ -12,7 +12,6 @@ from ..app import (
     FORCE_REFRESH,
     READ_ONLY_NETWORK_ANNOTATIONS,
     enrich_error,
-    is_openalex_traded_id,
     mcp,
     openalex_arxiv_id,
     openalex_refresh_needed,
@@ -86,7 +85,6 @@ async def _resolve_to_arxiv_id(
     """
     if arxiv.is_arxiv_id(identifier):
         return identifier, None
-    was_non_doi = is_openalex_traded_id(identifier)
     routed, trade_err = await resolve_paper_identifier(identifier, force_refresh=force_refresh)
     if trade_err is not None:
         return None, trade_err
@@ -95,9 +93,7 @@ async def _resolve_to_arxiv_id(
     if doinorm.looks_like_doi(routed) or openalex.is_work_id(routed):
         work = await openalex.get_work(
             routed,
-            force_refresh=openalex_refresh_needed(
-                routed, was_non_doi=was_non_doi, force_refresh=force_refresh
-            ),
+            force_refresh=openalex_refresh_needed(identifier, routed, force_refresh=force_refresh),
         )
         if "error" in work:
             if work.get("not_found") is True:

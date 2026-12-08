@@ -319,6 +319,29 @@ def _extract_batch_work_id(work: dict[str, Any]) -> str | None:
     return _extract_id(work.get("id"), canonical_work_id, _WORK_ID_RE)
 
 
+def work_pmid(work: dict[str, Any]) -> str | None:
+    """The work's PMID as bare digits, or ``None``.
+
+    OpenAlex spells it as a PubMed URL; normalized here so the server hands back
+    a spelling it also accepts. ``isdecimal``, not ``is_pmid``: short PMIDs on
+    early papers are real.
+    """
+    raw = as_dict(work.get("ids")).get("pmid")
+    if not isinstance(raw, str) or not raw:
+        return None
+    normalized = normalize_pmid(raw)
+    return normalized if normalized.isdecimal() else None
+
+
+def work_pmcid(work: dict[str, Any]) -> str | None:
+    """The work's canonical ``PMC<digits>`` ID, or ``None``."""
+    raw = as_dict(work.get("ids")).get("pmcid")
+    if not isinstance(raw, str) or not raw:
+        return None
+    normalized = normalize_pmcid(raw)
+    return normalized if is_pmcid(normalized) else None
+
+
 def _extract_batch_pmcid(work: dict[str, Any]) -> str | None:
     """The canonical bare PMCID from an OpenAlex work's ``ids.pmcid``, or None."""
     return _extract_id(as_dict(work.get("ids")).get("pmcid"), canonical_pmcid, _PMCID_RE)

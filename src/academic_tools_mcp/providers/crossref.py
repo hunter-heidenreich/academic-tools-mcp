@@ -21,6 +21,7 @@ from .crossref_parse import (
     relations as relations,
     retracts as retracts,
     updates as updates,
+    work_date as work_date,
 )
 
 CROSSREF_BASE_URL = "https://api.crossref.org/v1"

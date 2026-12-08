@@ -21,7 +21,7 @@ from .net import clients, http
 from .providers import acl, arxiv, openalex
 from .store import cache, stems
 from .util import doinorm
-from .util.jsonshape import as_dict, as_int, dict_list
+from .util.jsonshape import as_dict, dict_list
 
 _T = TypeVar("_T")
 
@@ -127,35 +127,23 @@ mcp = FastMCP(
     ),
 )
 
+
+def _annotations(*, read_only: bool, open_world: bool) -> ToolAnnotations:
+    """Build a non-destructive, idempotent ``ToolAnnotations`` preset."""
+    return ToolAnnotations(
+        readOnlyHint=read_only,
+        destructiveHint=False,
+        idempotentHint=True,
+        openWorldHint=open_world,
+    )
+
+
 # Shared MCP ToolAnnotations presets so MCP hosts can safely auto-approve
 # read-only lookups and distinguish local cache writes from network fetches.
-READ_ONLY_NETWORK_ANNOTATIONS = ToolAnnotations(
-    readOnlyHint=True,
-    destructiveHint=False,
-    idempotentHint=True,
-    openWorldHint=True,
-)
-
-READ_ONLY_LOCAL_ANNOTATIONS = ToolAnnotations(
-    readOnlyHint=True,
-    destructiveHint=False,
-    idempotentHint=True,
-    openWorldHint=False,
-)
-
-CACHE_WRITE_NETWORK_ANNOTATIONS = ToolAnnotations(
-    readOnlyHint=False,
-    destructiveHint=False,
-    idempotentHint=True,
-    openWorldHint=True,
-)
-
-CACHE_WRITE_LOCAL_ANNOTATIONS = ToolAnnotations(
-    readOnlyHint=False,
-    destructiveHint=False,
-    idempotentHint=True,
-    openWorldHint=False,
-)
+READ_ONLY_NETWORK_ANNOTATIONS = _annotations(read_only=True, open_world=True)
+READ_ONLY_LOCAL_ANNOTATIONS = _annotations(read_only=True, open_world=False)
+CACHE_WRITE_NETWORK_ANNOTATIONS = _annotations(read_only=False, open_world=True)
+CACHE_WRITE_LOCAL_ANNOTATIONS = _annotations(read_only=False, open_world=False)
 
 DOI = Annotated[
     str,
@@ -190,13 +178,6 @@ CACHE_SEARCH_NAMESPACE = Annotated[
     str | None,
     Field(description="Optional cache namespace filter (arxiv, biorxiv, acl_anthology, manual)."),
 ]
-
-
-# A publication-year filter, bounded generously rather than precisely: the job is
-# to reject a negative, a zero or a pasted identifier before it costs an upstream
-# 400, not to claim the real range of either index.
-SEARCH_YEAR_MIN = 1000
-SEARCH_YEAR_MAX = 2100
 
 
 # Single-homed: every "run the pipeline first" suggestion quotes this chain.
@@ -294,17 +275,14 @@ _NON_DOI_TRADES: tuple[_NonDoiTrade, ...] = (
 )
 
 
-def is_openalex_traded_id(identifier: str) -> bool:
-    """Whether *identifier* is a PMID, PMCID, or OpenAlex work ID traded via OpenAlex."""
-    return any(trade.predicate(identifier) for trade in _NON_DOI_TRADES)
-
-
-def openalex_refresh_needed(routed: str, *, was_non_doi: bool, force_refresh: bool) -> bool:
+def openalex_refresh_needed(original_id: str, routed: str, *, force_refresh: bool) -> bool:
     """Whether a follow-up ``openalex.get_work`` still needs ``force_refresh``.
 
-    A non-DOI trade that stayed an OpenAlex work ID just refreshed that work
-    into ``works``; refreshing again would spend a second upstream GET.
+    A non-DOI trade (PMID/PMCID/OpenAlex work ID) that stayed an OpenAlex work ID
+    just refreshed that work into ``works``; refreshing again would spend a second
+    upstream GET.
     """
+    was_non_doi = any(trade.predicate(original_id) for trade in _NON_DOI_TRADES)
     return force_refresh and not (was_non_doi and openalex.is_work_id(routed))
 
 
@@ -542,53 +520,6 @@ def page_bounds(page: int, page_size: int) -> tuple[int, int]:
     return start, start + page_size
 
 
-# Crossref date fallback order: `posted` is the preprint date, so it answers last.
-_CROSSREF_DATE_KEYS = ("issued", "published-print", "published-online", "published", "posted")
-
-
-def crossref_date(work: dict[str, Any]) -> tuple[int | None, str | None]:
-    """``(year, ISO-date)`` from a Crossref work, else ``(None, None)``.
-
-    ``{"date-parts": [[year, month, day]]}``, month and day optional. Every level
-    is shape-checked, not null-checked: the ``message`` arrives verbatim, and a
-    bad record degrades instead of raising past ``{error}``.
-    """
-    for key in _CROSSREF_DATE_KEYS:
-        parts = as_dict(work.get(key)).get("date-parts")
-        first = parts[0] if isinstance(parts, list) and parts else []
-        if isinstance(first, list) and first and (year := as_int(first[0])) is not None:
-            iso = f"{year:04d}"
-            if len(first) >= 2 and (month := as_int(first[1])) is not None:
-                iso += f"-{month:02d}"
-                if len(first) >= 3 and (day := as_int(first[2])) is not None:
-                    iso += f"-{day:02d}"
-            return year, iso
-    return None, None
-
-
-def openalex_pmid(work: dict[str, Any]) -> str | None:
-    """The work's PMID as bare digits, or ``None``.
-
-    OpenAlex spells it as a PubMed URL; normalized here so the server hands back
-    a spelling it also accepts. ``isdecimal``, not ``is_pmid``: that predicate's
-    floor on a bare run is a routing tier, and short PMIDs on early papers are
-    real.
-    """
-    raw = as_dict(work.get("ids")).get("pmid")
-    if not isinstance(raw, str) or not raw:
-        return None
-    normalized = openalex.normalize_pmid(raw)
-    return normalized if normalized.isdecimal() else None
-
-
-def openalex_pmcid(work: dict[str, Any]) -> str | None:
-    """The work's canonical ``PMC<digits>`` ID, or ``None``."""
-    raw = as_dict(work.get("ids")).get("pmcid")
-    if not isinstance(raw, str) or not raw:
-        return None
-    return openalex.normalize_pmcid(raw) if openalex.is_pmcid(raw) else None
-
-
 def openalex_arxiv_id(work: dict[str, Any]) -> str | None:
     """The work's versionless arXiv ID, or ``None``.
 
@@ -612,25 +543,3 @@ def openalex_arxiv_id(work: dict[str, Any]) -> str | None:
         if isinstance(raw, str) and arxiv.is_arxiv_id(raw):
             return arxiv.strip_version(arxiv.normalize_arxiv_id(raw))
     return None
-
-
-def format_openalex_work_triage(work: dict[str, Any]) -> dict[str, Any]:
-    """Extract lean triage fields from one OpenAlex work (shared by search and citations)."""
-    authorships = dict_list(work.get("authorships"))
-    first_author = (
-        as_dict(authorships[0].get("author")).get("display_name") if authorships else None
-    )
-    raw_doi = work.get("doi")
-    return {
-        "doi": doinorm.normalize(raw_doi) if isinstance(raw_doi, str) else None,
-        "openalex_id": work.get("id"),
-        "pmid": openalex_pmid(work),
-        "pmcid": openalex_pmcid(work),
-        "arxiv_id": openalex_arxiv_id(work),
-        "title": work.get("title"),
-        "first_author": first_author,
-        "author_count": len(authorships),
-        "publication_year": work.get("publication_year"),
-        "cited_by_count": work.get("cited_by_count"),
-        "is_oa": as_dict(work.get("open_access")).get("is_oa"),
-    }

@@ -64,31 +64,37 @@ class TestLifespanSweeps:
 
 
 class TestCrossrefDateHelper:
-    """Unit coverage for the shared app.crossref_date helper (used by both
+    """Unit coverage for the shared crossref.work_date helper (used by both
     paper.py metadata formatting and search.py year extraction, so the two
     can't drift on whether `posted` counts)."""
 
     def test_reads_posted(self) -> None:
-        assert app.crossref_date({"posted": {"date-parts": [[2025, 11, 3]]}}) == (
+        from academic_tools_mcp.providers import crossref
+
+        assert crossref.work_date({"posted": {"date-parts": [[2025, 11, 3]]}}) == (
             2025,
             "2025-11-03",
         )
 
     def test_issued_wins_over_posted(self) -> None:
+        from academic_tools_mcp.providers import crossref
+
         work = {"issued": {"date-parts": [[2024]]}, "posted": {"date-parts": [[2023]]}}
-        assert app.crossref_date(work) == (2024, "2024")
+        assert crossref.work_date(work) == (2024, "2024")
 
     def test_guards_malformed_date_parts(self) -> None:
-        assert app.crossref_date({"issued": {"date-parts": None}}) == (None, None)
-        assert app.crossref_date({"issued": {"date-parts": []}}) == (None, None)
-        assert app.crossref_date({"issued": {"date-parts": [[None]]}}) == (None, None)
-        assert app.crossref_date({"issued": {"date-parts": [[True, False, True]]}}) == (None, None)
-        assert app.crossref_date({"issued": {"date-parts": [[2024, True, 3]]}}) == (2024, "2024")
-        assert app.crossref_date({"issued": {"date-parts": [[2024, 5, False]]}}) == (
+        from academic_tools_mcp.providers import crossref
+
+        assert crossref.work_date({"issued": {"date-parts": None}}) == (None, None)
+        assert crossref.work_date({"issued": {"date-parts": []}}) == (None, None)
+        assert crossref.work_date({"issued": {"date-parts": [[None]]}}) == (None, None)
+        assert crossref.work_date({"issued": {"date-parts": [[True, False, True]]}}) == (None, None)
+        assert crossref.work_date({"issued": {"date-parts": [[2024, True, 3]]}}) == (2024, "2024")
+        assert crossref.work_date({"issued": {"date-parts": [[2024, 5, False]]}}) == (
             2024,
             "2024-05",
         )
-        assert app.crossref_date({}) == (None, None)
+        assert crossref.work_date({}) == (None, None)
 
 
 class TestOpenalexArxivId:
@@ -189,35 +195,6 @@ class TestPageBounds:
         self, page: int, page_size: int, expected: tuple[int, int]
     ) -> None:
         assert app.page_bounds(page, page_size) == expected
-
-
-class TestIsOpenalexTradedId:
-    @pytest.mark.parametrize(
-        "identifier",
-        [
-            "pmid:20079334",
-            "20079334",
-            "PMC1762313",
-            "pmc1762313",
-            "W4312223440",
-            "https://openalex.org/W4312223440",
-        ],
-    )
-    def test_recognizes_traded_shapes(self, identifier: str) -> None:
-        assert app.is_openalex_traded_id(identifier) is True
-
-    @pytest.mark.parametrize(
-        "identifier",
-        [
-            "10.1038/nature12373",
-            "2301.00001",
-            "P16-1160",
-            "W1",
-            "my reading notes",
-        ],
-    )
-    def test_rejects_non_traded_shapes(self, identifier: str) -> None:
-        assert app.is_openalex_traded_id(identifier) is False
 
 
 class TestResolvePaperIdentifier:
@@ -462,7 +439,7 @@ class TestOpenalexPmidAndPmcid:
         ],
     )
     def test_openalex_pmid(self, work: dict[str, object], expected: str | None) -> None:
-        assert app.openalex_pmid(work) == expected
+        assert openalex.work_pmid(work) == expected
 
     @pytest.mark.parametrize(
         ("work", "expected"),
@@ -480,11 +457,13 @@ class TestOpenalexPmidAndPmcid:
         ],
     )
     def test_openalex_pmcid(self, work: dict[str, object], expected: str | None) -> None:
-        assert app.openalex_pmcid(work) == expected
+        assert openalex.work_pmcid(work) == expected
 
 
 class TestFormatOpenalexWorkTriage:
     def test_extracts_full_triage_slice(self) -> None:
+        from academic_tools_mcp.tools.formatting import format_openalex_work_triage
+
         work = make_openalex_work(
             id="https://openalex.org/W42",
             doi="https://doi.org/10.1038/Nature12373",
@@ -503,7 +482,7 @@ class TestFormatOpenalexWorkTriage:
             ],
         )
 
-        assert app.format_openalex_work_triage(work) == {
+        assert format_openalex_work_triage(work) == {
             "doi": "10.1038/Nature12373",
             "openalex_id": "https://openalex.org/W42",
             "pmid": "20079334",
@@ -518,7 +497,9 @@ class TestFormatOpenalexWorkTriage:
         }
 
     def test_guards_missing_and_malformed_nested_fields(self) -> None:
-        out = app.format_openalex_work_triage(
+        from academic_tools_mcp.tools.formatting import format_openalex_work_triage
+
+        out = format_openalex_work_triage(
             {"doi": 123, "authorships": None, "open_access": "bad", "ids": "bad"}
         )
 
@@ -532,7 +513,9 @@ class TestFormatOpenalexWorkTriage:
 
     @pytest.mark.parametrize("bad_authorships", [["not a dict"], [{"author": None}]])
     def test_malformed_authorship_entries_degrade_cleanly(self, bad_authorships) -> None:
-        out = app.format_openalex_work_triage({"authorships": bad_authorships})
+        from academic_tools_mcp.tools.formatting import format_openalex_work_triage
+
+        out = format_openalex_work_triage({"authorships": bad_authorships})
         assert out["first_author"] is None
 
 
@@ -554,18 +537,13 @@ class TestResolvePaperTargetAndTrades:
 
     def test_openalex_refresh_needed(self) -> None:
         assert (
-            app.openalex_refresh_needed("W123456789", was_non_doi=True, force_refresh=True) is False
+            app.openalex_refresh_needed("pmid:20079334", "W123456789", force_refresh=True) is False
         )
-        assert (
-            app.openalex_refresh_needed("10.1038/x", was_non_doi=True, force_refresh=True) is True
-        )
-        assert (
-            app.openalex_refresh_needed("W123456789", was_non_doi=False, force_refresh=True) is True
-        )
-        assert (
-            app.openalex_refresh_needed("10.1038/x", was_non_doi=False, force_refresh=False)
-            is False
-        )
+        assert app.openalex_refresh_needed("PMC1762313", "W123456789", force_refresh=True) is False
+        assert app.openalex_refresh_needed("W123456789", "W123456789", force_refresh=True) is False
+        assert app.openalex_refresh_needed("pmid:20079334", "10.1038/x", force_refresh=True) is True
+        assert app.openalex_refresh_needed("10.1038/x", "W123456789", force_refresh=True) is True
+        assert app.openalex_refresh_needed("10.1038/x", "10.1038/x", force_refresh=False) is False
 
     @pytest.mark.asyncio
     async def test_prebatch_openalex_trades_batches_buckets_gt_1_only(self, monkeypatch) -> None:
