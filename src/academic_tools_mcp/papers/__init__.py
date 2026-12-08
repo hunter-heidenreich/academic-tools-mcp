@@ -38,7 +38,6 @@ from .sections import (
     get_markdown_content,
     get_section_content,
     parse_sections,
-    parse_sections_and_detect,
     section_at_offset,
 )
 
@@ -53,7 +52,6 @@ __all__ = [
     "get_or_parse_sections",
     "get_section_content",
     "parse_sections",
-    "parse_sections_and_detect",
     "recorded_canonical_id",
     "recorded_conversion_mode",
     "rekey_sections",

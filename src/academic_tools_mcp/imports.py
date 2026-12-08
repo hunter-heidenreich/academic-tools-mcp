@@ -49,10 +49,10 @@ def _migrate_stems(
     """Re-file matching PDF/markdown stems from *source_namespaces* into *dest_namespace*."""
     refiled = 0
     for source_ns in source_namespaces:
-        for entity in ("pdfs", "markdown"):
+        for entity, expected_suffix in (("pdfs", ".pdf"), ("markdown", ".md")):
             target_dir = cache.cache_dir(dest_namespace, entity)
             for path in stems.list_dir(cache.cache_dir(source_ns, entity)):
-                if path.suffix not in (".pdf", ".md"):
+                if path.suffix != expected_suffix:
                     continue
                 claim = classify(path.stem)
                 if claim is None:
@@ -90,20 +90,15 @@ def migrate_acl_stems() -> int:
     Idempotent and best-effort, once at startup; returns files re-filed. Opaque
     hosted DOIs are left to :func:`refile_hosted_doi_stems`.
     """
-
-    def _classify(stem: str) -> tuple[str, RefileOutcome] | None:
-        key = _misfiled_anthology_id(stem)
-        return (key, "moved") if key is not None else None
-
-    return _migrate_stems((acl.NAMESPACE, _MANUAL_NS), acl.NAMESPACE, _classify)
+    return _migrate_stems((acl.NAMESPACE, _MANUAL_NS), acl.NAMESPACE, _misfiled_anthology_id)
 
 
-def _misfiled_anthology_id(stem: str) -> str | None:
+def _misfiled_anthology_id(stem: str) -> tuple[str, RefileOutcome] | None:
     """The Anthology ID the router gives a stored stem, trying ``_`` as ``/``; else ``None``."""
     for candidate in _slash_candidates(stem):
         target = resolve_target(candidate)
         if target["namespace"] == acl.NAMESPACE:
-            return target["canonical"]
+            return target["canonical"], "moved"
     return None
 
 
@@ -370,6 +365,22 @@ def import_local_pdf(
 # Markdown import
 
 
+def _read_utf8(
+    path: Path,
+    *,
+    decode_error: Callable[[UnicodeDecodeError], str],
+    read_error: Callable[[OSError], str],
+) -> str | dict[str, Any]:
+    """Read a UTF-8 file, returning its text or a structured ``{"error": ...}`` dict."""
+    try:
+        # Explicit UTF-8, as written: a locale-default read mis-decodes under LC_ALL=C.
+        return path.read_text(encoding="utf-8")
+    except UnicodeDecodeError as e:
+        return {"error": decode_error(e)}
+    except OSError as e:
+        return {"error": read_error(e)}
+
+
 def import_markdown(
     file_path: str, identifier: str, *, force_refresh: bool = False
 ) -> dict[str, Any]:
@@ -391,17 +402,16 @@ def import_markdown(
     if not force_refresh and md_path.exists():
         return _cached_markdown(md_path, namespace, canonical, identifier)
 
-    try:
-        markdown = source.read_text(encoding="utf-8")
-    except UnicodeDecodeError as e:
-        return {
-            "error": (
-                f"Could not decode {file_path} as UTF-8 ({e.reason} at byte {e.start}). "
-                "Re-save the file as UTF-8 and retry."
-            )
-        }
-    except OSError as e:
-        return {"error": f"Could not read file {file_path}: {e}"}
+    markdown = _read_utf8(
+        source,
+        decode_error=lambda e: (
+            f"Could not decode {file_path} as UTF-8 ({e.reason} at byte {e.start}). "
+            "Re-save the file as UTF-8 and retry."
+        ),
+        read_error=lambda e: f"Could not read file {file_path}: {e}",
+    )
+    if isinstance(markdown, dict):
+        return markdown
 
     # Verbatim: ``_finalize_markdown``'s rewrites are wrong for a file whose links resolve.
     stored = papers.store_markdown_and_index(namespace, canonical, md_path, markdown, "imported")
@@ -417,19 +427,17 @@ def _cached_markdown(
     md_path: Path, namespace: str, canonical: str, identifier: str
 ) -> dict[str, Any]:
     """Serve cached markdown, re-parsing rather than reading the index, which could disagree."""
-    try:
-        # Explicit UTF-8, as written: a locale-default read mis-decodes under LC_ALL=C.
-        markdown = md_path.read_text(encoding="utf-8")
-    except UnicodeDecodeError as e:
-        return {
-            "error": (
-                f"Cached markdown for {identifier!r} is not valid UTF-8 "
-                f"({e.reason} at byte {e.start}) — the cache entry is "
-                "corrupt. Re-import with force_refresh=True."
-            )
-        }
-    except OSError as e:
-        return {"error": f"Could not read cached markdown for {identifier!r}: {e}"}
+    markdown = _read_utf8(
+        md_path,
+        decode_error=lambda e: (
+            f"Cached markdown for {identifier!r} is not valid UTF-8 "
+            f"({e.reason} at byte {e.start}) — the cache entry is "
+            "corrupt. Re-import with force_refresh=True."
+        ),
+        read_error=lambda e: f"Could not read cached markdown for {identifier!r}: {e}",
+    )
+    if isinstance(markdown, dict):
+        return markdown
 
     return _markdown_import_response(
         namespace, canonical, md_path, papers.parse_sections(markdown), cached=True

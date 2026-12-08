@@ -28,17 +28,7 @@ _TYPE_MAP: dict[str, str] = {
     # Master's theses land here too; @phdthesis is the closer of the two.
     "dissertation": "phdthesis",
     "report": "techreport",
-    "preprint": "misc",
-    # Deliberate @misc: an abstract is a supplement page, not a paper.
-    "conference-abstract": "misc",
-    "dataset": "misc",
-    "software": "misc",
-    "standard": "misc",
-    "paratext": "misc",
-    "libguides": "misc",
-    "peer-review": "misc",
-    "supplementary-materials": "misc",
-    "other": "misc",
+    # Preprints, datasets, software, abstracts, and other unlisted types default to "misc".
 }
 
 # Particles publishers *capitalize*; the case rule covers the rest. Don't grow
@@ -74,25 +64,9 @@ _TITLE_WORD_RE = re.compile(r"[A-Za-z0-9]+(?:['\u2019-][A-Za-z0-9]+)*")
 _ELISION_RE = re.compile(r"^[A-Za-z]['\u2019]")
 
 # No NFKD decomposition, so fold() leaves them — transliterate to keep keys ASCII.
+# Callers are case-insensitive; `_fold_translit` lowercases first.
 _TRANSLIT = str.maketrans(
-    {
-        "ø": "o",
-        "Ø": "o",
-        "ł": "l",
-        "Ł": "l",
-        "đ": "d",
-        "Đ": "d",
-        "ı": "i",
-        "ð": "d",
-        "Ð": "d",
-        "þ": "th",
-        "Þ": "th",
-        "ß": "ss",
-        "æ": "ae",
-        "Æ": "ae",
-        "œ": "oe",
-        "Œ": "oe",
-    }
+    {"ø": "o", "ł": "l", "đ": "d", "ı": "i", "ð": "d", "þ": "th", "ß": "ss", "æ": "ae", "œ": "oe"}
 )
 
 # Consortia and collaborations are brace-wrapped so BibTeX doesn't split off a surname.
@@ -103,8 +77,8 @@ _ORG_RE = re.compile(
 
 
 def _fold_translit(s: str) -> str:
-    """Transliterate what ``fold`` leaves intact, then NFKD-fold; the table lowercases."""
-    return fold(s.translate(_TRANSLIT))
+    """Transliterate what ``fold`` leaves intact, then NFKD-fold; lowercased first."""
+    return fold(s.lower().translate(_TRANSLIT))
 
 
 # Everything a citation key may not contain; runs on every key word component.
@@ -357,6 +331,36 @@ def _render_entry(entry_type: str, key: str, fields: list[tuple[str, str]]) -> s
     return f"@{entry_type}{{{key},\n{body}\n}}"
 
 
+def _render_work_entry(
+    entry_type: str,
+    key: str,
+    fields: list[tuple[str, str]],
+    *,
+    venue: str,
+    school: str = "",
+    institution: str = "",
+    volume: str,
+    number: str,
+    pages: str,
+    year: str,
+    publisher: str,
+    doi: str,
+    is_preprint: bool,
+    fallback_url: str = "",
+) -> str:
+    """Emit the shared bibliographic tail for OpenAlex and Crossref work entries."""
+    _add_venue(fields, entry_type, venue, school=school, institution=institution)
+    _add_escaped(fields, "volume", volume)
+    _add_escaped(fields, "number", number)
+    _add_braced(fields, "pages", pages)
+    _add_braced(fields, "year", year)
+    _add_escaped(fields, "publisher", publisher)
+    _add_doi(fields, "doi", doi)
+    if is_preprint:
+        _add_preprint_locator(fields, doi, fallback_url=fallback_url)
+    return _render_entry(entry_type, key, fields)
+
+
 def generate_bibtex(work: dict[str, Any]) -> str:
     """Generate a BibTeX entry from an OpenAlex work object."""
     work_type = _str(work.get("type"))
@@ -389,29 +393,27 @@ def generate_bibtex(work: dict[str, Any]) -> str:
         if entry_type == "phdthesis"
         else ""
     )
-    _add_venue(fields, entry_type, venue_name, school=school)
-
-    # biblio values arrive as freeform strings, occasionally as numbers.
-    _add_escaped(fields, "volume", _biblio_scalar(biblio.get("volume")))
-    _add_escaped(fields, "number", _biblio_scalar(biblio.get("issue")))
+    pages = ""
     if first_page := _biblio_scalar(biblio.get("first_page")):
         pages = _escape_bibtex(first_page)
         if last_page := _biblio_scalar(biblio.get("last_page")):
             pages += f"--{_escape_bibtex(last_page)}"
-        _add_braced(fields, "pages", pages)
-    _add_braced(fields, "year", year)
-    _add_escaped(fields, "publisher", publisher)
-    _add_doi(fields, "doi", doi)
 
-    # Keys on the work type, not `@misc`: datasets and software land there too.
-    # arXiv DOI -> eprint; else a resolver URL, then the OpenAlex landing page,
-    # then no URL field at all — never a bare \url{}.
-    if work_type == "preprint":
-        _add_preprint_locator(
-            fields, doi, fallback_url=_str(_dict(work.get("ids")).get("openalex"))
-        )
-
-    return _render_entry(entry_type, key, fields)
+    return _render_work_entry(
+        entry_type,
+        key,
+        fields,
+        venue=venue_name,
+        school=school,
+        volume=_biblio_scalar(biblio.get("volume")),
+        number=_biblio_scalar(biblio.get("issue")),
+        pages=pages,
+        year=year,
+        publisher=publisher,
+        doi=doi,
+        is_preprint=work_type == "preprint",
+        fallback_url=_str(_dict(work.get("ids")).get("openalex")),
+    )
 
 
 def generate_arxiv_bibtex(paper: dict[str, Any]) -> str:
@@ -484,12 +486,7 @@ _CROSSREF_TYPE_MAP: dict[str, str] = {
     "dissertation": "phdthesis",
     "report": "techreport",
     "report-component": "techreport",
-    "posted-content": "misc",
-    "dataset": "misc",
-    "component": "misc",
-    "peer-review": "misc",
-    "standard": "misc",
-    "other": "misc",
+    # posted-content, dataset, component, peer-review, standard, other default to "misc".
 }
 
 _CROSSREF_PREPRINT_TYPE = "posted-content"
@@ -543,22 +540,21 @@ def generate_crossref_bibtex(work: dict[str, Any], *, year: Any = None) -> str:
     publisher = _str(work.get("publisher"))
 
     school = crossref.institution_name(work.get("institution")) if entry_type == "phdthesis" else ""
-    _add_venue(fields, entry_type, venue, school=school, institution=venue or publisher)
-
-    # Crossref's volume/issue are freeform strings; escaped like any other value.
-    _add_escaped(fields, "volume", _str(work.get("volume")))
-    _add_escaped(fields, "number", _str(work.get("issue")))
-    _add_braced(fields, "pages", _pages(work.get("page")))
-    _add_braced(fields, "year", year_token)
-    _add_escaped(fields, "publisher", publisher)
-    _add_doi(fields, "doi", doi)
-
-    # Keys on the work type, as `generate_bibtex` does: a preprint has no venue,
-    # so a locator is the only thing that makes the entry findable.
-    if work_type == _CROSSREF_PREPRINT_TYPE:
-        _add_preprint_locator(fields, doi)
-
-    return _render_entry(entry_type, key, fields)
+    return _render_work_entry(
+        entry_type,
+        key,
+        fields,
+        venue=venue,
+        school=school,
+        institution=venue or publisher,
+        volume=_str(work.get("volume")),
+        number=_str(work.get("issue")),
+        pages=_pages(work.get("page")),
+        year=year_token,
+        publisher=publisher,
+        doi=doi,
+        is_preprint=work_type == _CROSSREF_PREPRINT_TYPE,
+    )
 
 
 # Emitted bare, so a style can localise them.

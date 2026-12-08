@@ -206,23 +206,10 @@ def test_every_parsed_index_is_readable(markdown: str) -> None:
 
 @given(markdown_documents)
 def test_detection_and_the_index_are_one_scan(markdown: str) -> None:
-    """``parse_sections_and_detect`` is the two separate calls, in one pass."""
-    sections, detected = papers.parse_sections_and_detect(markdown)
+    """``parse_sections_and_detect`` agrees with ``parse_sections`` and ``first_section_heading``."""
+    sections, detected = papers.sections.parse_sections_and_detect(markdown)
     assert sections == papers.parse_sections(markdown)
-    assert detected == papers.sections.has_detected_sections(markdown)
-
-
-@given(markdown_documents)
-def test_detection_agrees_with_the_title_extractor(markdown: str) -> None:
-    """One policy for "which levels are title-level", two readers of it.
-
-    ``corpus`` names a hit's paper with ``first_section_heading`` while
-    the reader indexes it with the section scan; a heading one sees and the
-    other doesn't is a hit that names a section the index has no entry for.
-    """
-    assert papers.sections.has_detected_sections(markdown) == (
-        papers.first_section_heading(markdown) is not None
-    )
+    assert detected == (papers.first_section_heading(markdown) is not None)
 
 
 @given(markdown_documents, st.integers(min_value=0, max_value=5000))

@@ -52,7 +52,7 @@ def seed_markdown(namespace: str, canonical: str, body: str) -> Path:
 def seed_index(namespace: str, canonical: str, markdown: str, mode: str | None) -> Path:
     """Seed markdown plus a matching, non-stale section index."""
     md_path = seed_markdown(namespace, canonical, markdown)
-    sections, detected = papers.parse_sections_and_detect(markdown)
+    sections, detected = papers.sections.parse_sections_and_detect(markdown)
     cache.put(
         namespace,
         "sections",

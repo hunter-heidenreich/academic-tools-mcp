@@ -14,10 +14,9 @@ from academic_tools_mcp.papers import (
     get_markdown_content,
     get_section_content,
     parse_sections,
-    parse_sections_and_detect,
     section_at_offset,
 )
-from academic_tools_mcp.papers.sections import has_detected_sections, section_boundaries
+from academic_tools_mcp.papers.sections import parse_sections_and_detect, section_boundaries
 from tests.helpers.section_fixtures import (
     _H1_MARKDOWN,
     _H2_MARKDOWN,
@@ -485,7 +484,8 @@ class TestDeepHeadingsAreIgnored:
         assert first_section_heading("#### Deep\n\nbody\n") is None
 
     def test_an_h4_only_document_detects_no_sections(self):
-        assert has_detected_sections("#### Deep\n\nbody\n") is False
+        _, detected = parse_sections_and_detect("#### Deep\n\nbody\n")
+        assert detected is False
 
 
 class TestOffsetOnASurvivingHeading:
