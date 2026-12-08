@@ -2,17 +2,16 @@
 
 import asyncio
 from collections.abc import Awaitable, Callable
-from typing import Any
+from typing import Annotated, Any, Literal
+
+from pydantic import Field
 
 from ..app import (
-    CITATION_SORT,
-    CITATION_SOURCE,
     DOI,
     FORCE_REFRESH,
     PAGE,
     PAGE_SIZE,
     READ_ONLY_NETWORK_ANNOTATIONS,
-    REF_SOURCE,
     enrich_error,
     format_openalex_work_triage,
     mcp,
@@ -21,6 +20,32 @@ from ..app import (
 )
 from ..providers import crossref, openalex, opencitations
 from ..util.jsonshape import as_int, dict_list
+
+REF_SOURCE = Annotated[
+    Literal["auto", "crossref", "opencitations"],
+    Field(
+        description="'auto' (default, surveys both on page 1), 'crossref' (structured metadata), or 'opencitations' (DOI links)."
+    ),
+]
+
+CITATION_SOURCE = Annotated[
+    Literal["opencitations", "openalex"],
+    Field(
+        description="'opencitations' (default) returns DOI-to-DOI links with "
+        "self-citation flags. 'openalex' pages citing works via OpenAlex with "
+        "full triage metadata (title, year, cited_by_count, DOI/arXiv/PMID), "
+        "supports sorting, and works for landmark papers where OpenCitations 504s."
+    ),
+]
+
+CITATION_SORT = Annotated[
+    openalex.CitationSort,
+    Field(
+        description="Sort order when source='openalex': 'cited_by_count' (default, "
+        "most-cited first) or 'publication_date' (newest first). Ignored for "
+        "source='opencitations'."
+    ),
+]
 
 # Every graph call goes through one DOI resolver; this names the tools in its refusal.
 _SUBJECT = "Reference and citation graphs"

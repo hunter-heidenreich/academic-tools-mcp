@@ -10,13 +10,13 @@ import contextlib
 from collections.abc import AsyncGenerator, Callable
 from contextlib import asynccontextmanager
 from functools import partial
-from typing import Annotated, Any, Literal, NamedTuple, TypeVar
+from typing import Annotated, Any, NamedTuple, TypeVar
 
 from fastmcp import FastMCP
 from mcp.types import ToolAnnotations
 from pydantic import Field
 
-from . import corpus, manual, papers
+from . import manual, papers
 from .net import clients, http
 from .providers import acl, arxiv, openalex
 from .store import cache, stems
@@ -157,37 +157,10 @@ CACHE_WRITE_LOCAL_ANNOTATIONS = ToolAnnotations(
     openWorldHint=False,
 )
 
-PREPRINT_ID = Annotated[
-    str,
-    Field(
-        description="Preprint identifier: an arXiv ID (bare like 2301.00001 or "
-        "hep-th/9901001, arXiv:-prefixed, or an arxiv.org URL) or a "
-        "bioRxiv/medRxiv DOI (10.1101/...). Other shapes (including PMIDs and "
-        "OpenAlex work IDs) are refused locally without a network request."
-    ),
-]
-
 DOI = Annotated[
     str,
     Field(
         description="DOI (bare, doi:, or URL), PMID, PMCID (PMC...), OpenAlex work ID (W...), or ACL Anthology ID/URL."
-    ),
-]
-
-AUTHOR_ID = Annotated[
-    str,
-    Field(description="OpenAlex author ID (A...) or ORCID (bare, orcid:, or URL)."),
-]
-
-INSTITUTION_ID = Annotated[
-    str,
-    Field(description="OpenAlex institution ID (I...) or ROR (bare, ror:, or URL)."),
-]
-
-ARXIV_ID = Annotated[
-    str,
-    Field(
-        description="arXiv ID (bare, arXiv:, or URL), or a DOI/PMID/PMCID/OpenAlex work ID resolved to arXiv via OpenAlex."
     ),
 ]
 
@@ -198,18 +171,24 @@ PAPER_ID = Annotated[
     ),
 ]
 
-# The harness's per-result cap: get_paper_section and get_paper_markdown declare
-# it as `anthropic/maxResultSizeChars` and SECTION_MAX_CHARS caps requests at it.
-SECTION_HARNESS_CAP = 200000
-
-SECTION_OFFSET = Annotated[
-    int,
-    Field(description="Start character offset (pass next_offset to page).", ge=0),
+FORCE_REFRESH = Annotated[
+    bool,
+    Field(description="Bypass the local cache and re-fetch from upstream."),
 ]
 
-SECTION_MAX_CHARS = Annotated[
+PAGE_SIZE = Annotated[
     int,
-    Field(description="Max characters to return (~4 chars/token).", ge=1, le=SECTION_HARNESS_CAP),
+    Field(description="Results per page.", ge=1, le=50),
+]
+
+PAGE = Annotated[
+    int,
+    Field(description="1-based page number.", ge=1),
+]
+
+CACHE_SEARCH_NAMESPACE = Annotated[
+    str | None,
+    Field(description="Optional cache namespace filter (arxiv, biorxiv, acl_anthology, manual)."),
 ]
 
 
@@ -234,18 +213,6 @@ def not_converted_error(identifier: str) -> dict[str, Any]:
     return {
         "error": f"Paper not converted yet for: {identifier}.",
         "suggestion": f"Run the pipeline first: {PIPELINE_CHAIN}.",
-    }
-
-
-def pdf_not_cached_error(identifier: str) -> dict[str, Any]:
-    """Uniform error for "no usable PDF is cached"; no ``retryable``, since nothing was tried."""
-    return {
-        "error": f"PDF not cached for: {identifier}.",
-        "suggestion": (
-            f"Run the pipeline first: {PIPELINE_CHAIN}. For PDFs outside "
-            "arXiv/bioRxiv/ACL, fetch the file yourself and hand it to "
-            "import_paper (accepts .pdf or .md/.markdown)."
-        ),
     }
 
 
@@ -275,9 +242,20 @@ async def resolve_paper_identifier(
     return await _trade_hosted_doi(identifier), None
 
 
+async def resolve_paper_target(
+    identifier: str, *, force_refresh: bool = False
+) -> tuple[str, manual.Target] | dict[str, Any]:
+    """Trade *identifier* and resolve its local cache target in one step."""
+    resolved, err = await resolve_paper_identifier(identifier, force_refresh=force_refresh)
+    if err is not None:
+        return err
+    return resolved, manual.resolve_target(resolved)
+
+
 class _NonDoiTrade(NamedTuple):
     predicate: Callable[[str], bool]
     resolver_attr: str
+    batch_resolver_attr: str
     refile: Callable[[str, str], int]
     error_suggestion: str
     missing_label: Callable[[str, Any], str]
@@ -287,6 +265,7 @@ _NON_DOI_TRADES: tuple[_NonDoiTrade, ...] = (
     _NonDoiTrade(
         openalex.is_pmid,
         "resolve_pmid",
+        "resolve_pmids_batch",
         partial(manual.refile_traded_stems, normalize=openalex.normalize_pmid, prefix="pmid:"),
         "Check the PMID on pubmed.ncbi.nlm.nih.gov, or pass the paper's DOI "
         "directly. Only papers OpenAlex has indexed resolve by PMID.",
@@ -295,6 +274,7 @@ _NON_DOI_TRADES: tuple[_NonDoiTrade, ...] = (
     _NonDoiTrade(
         openalex.is_pmcid,
         "resolve_pmcid",
+        "resolve_pmcids_batch",
         partial(manual.refile_traded_stems, normalize=openalex.normalize_pmcid, prefix="pmc:"),
         "Check the PMCID on pmc.ncbi.nlm.nih.gov, or pass the paper's DOI "
         "or PMID directly. Only papers OpenAlex has indexed resolve by PMCID.",
@@ -303,6 +283,7 @@ _NON_DOI_TRADES: tuple[_NonDoiTrade, ...] = (
     _NonDoiTrade(
         openalex.is_work_id,
         "resolve_work_id",
+        "resolve_work_ids_batch",
         partial(
             manual.refile_traded_stems, normalize=openalex.normalize_work_id, prefix="openalex:"
         ),
@@ -316,6 +297,42 @@ _NON_DOI_TRADES: tuple[_NonDoiTrade, ...] = (
 def is_openalex_traded_id(identifier: str) -> bool:
     """Whether *identifier* is a PMID, PMCID, or OpenAlex work ID traded via OpenAlex."""
     return any(trade.predicate(identifier) for trade in _NON_DOI_TRADES)
+
+
+def openalex_refresh_needed(routed: str, *, was_non_doi: bool, force_refresh: bool) -> bool:
+    """Whether a follow-up ``openalex.get_work`` still needs ``force_refresh``.
+
+    A non-DOI trade that stayed an OpenAlex work ID just refreshed that work
+    into ``works``; refreshing again would spend a second upstream GET.
+    """
+    return force_refresh and not (was_non_doi and openalex.is_work_id(routed))
+
+
+async def prebatch_openalex_trades(identifiers: list[str], *, force_refresh: bool) -> set[str]:
+    """Pre-resolve any non-DOI OpenAlex trade bucket with >1 identifier in batch.
+
+    Returns the set of identifiers that were prebatched (so per-item resolution
+    skips redundant ``force_refresh``). Skips any bucket whose singleton resolver
+    has been monkeypatched in tests.
+    """
+    buckets: list[list[str]] = [[] for _ in _NON_DOI_TRADES]
+    for ident in identifiers:
+        for bucket, trade in zip(buckets, _NON_DOI_TRADES, strict=True):
+            if trade.predicate(ident):
+                bucket.append(ident)
+                break
+
+    prebatched: set[str] = set()
+    coros = []
+    for bucket, trade in zip(buckets, _NON_DOI_TRADES, strict=True):
+        singleton_fn = getattr(openalex, trade.resolver_attr)
+        if len(bucket) > 1 and getattr(singleton_fn, "__module__", "") == openalex.__name__:
+            prebatched.update(bucket)
+            batch_fn = getattr(openalex, trade.batch_resolver_attr)
+            coros.append(batch_fn(bucket, force_refresh=force_refresh))
+    if coros:
+        await asyncio.gather(*coros)
+    return prebatched
 
 
 async def _trade_non_doi(
@@ -497,11 +514,10 @@ async def read_markdown(
     degraded — a cascade can unlink mid-read, and a hand-edited file can fail
     UTF-8 decoding.
     """
-    identifier, pmid_error = await resolve_paper_identifier(identifier)
-    if pmid_error is not None:
-        return pmid_error
-
-    target = manual.resolve_target(identifier)
+    resolved = await resolve_paper_target(identifier)
+    if isinstance(resolved, dict):
+        return resolved
+    identifier, target = resolved
     md_path = stems.markdown_path(target["namespace"], target["canonical"])
 
     if not md_path.exists():
@@ -618,116 +634,3 @@ def format_openalex_work_triage(work: dict[str, Any]) -> dict[str, Any]:
         "cited_by_count": work.get("cited_by_count"),
         "is_oa": as_dict(work.get("open_access")).get("is_oa"),
     }
-
-
-FOLLOW_PUBLISHED = Annotated[
-    bool,
-    Field(
-        description="For arXiv/bioRxiv preprints, follow to OpenAlex's journal version when known."
-    ),
-]
-
-FORCE_REFRESH = Annotated[
-    bool,
-    Field(description="Bypass the local cache and re-fetch from upstream."),
-]
-
-FALLBACK_CROSSREF = Annotated[
-    bool,
-    Field(description="On a definitive OpenAlex 404 for a DOI, fall back to Crossref."),
-]
-
-PDF_FORCE_REFRESH = Annotated[
-    bool,
-    Field(
-        description="Re-download the PDF even if cached (invalidates derived markdown/sections)."
-    ),
-]
-
-IMPORT_FORCE_REFRESH = Annotated[
-    bool,
-    Field(
-        description="Overwrite any cached copy for this identifier (drops derived markdown for PDFs)."
-    ),
-]
-
-ALLOW_OA_URL = Annotated[
-    bool,
-    Field(
-        description="For non-native DOIs/PMIDs/work IDs, allow fetching the OA PDF URL OpenAlex reports."
-    ),
-]
-
-CONVERT_FORCE_REFRESH = Annotated[
-    bool,
-    Field(description="Drop cached markdown/sections and re-run conversion."),
-]
-
-CONVERT_MODE = Annotated[
-    Literal["full", "fast"],
-    Field(
-        description="'full' (default, slow, serialized, keeps tables/equations) or 'fast' (plain text, no lock)."
-    ),
-]
-
-SECTIONS_FORCE_REFRESH = Annotated[
-    bool,
-    Field(description="Re-parse cached markdown into sections (local, no network)."),
-]
-
-AUTHORS_PAGE_SIZE = Annotated[
-    int,
-    Field(description="Authors per page.", ge=1, le=25),
-]
-
-PAGE_SIZE = Annotated[
-    int,
-    Field(description="Results per page.", ge=1, le=50),
-]
-
-PAGE = Annotated[
-    int,
-    Field(description="1-based page number.", ge=1),
-]
-
-
-REF_SOURCE = Annotated[
-    Literal["auto", "crossref", "opencitations"],
-    Field(
-        description="'auto' (default, surveys both on page 1), 'crossref' (structured metadata), or 'opencitations' (DOI links)."
-    ),
-]
-
-CITATION_SOURCE = Annotated[
-    Literal["opencitations", "openalex"],
-    Field(
-        description="'opencitations' (default) returns DOI-to-DOI links with "
-        "self-citation flags. 'openalex' pages citing works via OpenAlex with "
-        "full triage metadata (title, year, cited_by_count, DOI/arXiv/PMID), "
-        "supports sorting, and works for landmark papers where OpenCitations 504s."
-    ),
-]
-
-CITATION_SORT = Annotated[
-    openalex.CitationSort,
-    Field(
-        description="Sort order when source='openalex': 'cited_by_count' (default, "
-        "most-cited first) or 'publication_date' (newest first). Ignored for "
-        "source='opencitations'."
-    ),
-]
-
-FIND_MAX_RESULTS = Annotated[
-    int,
-    Field(description="Max matches to return in document order.", ge=1, le=100),
-]
-
-CACHE_SEARCH_NAMESPACE = Annotated[
-    str | None,
-    Field(description="Optional cache namespace filter (arxiv, biorxiv, acl_anthology, manual)."),
-]
-
-CACHE_SEARCH_TOP_K = Annotated[
-    int,
-    Field(description="Max BM25 hits to return.", ge=1, le=corpus.MAX_TOP_K),
-]

@@ -9,8 +9,6 @@ from pydantic import Field
 from .. import corpus, papers
 from ..app import (
     CACHE_SEARCH_NAMESPACE,
-    CACHE_SEARCH_TOP_K,
-    FIND_MAX_RESULTS,
     FORCE_REFRESH,
     PAGE,
     PAPER_ID,
@@ -447,7 +445,10 @@ async def find_in_paper(
             min_length=1,
         ),
     ],
-    max_results: FIND_MAX_RESULTS = 20,
+    max_results: Annotated[
+        int,
+        Field(description="Max matches to return in document order.", ge=1, le=100),
+    ] = 20,
     case_sensitive: Annotated[
         bool,
         Field(
@@ -558,7 +559,10 @@ async def search_cached_papers(
             ),
         ),
     ],
-    top_k: CACHE_SEARCH_TOP_K = 10,
+    top_k: Annotated[
+        int,
+        Field(description="Max BM25 hits to return.", ge=1, le=corpus.MAX_TOP_K),
+    ] = 10,
     namespace: CACHE_SEARCH_NAMESPACE = None,
     normalize: Annotated[
         bool,

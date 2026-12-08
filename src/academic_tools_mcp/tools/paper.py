@@ -8,22 +8,18 @@ from pydantic import Field
 
 from .. import manual
 from ..app import (
-    AUTHOR_ID,
-    AUTHORS_PAGE_SIZE,
     DOI,
-    FALLBACK_CROSSREF,
-    FOLLOW_PUBLISHED,
     FORCE_REFRESH,
-    INSTITUTION_ID,
     PAGE,
     PAPER_ID,
-    PREPRINT_ID,
     READ_ONLY_NETWORK_ANNOTATIONS,
     crossref_date,
     enrich_error,
     is_openalex_traded_id,
     mcp,
+    openalex_refresh_needed,
     page_bounds,
+    prebatch_openalex_trades,
     resolve_doi_identifier,
     resolve_paper_identifier,
 )
@@ -51,6 +47,38 @@ from .formatting import (
     format_openalex_via_arxiv,
     format_openalex_via_biorxiv,
 )
+
+PREPRINT_ID = Annotated[
+    str,
+    Field(
+        description="Preprint identifier: an arXiv ID (bare like 2301.00001 or "
+        "hep-th/9901001, arXiv:-prefixed, or an arxiv.org URL) or a "
+        "bioRxiv/medRxiv DOI (10.1101/...). Other shapes (including PMIDs and "
+        "OpenAlex work IDs) are refused locally without a network request."
+    ),
+]
+AUTHOR_ID = Annotated[
+    str,
+    Field(description="OpenAlex author ID (A...) or ORCID (bare, orcid:, or URL)."),
+]
+INSTITUTION_ID = Annotated[
+    str,
+    Field(description="OpenAlex institution ID (I...) or ROR (bare, ror:, or URL)."),
+]
+FOLLOW_PUBLISHED = Annotated[
+    bool,
+    Field(
+        description="For arXiv/bioRxiv preprints, follow to OpenAlex's journal version when known."
+    ),
+]
+FALLBACK_CROSSREF = Annotated[
+    bool,
+    Field(description="On a definitive OpenAlex 404 for a DOI, fall back to Crossref."),
+]
+AUTHORS_PAGE_SIZE = Annotated[
+    int,
+    Field(description="Authors per page.", ge=1, le=25),
+]
 
 
 def _canonical_for_source(source: manual.MetadataSource | None, identifier: str) -> str | None:
@@ -142,7 +170,9 @@ async def _fetch_source(
     elif source == "acl_anthology":
         obj = await acl.get_paper(identifier, force_refresh=force_refresh)
     elif source == "openalex":
-        oa_refresh = force_refresh and not (was_non_doi and openalex.is_work_id(identifier))
+        oa_refresh = openalex_refresh_needed(
+            identifier, was_non_doi=was_non_doi, force_refresh=force_refresh
+        )
         obj = await openalex.get_work(identifier, force_refresh=oa_refresh)
     else:
         return None, None, _unknown_identifier_error(identifier)
@@ -535,31 +565,7 @@ async def get_papers_metadata(
             return
         results[slot] = _format_slot(source, canonical, obj, ident)
 
-    # Classify each identifier into at most one OpenAlex ID bucket (order matches
-    # app._NON_DOI_TRADES) and prebatch any bucket with >1 item when its singleton
-    # resolver has not been monkeypatched in tests.
-    prebatch_specs: tuple[
-        tuple[Callable[[str], bool], Callable[..., Any], Callable[..., Awaitable[Any]]], ...
-    ] = (
-        (openalex.is_pmid, openalex.resolve_pmid, openalex.resolve_pmids_batch),
-        (openalex.is_pmcid, openalex.resolve_pmcid, openalex.resolve_pmcids_batch),
-        (openalex.is_work_id, openalex.resolve_work_id, openalex.resolve_work_ids_batch),
-    )
-    buckets: list[list[str]] = [[] for _ in prebatch_specs]
-    for ident in identifiers:
-        for bucket, (pred, _, _) in zip(buckets, prebatch_specs, strict=True):
-            if pred(ident):
-                bucket.append(ident)
-                break
-
-    prebatched_idents: set[str] = set()
-    prebatch_coros = []
-    for bucket, (_, singleton_fn, batch_fn) in zip(buckets, prebatch_specs, strict=True):
-        if len(bucket) > 1 and getattr(singleton_fn, "__module__", "") == openalex.__name__:
-            prebatched_idents.update(bucket)
-            prebatch_coros.append(batch_fn(bucket, force_refresh=force_refresh))
-    if prebatch_coros:
-        await asyncio.gather(*prebatch_coros)
+    prebatched_idents = await prebatch_openalex_trades(identifiers, force_refresh=force_refresh)
 
     resolve_sem = asyncio.Semaphore(4)
 

@@ -7,40 +7,89 @@ import time
 from collections.abc import AsyncGenerator, Awaitable, Callable
 from contextlib import asynccontextmanager
 from pathlib import Path
-from typing import Annotated, Any
+from typing import Annotated, Any, Literal
 
 from fastmcp import Context
 from pydantic import Field
 
 from .. import corpus, manual, papers
 from ..app import (
-    ALLOW_OA_URL,
     CACHE_SEARCH_NAMESPACE,
     CACHE_WRITE_LOCAL_ANNOTATIONS,
     CACHE_WRITE_NETWORK_ANNOTATIONS,
-    CONVERT_FORCE_REFRESH,
-    CONVERT_MODE,
-    IMPORT_FORCE_REFRESH,
     PAGE,
     PAGE_SIZE,
     PAPER_ID,
-    PDF_FORCE_REFRESH,
+    PIPELINE_CHAIN,
     READ_ONLY_LOCAL_ANNOTATIONS,
-    SECTION_HARNESS_CAP,
-    SECTION_MAX_CHARS,
-    SECTION_OFFSET,
-    SECTIONS_FORCE_REFRESH,
     enrich_error,
     mcp,
     not_converted_error,
     page_bounds,
-    pdf_not_cached_error,
     read_markdown,
-    resolve_paper_identifier,
+    resolve_paper_target,
 )
 from ..download import artifact, openaccess
 from ..providers import acl, arxiv, biorxiv, openalex, pmc
 from ..util import doinorm
+
+# The harness's per-result cap: get_paper_section and get_paper_markdown declare
+# it as `anthropic/maxResultSizeChars` and SECTION_MAX_CHARS caps requests at it.
+SECTION_HARNESS_CAP = 200000
+
+SECTION_OFFSET = Annotated[
+    int,
+    Field(description="Start character offset (pass next_offset to page).", ge=0),
+]
+SECTION_MAX_CHARS = Annotated[
+    int,
+    Field(description="Max characters to return (~4 chars/token).", ge=1, le=SECTION_HARNESS_CAP),
+]
+PDF_FORCE_REFRESH = Annotated[
+    bool,
+    Field(
+        description="Re-download the PDF even if cached (invalidates derived markdown/sections)."
+    ),
+]
+IMPORT_FORCE_REFRESH = Annotated[
+    bool,
+    Field(
+        description="Overwrite any cached copy for this identifier (drops derived markdown for PDFs)."
+    ),
+]
+ALLOW_OA_URL = Annotated[
+    bool,
+    Field(
+        description="For non-native DOIs/PMIDs/work IDs, allow fetching the OA PDF URL OpenAlex reports."
+    ),
+]
+CONVERT_FORCE_REFRESH = Annotated[
+    bool,
+    Field(description="Drop cached markdown/sections and re-run conversion."),
+]
+CONVERT_MODE = Annotated[
+    Literal["full", "fast"],
+    Field(
+        description="'full' (default, slow, serialized, keeps tables/equations) or 'fast' (plain text, no lock)."
+    ),
+]
+SECTIONS_FORCE_REFRESH = Annotated[
+    bool,
+    Field(description="Re-parse cached markdown into sections (local, no network)."),
+]
+
+
+def _pdf_not_cached_error(identifier: str) -> dict[str, Any]:
+    """Uniform error for "no usable PDF is cached"; no ``retryable``, since nothing was tried."""
+    return {
+        "error": f"PDF not cached for: {identifier}.",
+        "suggestion": (
+            f"Run the pipeline first: {PIPELINE_CHAIN}. For PDFs outside "
+            "arXiv/bioRxiv/ACL, fetch the file yourself and hand it to "
+            "import_paper (accepts .pdf or .md/.markdown)."
+        ),
+    }
+
 
 _INTERNAL_PATH_KEYS = ("path", "markdown_path")
 
@@ -149,11 +198,10 @@ async def _download_pdf_by_provider(
     A PMID is traded for its DOI before routing, so storage and metadata agree
     on which paper it names.
     """
-    identifier, pmid_error = await resolve_paper_identifier(identifier, force_refresh=force_refresh)
-    if pmid_error is not None:
-        return pmid_error
-
-    target = manual.resolve_target(identifier)
+    resolved = await resolve_paper_target(identifier, force_refresh=force_refresh)
+    if isinstance(resolved, dict):
+        return resolved
+    identifier, target = resolved
     ns = target["namespace"]
 
     if ns == arxiv.NAMESPACE:
@@ -280,11 +328,10 @@ async def convert_paper(
     """
     # No force_refresh: it means "re-convert", and a PMID's DOI does not go stale
     # with the markdown. Unlike download_pdf and import_paper, which do thread it.
-    identifier, pmid_error = await resolve_paper_identifier(identifier)
-    if pmid_error is not None:
-        return pmid_error
-
-    target = manual.resolve_target(identifier)
+    resolved = await resolve_paper_target(identifier)
+    if isinstance(resolved, dict):
+        return resolved
+    identifier, target = resolved
     pdf = target["pdf_path"]
     has_pdf = artifact.is_usable_pdf(pdf)
 
@@ -319,7 +366,7 @@ async def convert_paper(
                     "download_pdf and then convert_paper to convert the PDF instead.",
                 )
             )
-        return pdf_not_cached_error(identifier)
+        return _pdf_not_cached_error(identifier)
 
     async with _progress_heartbeat(ctx, f"PDF conversion ({mode}) for {identifier}"):
         result = await papers.convert_pdf(
@@ -347,11 +394,10 @@ async def get_paper_sections(
     """
     # No force_refresh: threading it here would put a PMID trade on the network and
     # break this tool's "no network" promise, which is the whole point of the flag.
-    identifier, pmid_error = await resolve_paper_identifier(identifier)
-    if pmid_error is not None:
-        return pmid_error
-
-    target = manual.resolve_target(identifier)
+    resolved = await resolve_paper_target(identifier)
+    if isinstance(resolved, dict):
+        return resolved
+    identifier, target = resolved
     sections_data = await papers.get_or_parse_sections(
         target["namespace"], target["canonical"], force_refresh=force_refresh
     )
@@ -495,13 +541,13 @@ async def import_paper(
 
     # After the extension check, so a bad suffix costs no request; before
     # resolve_target, or this writes under a key every reader trades away.
-    identifier, pmid_error = await resolve_paper_identifier(identifier, force_refresh=force_refresh)
-    if pmid_error is not None:
-        return pmid_error
+    resolved = await resolve_paper_target(identifier, force_refresh=force_refresh)
+    if isinstance(resolved, dict):
+        return resolved
+    identifier, target = resolved
 
     # Synchronous and unbounded in size, so off the event loop; under
     # sections_lock, which every writer of the markdown/section-index pair takes.
-    target = manual.resolve_target(identifier)
     importer = manual.import_local_pdf if ext == ".pdf" else manual.import_markdown
     async with papers.sections_lock(target["namespace"], target["canonical"]):
         result = _strip_internal_paths(
