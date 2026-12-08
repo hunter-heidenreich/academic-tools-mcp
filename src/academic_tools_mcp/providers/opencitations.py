@@ -9,9 +9,10 @@ import httpx
 
 from ..net import clients, http
 from ..net.throttle import Throttle
-from ..store import cache, singleflight
+from ..store import singleflight
 from ..util import config, doinorm, useragent
 from ..util.jsonshape import dict_list, non_empty_str
+from . import fetch
 
 OPENCITATIONS_BASE_URL = "https://api.opencitations.net/index/v2"
 NAMESPACE = "opencitations"
@@ -161,60 +162,23 @@ async def _fetch_kind(
     parse: Callable[[Any], dict[str, Any] | None],
     force_refresh: bool,
 ) -> dict[str, Any]:
-    """Fetch one OpenCitations endpoint for a DOI, or return an error dict.
-
-    ``kind`` is the API path segment, the cache entity and the single-flight
-    discriminator at once — one ``SingleFlight`` serves the module, so two endpoints
-    sharing a key would collide. ``noun`` only words a miss, since ``reference-count``
-    is not English. ``parse`` maps the validated body to what this endpoint caches,
-    as ``openalex._fetch_singleton``'s ``store=`` does.
-    """
+    """Fetch one OpenCitations endpoint for a DOI, or return an error dict."""
     canonical = canonical_doi(doi)
-    not_found_error = f"No {noun} found on OpenCitations for DOI: {doi}"
-
-    async def _fetch() -> dict[str, Any]:
-        bare_doi = doinorm.normalize(doi)
-        # safe="/" keeps the "doi:" prefix and the DOI's own slash literal.
-        url = f"{OPENCITATIONS_BASE_URL}/{kind}/doi:{quote(bare_doi, safe='/')}"
-
-        # Two checks, not one: `addresses_a_record` catches the `.`/`..` segment `quote`
-        # cannot; the `doi:` prefix keeps the last segment non-empty, so an empty DOI would
-        # ask upstream about `doi:` and cache under this DOI's key.
-        if not bare_doi or not http.addresses_a_record(url):
-            return http.not_found(not_found_error)
-
-        try:
-            response = await _throttled_get(url)
-
-            if response.status_code == 404:
-                # Rare: an unknown DOI answers 200 with `[]` / a zero count (`_edges_of`,
-                # `_count_of`). Still the only branch here that can carry `not_found: True`.
-                err = http.not_found(not_found_error)
-                cache.put_negative(NAMESPACE, kind, canonical, err)
-                return err
-
-            response.raise_for_status()
-            records = response.json()
-        except http.JSON_PARSE_ERRORS:
-            # Transient, so uncached: a retry re-fetches.
-            return http.parse_error_dict(LABEL)
-        except http.HTTPX_ERRORS as e:
-            return _error_dict(e)
-
-        data = parse(records)
-        if data is None:
-            return http.parse_error_dict(LABEL)
-
-        cache.put(NAMESPACE, kind, canonical, data)
-        return data
-
-    return await cache.cached_lookup(
+    bare_doi = doinorm.normalize(doi)
+    # safe="/" keeps the "doi:" prefix and the DOI's own slash literal.
+    url = f"{OPENCITATIONS_BASE_URL}/{kind}/doi:{quote(bare_doi, safe='/')}"
+    return await fetch.cached_json_get(
         single_flight=_single_flight,
         namespace=NAMESPACE,
+        label=LABEL,
         entity=kind,
         canonical=canonical,
         positive_ttl=_POSITIVE_TTL_SECONDS,
-        fetch=_fetch,
+        fetch_response=lambda: _throttled_get(url),
+        parse=parse,
+        not_found_error=f"No {noun} found on OpenCitations for DOI: {doi}",
+        url_guard=lambda: bool(bare_doi) and http.addresses_a_record(url),
+        error_fn=_error_dict,
         force_refresh=force_refresh,
         sf_key=(kind, canonical),
     )

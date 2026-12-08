@@ -137,28 +137,20 @@ class TestCrossrefPoolSelection:
     documented limits; ``_POLITE_*`` / ``_PUBLIC_*`` are where they live.
     """
 
-    def test_public_pool_policy_without_mailto(self, monkeypatch):
-        monkeypatch.delenv("CROSSREF_MAILTO", raising=False)
-        concurrent, gap, search_gap = crossref._resolve_policy()
-        assert concurrent == 1
-        assert gap == pytest.approx(0.2)  # 5 req/sec
-        assert search_gap == pytest.approx(1.0)  # 1 req/sec
+    def test_public_pool_tier_constants(self):
+        assert crossref._PUBLIC_MAX_CONCURRENT == 1
+        assert pytest.approx(0.2) == crossref._PUBLIC_REQUEST_GAP  # 5 req/sec
+        assert pytest.approx(1.0) == crossref._PUBLIC_SEARCH_GAP  # 1 req/sec
 
-    def test_polite_pool_policy_with_mailto(self, monkeypatch):
-        monkeypatch.setenv("CROSSREF_MAILTO", "me@example.org")
-        concurrent, gap, search_gap = crossref._resolve_policy()
-        assert concurrent == 3
-        assert gap == pytest.approx(0.1)  # 10 req/sec
-        assert search_gap == pytest.approx(0.334)  # ~3 req/sec
+    def test_polite_pool_tier_constants(self):
+        assert crossref._POLITE_MAX_CONCURRENT == 3
+        assert pytest.approx(0.1) == crossref._POLITE_REQUEST_GAP  # 10 req/sec
+        assert pytest.approx(0.334) == crossref._POLITE_SEARCH_GAP  # ~3 req/sec
 
-    def test_public_pool_is_strictly_more_conservative(self, monkeypatch):
-        monkeypatch.setenv("CROSSREF_MAILTO", "me@example.org")
-        polite = crossref._resolve_policy()
-        monkeypatch.delenv("CROSSREF_MAILTO", raising=False)
-        public = crossref._resolve_policy()
-        assert public[0] < polite[0]
-        assert public[1] > polite[1]
-        assert public[2] > polite[2]
+    def test_public_pool_is_strictly_more_conservative(self):
+        assert crossref._PUBLIC_MAX_CONCURRENT < crossref._POLITE_MAX_CONCURRENT
+        assert crossref._PUBLIC_REQUEST_GAP > crossref._POLITE_REQUEST_GAP
+        assert crossref._PUBLIC_SEARCH_GAP > crossref._POLITE_SEARCH_GAP
 
     def test_in_polite_pool_reflects_config(self, monkeypatch):
         monkeypatch.delenv("CROSSREF_MAILTO", raising=False)
@@ -175,7 +167,6 @@ class TestCrossrefPoolSelection:
         """
         monkeypatch.setenv("CROSSREF_MAILTO", junk)
         assert crossref.in_polite_pool() is False
-        assert crossref._resolve_policy() == (1, pytest.approx(0.2), pytest.approx(1.0))
         assert "mailto:" not in crossref._build_headers()["User-Agent"]
         assert crossref._build_params() == {}
 
@@ -190,13 +181,10 @@ class TestCrossrefPoolSelection:
         """
         monkeypatch.setenv("CROSSREF_MAILTO", blank)
         assert crossref.in_polite_pool() is False
-        assert crossref._resolve_policy() == (1, pytest.approx(0.2), pytest.approx(1.0))
         assert "mailto:" not in crossref._build_headers()["User-Agent"]
 
     def test_the_throttle_starts_public_whatever_the_config_says(self):
-        """``_resolve_policy`` names the ceiling, not the starting point.
-
-        A configured mailto makes the polite tier *reachable*; only an ``x-api-pool``
+        """A configured mailto makes the polite tier *reachable*; only an ``x-api-pool``
         stamp on a real response promotes us to it. Constructing at the polite tier
         would take the rate on a guess, and a Semaphore cannot shed permits to take
         it back.

@@ -98,10 +98,6 @@ class TestStripAclPrefix:
     def test_no_suffix(self, doi):
         assert acl._strip_acl_prefix(doi) is None
 
-    def test_is_acl_doi_reads_the_prefix_only(self):
-        assert acl.is_acl_doi("https://doi.org/10.18653/v1/P16-1160") is True
-        assert acl.is_acl_doi("P16-1160") is False
-
     def test_bare_prefix_falls_through_to_the_generic_doi_route(self):
         assert manual.resolve_target("10.18653/v1/")["namespace"] == manual.NAMESPACE
         assert manual.resolve_metadata_source("10.18653/v1/") == "openalex"

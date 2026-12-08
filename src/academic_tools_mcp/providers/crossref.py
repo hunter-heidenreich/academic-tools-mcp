@@ -11,6 +11,7 @@ from ..net.throttle import SubGap, Throttle
 from ..store import cache, singleflight
 from ..util import config, doinorm, useragent
 from ..util.jsonshape import dict_list, non_empty_str, str_or_none as _str_or_none
+from . import fetch
 from .crossref_parse import (
     RETRACTION_UPDATE_TYPES as RETRACTION_UPDATE_TYPES,
     _message_of,
@@ -53,13 +54,6 @@ def in_polite_pool() -> bool:
     buy the rate that identifying ourselves earns.
     """
     return useragent.normalize_mailto(config.get("CROSSREF_MAILTO")) is not None
-
-
-def _resolve_policy() -> tuple[int, float, float]:
-    """Return ``(max_concurrent, request_gap, search_gap)`` for the tier we may reach."""
-    if in_polite_pool():
-        return _POLITE_MAX_CONCURRENT, _POLITE_REQUEST_GAP, _POLITE_SEARCH_GAP
-    return _PUBLIC_MAX_CONCURRENT, _PUBLIC_REQUEST_GAP, _PUBLIC_SEARCH_GAP
 
 
 _single_flight = singleflight.SingleFlight()
@@ -232,47 +226,23 @@ async def _fetch_doi_entity(
 ) -> dict[str, Any]:
     """Fetch one DOI-keyed Crossref entity (``/works/{doi}`` or ``/works/{doi}/agency``)."""
     canonical = canonical_doi(doi)
-
-    async def _fetch() -> dict[str, Any]:
-        bare_doi = doinorm.normalize(doi)
-        # Percent-encoded so a reserved character can't truncate the request to the
-        # wrong record; the DOI's own slash stays literal.
-        work_url = f"{CROSSREF_BASE_URL}/works/{quote(bare_doi, safe='/')}"
-        # Checked on ``work_url`` rather than ``work_url + suffix``: when ``suffix`` is
-        # ``/agency``, it is the trailing segment, so a ``.``/``..`` in the DOI must be
-        # caught before appending it.
-        if not http.addresses_a_record(work_url):
-            return http.not_found(bad_id_message)
-
-        try:
-            response = await _throttled_get(f"{work_url}{suffix}", params=_build_params())
-
-            if response.status_code == 404:
-                msg = await on_404() if on_404 is not None else bad_id_message
-                err = http.not_found(msg)
-                cache.put_negative(NAMESPACE, entity, canonical, err)
-                return err
-
-            response.raise_for_status()
-            data = response.json()
-        except http.JSON_PARSE_ERRORS:
-            return http.parse_error_dict(LABEL)
-        except http.HTTPX_ERRORS as e:
-            return http.error_dict(LABEL, e)
-
-        record = extract(data)
-        if record is None:
-            return http.parse_error_dict(LABEL)
-        cache.put(NAMESPACE, entity, canonical, record)
-        return record
-
-    return await cache.cached_lookup(
+    bare_doi = doinorm.normalize(doi)
+    # Percent-encoded so a reserved character can't truncate the request to the
+    # wrong record; the DOI's own slash stays literal.
+    work_url = f"{CROSSREF_BASE_URL}/works/{quote(bare_doi, safe='/')}"
+    return await fetch.cached_json_get(
         single_flight=_single_flight,
         namespace=NAMESPACE,
+        label=LABEL,
         entity=entity,
         canonical=canonical,
         positive_ttl=_POSITIVE_TTL_SECONDS,
-        fetch=_fetch,
+        fetch_response=lambda: _throttled_get(f"{work_url}{suffix}", params=_build_params()),
+        parse=extract,
+        not_found_error=bad_id_message,
+        # Checked on `work_url` before `suffix` so `.`/`..` in the DOI is caught.
+        url_guard=lambda: http.addresses_a_record(work_url),
+        on_404=on_404,
         force_refresh=force_refresh,
         sf_key=sf_key,
     )

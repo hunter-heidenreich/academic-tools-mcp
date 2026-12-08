@@ -1,7 +1,5 @@
 """Wikipedia client. MediaWiki full-text search, Wikimedia REST for summaries; no auth."""
 
-import html
-import re
 from typing import Any
 from urllib.parse import quote
 
@@ -10,7 +8,7 @@ import httpx
 from ..net import clients, http
 from ..net.throttle import Throttle
 from ..store import cache, singleflight
-from ..util import config, useragent
+from ..util import config, textnorm, useragent
 from ..util.jsonshape import (
     as_dict,
     as_int,
@@ -20,6 +18,7 @@ from ..util.jsonshape import (
     str_or_none,
     stripped_str,
 )
+from . import fetch
 
 NAMESPACE = "wikipedia"
 
@@ -98,21 +97,9 @@ def canonical_title(title: str) -> str:
 # ---------------------------------------------------------------------------
 
 
-# MediaWiki wraps every matched term in ``<span class="searchmatch">``, so a snippet is
-# markup, not text — ``crossref.abstract_text``'s problem, one provider over.
-_SEARCHMATCH_TAG_RE = re.compile(r"<[^>]*>")
-
-
 def _snippet_text(raw: Any) -> str:
-    """A hit's ``snippet`` as plain text, ``""`` when absent or not a string.
-
-    Any tag, not just ``searchmatch``: markup read as content is what an agent quotes,
-    and upstream is free to add a second one. Substituting a space, not nothing, keeps
-    the words either side of a tag from fusing; the ``split()`` collapses it again.
-    """
-    if not isinstance(raw, str):
-        return ""
-    return " ".join(html.unescape(_SEARCHMATCH_TAG_RE.sub(" ", raw)).split())
+    """A hit's ``snippet`` as plain text, ``""`` when absent or not a string."""
+    return textnorm.strip_markup(raw) if isinstance(raw, str) else ""
 
 
 def _article_url(title: str) -> str:
@@ -355,55 +342,27 @@ async def get_summary(title: str, *, force_refresh: bool = False) -> dict[str, A
     are retryable.
     """
     canonical = canonical_title(title)
-    not_found_error = f"Wikipedia page not found: {title}"
+    # safe="": a slash in a title like "AC/DC" is part of the title, not a separator.
+    url = f"{_SUMMARY_URL}/{quote(canonical, safe='')}"
 
-    async def _fetch() -> dict[str, Any]:
-        # safe="": a slash in a title like "AC/DC" is part of the title, not a separator.
-        url = f"{_SUMMARY_URL}/{quote(canonical, safe='')}"
-
-        # `.`/`..` (unreserved, so `quote` can't help) and an empty title both shorten this
-        # to `/page`, whose 200 dict would cache as the title. Uncached — nothing spent.
-        if not http.addresses_a_record(url):
-            return http.not_found(not_found_error)
-
-        try:
-            response = await _throttled_get(url)
-
-            if response.status_code == 404:
-                err = http.not_found(not_found_error)
-                cache.put_negative(NAMESPACE, "summaries", canonical, err)
-                return err
-
-            response.raise_for_status()
-            data = response.json()
-        except http.JSON_PARSE_ERRORS:
-            return http.parse_error_dict(LABEL)
-        except http.HTTPX_ERRORS as e:
-            return http.error_dict(LABEL, e)
-
-        result = _summary_of(data)
-        if result is None:
-            return http.parse_error_dict(LABEL)
-
-        cache.put(NAMESPACE, "summaries", canonical, result)
-
-        # A redirect answers under the target's title, so the record we just fetched is
-        # the target's record filed under the alias. Warming the resolved key spares the
-        # next caller a request for a page already on disk. `warm`, not `put`: the
-        # target may have been fetched directly and more recently than this alias.
+    def _warm_redirect(result: dict[str, Any]) -> None:
         resolved = canonical_title(result["canonical_title"]) if result["canonical_title"] else ""
         if resolved and resolved != canonical:
             cache.warm(
                 NAMESPACE, "summaries", resolved, result, max_age_seconds=_POSITIVE_TTL_SECONDS
             )
-        return result
 
-    return await cache.cached_lookup(
+    return await fetch.cached_json_get(
         single_flight=_single_flight,
         namespace=NAMESPACE,
+        label=LABEL,
         entity="summaries",
         canonical=canonical,
         positive_ttl=_POSITIVE_TTL_SECONDS,
-        fetch=_fetch,
+        fetch_response=lambda: _throttled_get(url),
+        parse=_summary_of,
+        not_found_error=f"Wikipedia page not found: {title}",
+        url_guard=lambda: http.addresses_a_record(url),
+        on_stored=_warm_redirect,
         force_refresh=force_refresh,
     )

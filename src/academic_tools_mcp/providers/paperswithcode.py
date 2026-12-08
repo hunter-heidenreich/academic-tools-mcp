@@ -16,7 +16,7 @@ import httpx
 
 from ..net import clients, http
 from ..net.throttle import SubGap, Throttle
-from ..store import cache, singleflight
+from ..store import singleflight
 from ..util import textnorm, useragent
 from ..util.jsonshape import (
     as_bool as _bool,
@@ -26,7 +26,7 @@ from ..util.jsonshape import (
     non_empty_str as _str,
     str_list as _strs,
 )
-from . import arxiv
+from . import arxiv, fetch
 
 NAMESPACE = "paperswithcode"
 
@@ -96,8 +96,7 @@ async def _throttled_search_get(url: str, **kwargs: Any) -> httpx.Response:
 
     For every collection endpoint (``/papers/search``, ``/evaluations/``), not just search.
     """
-    await _search_gap.wait()
-    return await _throttled_get(url, **kwargs)
+    return await _search_gap.get(_get_client(), url, **kwargs)
 
 
 # ---------------------------------------------------------------------------
@@ -403,40 +402,18 @@ async def _fetch_record(
     search_gate: bool = False,
     force_refresh: bool = False,
 ) -> dict[str, Any]:
-    """Cached single-flight GET, parse and cache: the fetch body every getter below shares.
-
-    ``parse`` returns the dict to cache, or ``None`` for a wrong shape (retryable,
-    uncached). A 404 is negative-cached under ``entity``.
-    """
-
-    async def _fetch() -> dict[str, Any]:
-        get = _throttled_search_get if search_gate else _throttled_get
-        try:
-            response = await get(url, params=params)
-            if response.status_code == 404:
-                err = http.not_found(not_found_error)
-                cache.put_negative(NAMESPACE, entity, canonical, err)
-                return err
-            response.raise_for_status()
-            data = response.json()
-        except http.JSON_PARSE_ERRORS:
-            return http.parse_error_dict(LABEL)
-        except http.HTTPX_ERRORS as e:
-            return http.error_dict(LABEL, e)
-
-        record = parse(data)
-        if record is None:
-            return http.parse_error_dict(LABEL)
-        cache.put(NAMESPACE, entity, canonical, record)
-        return record
-
-    return await cache.cached_lookup(
+    """Cached single-flight GET, parse and cache: the fetch body every getter below shares."""
+    get = _throttled_search_get if search_gate else _throttled_get
+    return await fetch.cached_json_get(
         single_flight=_single_flight,
         namespace=NAMESPACE,
+        label=LABEL,
         entity=entity,
         canonical=canonical,
         positive_ttl=ttl,
-        fetch=_fetch,
+        fetch_response=lambda: get(url, params=params),
+        parse=parse,
+        not_found_error=not_found_error,
         force_refresh=force_refresh,
         sf_key=(entity, canonical),
     )

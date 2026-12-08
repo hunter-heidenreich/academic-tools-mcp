@@ -12,6 +12,7 @@ from ..net import clients, http, stats
 from ..net.throttle import SubGap, Throttle
 from ..store import cache, singleflight
 from ..util import config, doinorm, orcidnorm, useragent
+from . import fetch
 from .openalex_parse import (
     _PMCID_RE,
     _PMID_RE,
@@ -121,8 +122,7 @@ async def _throttled_search_get(url: str, **kwargs: Any) -> httpx.Response:
     `search=` only: the batch fetch hits the same `/works` URL at a tenth the cost, so
     the gate is per call site, not per URL.
     """
-    await _search_gap.wait()
-    return await _throttled_get(url, **kwargs)
+    return await _search_gap.get(_get_client(), url, **kwargs)
 
 
 def _warm_work_mappings(work: dict[str, Any], *, doi: str | None = None) -> dict[str, Any]:
@@ -174,58 +174,25 @@ async def _fetch_singleton(
     force_refresh: bool,
     store: Callable[[dict[str, Any]], dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
-    """Cached single-flight GET for one OpenAlex singleton endpoint.
+    """Cached single-flight GET for one OpenAlex singleton endpoint."""
 
-    The body every entity getter shares, so the 404-before-``raise_for_status``
-    ordering, the negative-cache write, the shape guard and the uncached
-    transient failures cannot drift between them. The caller owns the URL and
-    its ``quote`` policy, the canonical key, the wording and the ``sf_key``.
-
-    Both guards are needed: a ``doi:`` prefix keeps the last path segment
-    non-empty, so ``bare`` is tested too (as ``opencitations`` does).
-
-    ``store`` maps the validated body to what this entity caches and returns, for
-    an entity that is a *view* of a work rather than the work itself — ``pmids``
-    files an id mapping and warms ``works`` under the DOI, so one paper does not
-    occupy two entries on two TTL clocks. Runs after the shape guard, so it is
-    handed a dict with an ``id``. Default: cache the body verbatim.
-    """
-
-    async def _fetch() -> dict[str, Any]:
-        if not bare or not http.addresses_a_record(url):
-            # Bad identifier: refused before a request is spent, so nothing is cached.
-            return http.not_found(not_found_error)
-
-        try:
-            # Zero credits, so a spent budget must not refuse it.
-            response = await _throttled_get(url, params=_build_params(), metered=False)
-
-            if response.status_code == 404:
-                err = http.not_found(not_found_error)
-                cache.put_negative(NAMESPACE, entity, canonical, err)
-                return err
-
-            response.raise_for_status()
-            data = response.json()
-        except http.JSON_PARSE_ERRORS:
-            return http.parse_error_dict(LABEL)
-        except http.HTTPX_ERRORS as e:
-            return http.error_dict(LABEL, e)
-
+    def _parse(data: Any) -> dict[str, Any] | None:
         if not isinstance(data, dict) or "id" not in data:
-            return http.parse_error_dict(LABEL)
+            return None
+        return store(data) if store is not None else data
 
-        record = store(data) if store is not None else data
-        cache.put(NAMESPACE, entity, canonical, record)
-        return record
-
-    return await cache.cached_lookup(
+    return await fetch.cached_json_get(
         single_flight=_single_flight,
         namespace=NAMESPACE,
+        label=LABEL,
         entity=entity,
         canonical=canonical,
         positive_ttl=_POSITIVE_TTL_SECONDS,
-        fetch=_fetch,
+        # Zero credits, so a spent budget must not refuse it.
+        fetch_response=lambda: _throttled_get(url, params=_build_params(), metered=False),
+        parse=_parse,
+        not_found_error=not_found_error,
+        url_guard=lambda: bool(bare) and http.addresses_a_record(url),
         force_refresh=force_refresh,
         sf_key=sf_key,
     )
@@ -615,24 +582,20 @@ def _partition_batch_cache(
 ) -> tuple[dict[str, dict[str, Any]], list[str]]:
     """Split ``canonicals`` into ``(cached_or_rejected_out, misses_to_fetch)``."""
     out: dict[str, dict[str, Any]] = {}
-    misses: list[str] = []
+    valid: list[str] = []
     for canonical in canonicals:
         if shape_re is not None and not shape_re.match(canonical):
             out[canonical] = http.not_found(f"No work found for {not_found_label}: {canonical}")
-            continue
-        if force_refresh:
-            cache.invalidate(NAMESPACE, entity, canonical)
-            misses.append(canonical)
-            continue
-        cached = cache.get(NAMESPACE, entity, canonical, max_age_seconds=_POSITIVE_TTL_SECONDS)
-        if cached is not None:
-            out[canonical] = cached
-            continue
-        neg = cache.get_negative(NAMESPACE, entity, canonical)
-        if neg is not None:
-            out[canonical] = neg
-            continue
-        misses.append(canonical)
+        else:
+            valid.append(canonical)
+    cached, misses = cache.partition_batch(
+        NAMESPACE,
+        entity,
+        valid,
+        positive_ttl=_POSITIVE_TTL_SECONDS,
+        force_refresh=force_refresh,
+    )
+    out.update(cached)
     return out, misses
 
 

@@ -457,24 +457,13 @@ async def get_papers_batch(
     chunk, and entries are not deep-copied.
     """
     canonicals_in_order = list(dict.fromkeys(canonical_arxiv_id(i) for i in arxiv_ids))
-
-    out: dict[str, dict[str, Any]] = {}
-    misses: list[str] = []
-
-    for canonical in canonicals_in_order:
-        if force_refresh:
-            cache.invalidate(NAMESPACE, "papers", canonical)
-            misses.append(canonical)
-            continue
-        cached = cache.get(NAMESPACE, "papers", canonical, max_age_seconds=_POSITIVE_TTL_SECONDS)
-        if cached is not None:
-            out[canonical] = cached
-            continue
-        neg = cache.get_negative(NAMESPACE, "papers", canonical)
-        if neg is not None:
-            out[canonical] = neg
-            continue
-        misses.append(canonical)
+    out, misses = cache.partition_batch(
+        NAMESPACE,
+        "papers",
+        canonicals_in_order,
+        positive_ttl=_POSITIVE_TTL_SECONDS,
+        force_refresh=force_refresh,
+    )
 
     # Sequential, unlike openalex's gather: arXiv serves one connection at a time, so
     # concurrency buys nothing and a gather past the burst cap is refused.
@@ -555,17 +544,7 @@ async def get_html(arxiv_id: str, *, force_refresh: bool = False) -> dict[str, A
     """
     canonical = canonical_arxiv_id(arxiv_id)
 
-    if force_refresh:
-        cache.invalidate(NAMESPACE, "html", canonical)
-    elif (neg := cache.get_negative(NAMESPACE, "html", canonical)) is not None:
-        return neg
-
     async def _fetch() -> dict[str, Any]:
-        if (
-            not force_refresh
-            and (neg := cache.get_negative(NAMESPACE, "html", canonical)) is not None
-        ):
-            return neg
         bare = normalize_arxiv_id(arxiv_id)
         # Shape-gated: only a grammar-valid id is interpolated into the HTML host's path.
         if not _is_arxiv_shape(bare):
@@ -595,7 +574,15 @@ async def get_html(arxiv_id: str, *, force_refresh: bool = False) -> dict[str, A
         )
 
     # Tuple-keyed to stay distinct from get_paper's and download_pdf's slots.
-    return await _single_flight.do(("html", canonical), _fetch)
+    return await cache.negative_cached_lookup(
+        single_flight=_single_flight,
+        namespace=NAMESPACE,
+        entity="html",
+        canonical=canonical,
+        fetch=_fetch,
+        force_refresh=force_refresh,
+        sf_key=("html", canonical),
+    )
 
 
 def pdf_path(arxiv_id: str) -> Path:

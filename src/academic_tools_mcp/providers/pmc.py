@@ -88,18 +88,8 @@ async def get_jats(identifier: str, *, force_refresh: bool = False) -> dict[str,
       - ``retryable: True`` on transient OpenAlex or Europe PMC failures.
     """
     canonical = _canonical_key(identifier)
-    if force_refresh:
-        cache.invalidate(NAMESPACE, "jats", canonical)
-    elif (neg := cache.get_negative(NAMESPACE, "jats", canonical)) is not None:
-        return neg
 
     async def _fetch() -> dict[str, Any]:
-        if (
-            not force_refresh
-            and (neg := cache.get_negative(NAMESPACE, "jats", canonical)) is not None
-        ):
-            return neg
-
         def _not_found(msg: str) -> dict[str, Any]:
             err = http.not_found(msg)
             cache.put_negative(NAMESPACE, "jats", canonical, err, ttl_seconds=_NEG_TTL_SECONDS)
@@ -132,4 +122,12 @@ async def get_jats(identifier: str, *, force_refresh: bool = False) -> dict[str,
             parse_detail="was not a JATS article",
         )
 
-    return await _single_flight.do(("jats", canonical, force_refresh), _fetch)
+    return await cache.negative_cached_lookup(
+        single_flight=_single_flight,
+        namespace=NAMESPACE,
+        entity="jats",
+        canonical=canonical,
+        fetch=_fetch,
+        force_refresh=force_refresh,
+        sf_key=("jats", canonical, force_refresh),
+    )

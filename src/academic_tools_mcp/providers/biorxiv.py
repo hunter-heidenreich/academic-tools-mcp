@@ -479,18 +479,8 @@ async def get_jats(doi: str, *, force_refresh: bool = False) -> dict[str, Any]:
     positive cache.
     """
     canonical = canonical_key(doi)
-    if force_refresh:
-        cache.invalidate(NAMESPACE, "jats", canonical)
-    elif (neg := cache.get_negative(NAMESPACE, "jats", canonical)) is not None:
-        return neg
 
     async def _fetch() -> dict[str, Any]:
-        if (
-            not force_refresh
-            and (neg := cache.get_negative(NAMESPACE, "jats", canonical)) is not None
-        ):
-            return neg
-
         def _not_found(msg: str) -> dict[str, Any]:
             err = http.not_found(msg)
             cache.put_negative(NAMESPACE, "jats", canonical, err, ttl_seconds=_NEG_TTL_SECONDS)
@@ -527,7 +517,15 @@ async def get_jats(doi: str, *, force_refresh: bool = False) -> dict[str, Any]:
         )
 
     # Tuple-keyed to stay distinct from get_paper's slot, which _fetch awaits.
-    return await _single_flight.do(("jats", canonical), _fetch)
+    return await cache.negative_cached_lookup(
+        single_flight=_single_flight,
+        namespace=NAMESPACE,
+        entity="jats",
+        canonical=canonical,
+        fetch=_fetch,
+        force_refresh=force_refresh,
+        sf_key=("jats", canonical),
+    )
 
 
 def pdf_path(doi: str) -> Path:
