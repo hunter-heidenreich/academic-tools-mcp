@@ -20,14 +20,6 @@ from .providers import (
     pmc,
     wikipedia,
 )
-from .tools.catalog import (
-    get_benchmark_leaderboard,
-    get_paper_catalog,
-    get_paper_code,
-    get_paper_evaluations,
-    get_pwc_task,
-    search_paperswithcode,
-)
 from .tools.graph import (
     get_paper_citations,
     get_paper_citations_count,
@@ -45,6 +37,14 @@ from .tools.paper import (
     get_paper_versions,
     get_papers_metadata,
 )
+from .tools.paperswithcode import (
+    get_benchmark_leaderboard,
+    get_paper_catalog,
+    get_paper_code,
+    get_paper_evaluations,
+    get_pwc_task,
+    search_paperswithcode,
+)
 from .tools.pipeline import (
     convert_paper,
     download_pdf,
@@ -57,12 +57,14 @@ from .tools.pipeline import (
 from .tools.search import (
     autocomplete_openalex,
     find_in_paper,
-    get_wikipedia_summary,
     search_arxiv,
     search_authors,
     search_cached_papers,
     search_crossref_by_title,
     search_openalex,
+)
+from .tools.wikipedia import (
+    get_wikipedia_summary,
     search_wikipedia,
 )
 from .util import config

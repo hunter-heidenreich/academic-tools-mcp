@@ -202,9 +202,9 @@ class TestSearch:
 
     def test_the_tool_validates_against_the_same_bound(self):
         """The tool's Field bound and the provider's clamp are one constant."""
-        from academic_tools_mcp.tools import search as search_tools
+        from academic_tools_mcp.tools import wikipedia as wikipedia_tools
 
-        field = search_tools.search_wikipedia.__annotations__["limit"].__metadata__[0]
+        field = wikipedia_tools.search_wikipedia.__annotations__["limit"].__metadata__[0]
         assert [m.le for m in field.metadata if hasattr(m, "le")] == [wikipedia.MAX_SEARCH_LIMIT]
         assert str(wikipedia.MAX_SEARCH_LIMIT) in field.description
 

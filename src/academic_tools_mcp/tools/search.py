@@ -1,4 +1,4 @@
-"""Search tools: arXiv / Crossref / OpenAlex / in-paper / cached corpus / Wikipedia."""
+"""Search tools: arXiv / Crossref / OpenAlex / in-paper / cached corpus."""
 
 import asyncio
 import sqlite3
@@ -9,7 +9,6 @@ from pydantic import Field
 from .. import corpus, papers
 from ..app import (
     CACHE_SEARCH_NAMESPACE,
-    FORCE_REFRESH,
     PAGE,
     PAPER_ID,
     READ_ONLY_LOCAL_ANNOTATIONS,
@@ -23,7 +22,7 @@ from ..app import (
     page_bounds,
     read_markdown,
 )
-from ..providers import arxiv, crossref, openalex, wikipedia
+from ..providers import arxiv, crossref, openalex
 from ..util.jsonshape import as_dict, dict_list, non_empty_str, unwrap_first
 
 ARXIV_SORT_BY = Annotated[
@@ -88,14 +87,6 @@ def _arxiv_search_suggestion(result: dict[str, Any]) -> str:
             "prefixes (ti:/au:/abs:/cat:) and the AND/OR/ANDNOT operators."
         )
     return "Refine the query or retry if arXiv is temporarily unavailable."
-
-
-def _wikipedia_search_suggestion(result: dict[str, Any]) -> str:
-    """Recovery advice for a failed Wikipedia search, one per cause."""
-    # A refused request is `retryable: False`; a wait cannot help.
-    if result.get("retryable") is False:
-        return "Rewrite the query — Wikipedia rejected this one. Plain keywords work best."
-    return "Wikipedia is temporarily unavailable; retry in a few seconds."
 
 
 def _max_results_field(cap: int) -> Any:
@@ -583,55 +574,3 @@ async def search_cached_papers(
         response["unindexable"] = skipped[:_UNINDEXABLE_SAMPLE]
         response["unindexable_note"] = _unindexable_note({r["reason"] for r in skipped})
     return response
-
-
-@mcp.tool(annotations=READ_ONLY_NETWORK_ANNOTATIONS)
-async def search_wikipedia(
-    query: Annotated[
-        str,
-        Field(description="Search term or phrase to find Wikipedia articles for."),
-    ],
-    limit: Annotated[int, _max_results_field(wikipedia.MAX_SEARCH_LIMIT)] = 5,
-) -> dict[str, Any]:
-    """Search the full text of Wikipedia articles (slim triage list).
-
-    Returns ``{query, total_results, result_count, did_you_mean, results}``.
-    Pass a hit's title to ``get_wikipedia_summary`` for the article extract, or
-    retry with ``did_you_mean`` on zero hits.
-    """
-    response = await wikipedia.search(query, limit=limit)
-    if "error" in response:
-        return enrich_error(response, _wikipedia_search_suggestion(response))
-    results = response.get("results", [])
-    return {
-        "query": query,
-        **_search_envelope(response, results),
-        "did_you_mean": response.get("did_you_mean"),
-    }
-
-
-@mcp.tool(annotations=READ_ONLY_NETWORK_ANNOTATIONS)
-async def get_wikipedia_summary(
-    title: Annotated[
-        str,
-        Field(
-            description="Wikipedia article title (e.g. 'Cytochrome P450'). "
-            "Spaces and underscores both work."
-        ),
-    ],
-    force_refresh: FORCE_REFRESH = False,
-) -> dict[str, Any]:
-    """Fetch the lead extract and metadata of an English Wikipedia article.
-
-    Returns ``title``, ``canonical_title``, ``extract`` (empty on disambiguation
-    pages), ``permalink`` (pinned to ``revision`` — cite this, not ``url``), and
-    ``wikibase_item`` (Wikidata QID).
-    """
-    result = await wikipedia.get_summary(title, force_refresh=force_refresh)
-    if "error" in result:
-        return enrich_error(
-            result,
-            "Try search_wikipedia to find the correct title, or retry if "
-            "Wikipedia is temporarily unavailable.",
-        )
-    return result
