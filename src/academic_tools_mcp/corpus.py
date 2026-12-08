@@ -16,7 +16,6 @@ from typing import Any, NamedTuple
 from urllib.parse import unquote
 
 from . import manual, papers
-from .papers import index as papers_index
 from .providers import arxiv, biorxiv
 from .store import cache, stems
 from .util import doinorm, textnorm
@@ -416,9 +415,7 @@ _CHURN_KEY = "stat_churn"
 
 def _churn(con: sqlite3.Connection) -> int:
     """Documents replaced or removed since the statistics were last reset."""
-    # As with the schema version: unreadable is not a claim that they're clean.
-    val = _meta_int(con, _CHURN_KEY)
-    return val if val is not None else 0
+    return _meta_int(con, _CHURN_KEY, default=0) or 0
 
 
 def _set_churn(con: sqlite3.Connection, value: int) -> None:
@@ -433,13 +430,6 @@ def _reset_postings(con: sqlite3.Connection) -> None:
     """
     for table in _FTS_TABLES:
         con.execute(f"INSERT INTO {table}({table}) VALUES('delete-all')")
-
-
-def _is_fresh(found: _ScannedFile, existing: _IndexedFile | None) -> bool:
-    """Does the recorded row already describe the file on disk?"""
-    return (
-        existing is not None and existing.mtime_ns == found.mtime_ns and existing.size == found.size
-    )
 
 
 def _reindex_file(
@@ -525,7 +515,11 @@ def _refresh_index(*, force_refresh: bool = False) -> None:
                     key = (found.namespace, found.stem)
                     seen.add(key)
                     existing = known.get(key)
-                    if reset or not _is_fresh(found, existing):
+                    if reset or not (
+                        existing is not None
+                        and existing.mtime_ns == found.mtime_ns
+                        and existing.size == found.size
+                    ):
                         churn += _reindex_file(con, found, existing)
                 churn += _prune_missing(con, known, seen)
                 # Rebuilt from nothing, so the displacements above are accounted for.
@@ -745,28 +739,10 @@ def list_cached(
             if converted_only and not has_md:
                 continue
 
-            sections_entry = papers_index.read_sections_entry(ns, stem)
-            recorded_cid = (
-                sections_entry.get("canonical_id") if sections_entry is not None else None
+            recorded_cid, conversion_mode, total_tokens = papers.sections_summary(
+                ns, stem, include_markdown_stats=has_md
             )
-            canonical_id = (
-                recorded_cid
-                if isinstance(recorded_cid, str) and recorded_cid
-                else _filename_to_canonical(ns, stem)
-            )
-            conversion_mode = (
-                sections_entry.get("conversion_mode")
-                if has_md and sections_entry is not None
-                else None
-            )
-            raw_sections = (
-                sections_entry.get("sections") if has_md and sections_entry is not None else None
-            )
-            total_tokens = (
-                sum(int(s.get("approx_tokens", 0)) for s in raw_sections if isinstance(s, dict))
-                if isinstance(raw_sections, list)
-                else None
-            )
+            canonical_id = recorded_cid or _filename_to_canonical(ns, stem)
             records.append(
                 {
                     "namespace": ns,

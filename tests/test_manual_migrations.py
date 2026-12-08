@@ -7,7 +7,20 @@ from pathlib import Path
 import pytest
 
 from academic_tools_mcp import manual, papers
+from academic_tools_mcp.providers import openalex
 from academic_tools_mcp.store import atomic, cache, stems
+
+
+def _refile_pmid(raw_identifier: str, doi: str) -> int:
+    return manual.refile_traded_stems(
+        raw_identifier, doi, normalize=openalex.normalize_pmid, prefix="pmid:"
+    )
+
+
+def _refile_work_id(raw_identifier: str, doi: str) -> int:
+    return manual.refile_traded_stems(
+        raw_identifier, doi, normalize=openalex.normalize_work_id, prefix="openalex:"
+    )
 
 
 @pytest.fixture
@@ -277,7 +290,7 @@ class TestRefilePmidStems:
         """``pmid:`` is a marker nothing but a PMID writes, so the move is safe."""
         _seed_pair("manual", "pmid:20079334")
 
-        assert manual.refile_pmid_stems("pmid:20079334", self.DOI) == 2
+        assert _refile_pmid("pmid:20079334", self.DOI) == 2
 
         assert stems.markdown_path("manual", self.DOI).read_text() == "orphan"
         assert not stems.markdown_path("manual", "pmid:20079334").exists()
@@ -286,7 +299,7 @@ class TestRefilePmidStems:
         """A bare run could equally be a freeform label, so the original stays."""
         _seed_pair("manual", "20079334")
 
-        assert manual.refile_pmid_stems("20079334", self.DOI) == 2
+        assert _refile_pmid("20079334", self.DOI) == 2
 
         source = stems.markdown_path("manual", "20079334")
         target = stems.markdown_path("manual", self.DOI)
@@ -298,7 +311,7 @@ class TestRefilePmidStems:
         url = "https://pubmed.ncbi.nlm.nih.gov/20079334/"
         _seed_pair("manual", url.lower())
 
-        assert manual.refile_pmid_stems(url, self.DOI) == 2
+        assert _refile_pmid(url, self.DOI) == 2
         assert stems.markdown_path("manual", self.DOI).read_text() == "orphan"
 
     def test_a_moved_markdown_carries_its_index_rather_than_re_deriving_it(self, orphans):
@@ -321,7 +334,7 @@ class TestRefilePmidStems:
             },
         )
 
-        manual.refile_pmid_stems("pmid:20079334", self.DOI)
+        _refile_pmid("pmid:20079334", self.DOI)
 
         moved = cache.get("manual", "sections", stems.sections_key(self.DOI))
         assert moved is not None
@@ -333,7 +346,7 @@ class TestRefilePmidStems:
         _seed_pair("manual", "pmid:20079334")
         atomic.write_text(stems.markdown_path("manual", self.DOI), "live")
 
-        manual.refile_pmid_stems("pmid:20079334", self.DOI)
+        _refile_pmid("pmid:20079334", self.DOI)
 
         assert stems.markdown_path("manual", self.DOI).read_text() == "live"
 
@@ -341,14 +354,14 @@ class TestRefilePmidStems:
         """A second resolve of the same PMID re-files nothing."""
         _seed_pair("manual", "pmid:20079334")
 
-        assert manual.refile_pmid_stems("pmid:20079334", self.DOI) == 2
-        assert manual.refile_pmid_stems("pmid:20079334", self.DOI) == 0
+        assert _refile_pmid("pmid:20079334", self.DOI) == 2
+        assert _refile_pmid("pmid:20079334", self.DOI) == 0
 
     def test_a_biorxiv_doi_re_files_into_the_biorxiv_namespace(self, orphans):
         """The destination asks the router too — not every DOI lands in ``manual``."""
         _seed_pair("manual", "pmid:20079334")
 
-        assert manual.refile_pmid_stems("pmid:20079334", "10.1101/2024.01.01.573000") == 2
+        assert _refile_pmid("pmid:20079334", "10.1101/2024.01.01.573000") == 2
         assert stems.markdown_path("biorxiv", "10.1101/2024.01.01.573000").exists()
 
     def test_a_failed_move_leaves_the_file_for_the_next_run(self, orphans, monkeypatch):
@@ -360,7 +373,7 @@ class TestRefilePmidStems:
 
         monkeypatch.setattr("pathlib.Path.rename", boom)
 
-        assert manual.refile_pmid_stems("pmid:20079334", self.DOI) == 0
+        assert _refile_pmid("pmid:20079334", self.DOI) == 0
         assert stems.markdown_path("manual", "pmid:20079334").exists()
 
 
@@ -455,7 +468,7 @@ class TestRefileWorkIdStems:
     def test_a_prefixed_stem_is_moved_onto_the_doi_stem(self, orphans):
         _seed_pair("manual", "openalex:w4312223440")
 
-        assert manual.refile_work_id_stems("openalex:W4312223440", self.DOI) == 2
+        assert _refile_work_id("openalex:W4312223440", self.DOI) == 2
 
         assert stems.markdown_path("manual", self.DOI).read_text() == "orphan"
         assert not stems.markdown_path("manual", "openalex:w4312223440").exists()
@@ -463,7 +476,7 @@ class TestRefileWorkIdStems:
     def test_a_bare_id_stem_is_linked_so_a_label_reading_survives(self, orphans):
         _seed_pair("manual", "w4312223440")
 
-        assert manual.refile_work_id_stems("W4312223440", self.DOI) == 2
+        assert _refile_work_id("W4312223440", self.DOI) == 2
 
         source = stems.markdown_path("manual", "w4312223440")
         target = stems.markdown_path("manual", self.DOI)
@@ -475,20 +488,20 @@ class TestRefileWorkIdStems:
         url = "https://openalex.org/W4312223440"
         _seed_pair("manual", url.lower())
 
-        assert manual.refile_work_id_stems(url, self.DOI) == 2
+        assert _refile_work_id(url, self.DOI) == 2
         assert stems.markdown_path("manual", self.DOI).read_text() == "orphan"
 
     def test_nothing_to_re_file_is_zero_not_an_error(self, orphans):
-        assert manual.refile_work_id_stems("W4312223440", self.DOI) == 0
+        assert _refile_work_id("W4312223440", self.DOI) == 0
 
     def test_it_is_idempotent(self, orphans):
         _seed_pair("manual", "openalex:w4312223440")
 
-        assert manual.refile_work_id_stems("openalex:W4312223440", self.DOI) == 2
-        assert manual.refile_work_id_stems("openalex:W4312223440", self.DOI) == 0
+        assert _refile_work_id("openalex:W4312223440", self.DOI) == 2
+        assert _refile_work_id("openalex:W4312223440", self.DOI) == 0
 
     def test_the_destination_asks_the_router_too(self, orphans):
         """A bioRxiv DOI is bioRxiv's stem, not another ``manual`` one."""
         _seed_pair("manual", "openalex:w4312223440")
 
-        assert manual.refile_work_id_stems("openalex:W4312223440", "10.1101/2024.01.01.573000") == 2
+        assert _refile_work_id("openalex:W4312223440", "10.1101/2024.01.01.573000") == 2

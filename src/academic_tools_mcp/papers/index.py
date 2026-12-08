@@ -76,11 +76,29 @@ def recorded_canonical_id(namespace: str, stem: str) -> str | None:
     have an on-disk filename can recover the pre-sanitized identifier without
     ambiguity when a DOI or manual label contains both ``/`` and ``_``.
     """
+    return sections_summary(namespace, stem)[0]
+
+
+def sections_summary(
+    namespace: str, stem: str, *, include_markdown_stats: bool = True
+) -> tuple[str | None, str | None, int | None]:
+    """Return ``(canonical_id, conversion_mode, total_approx_tokens)`` from the sections index."""
     entry = read_sections_entry(namespace, stem)
     if entry is None:
-        return None
-    cid = entry.get("canonical_id")
-    return cid if isinstance(cid, str) and cid else None
+        return None, None, None
+    raw_cid = entry.get("canonical_id")
+    cid = raw_cid if isinstance(raw_cid, str) and raw_cid else None
+    if not include_markdown_stats:
+        return cid, None, None
+    raw_mode = entry.get("conversion_mode")
+    mode = raw_mode if isinstance(raw_mode, str) else None
+    raw_sections = entry.get("sections")
+    tokens = (
+        sum(int(s.get("approx_tokens", 0)) for s in raw_sections if isinstance(s, dict))
+        if isinstance(raw_sections, list)
+        else None
+    )
+    return cid, mode, tokens
 
 
 def rekey_sections(

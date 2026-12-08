@@ -87,7 +87,7 @@ def resolve_target(identifier: str) -> Target:
     return Target(
         namespace=NAMESPACE,
         canonical=canonical,
-        pdf_path=_manual_pdf_path(canonical),
+        pdf_path=stems.pdf_path(NAMESPACE, canonical),
     )
 
 
@@ -272,43 +272,21 @@ def _traded_sources(
     return sources
 
 
-def refile_pmid_stems(raw_identifier: str, doi: str) -> int:
-    """Re-file an import filed under a PMID spelling onto the DOI stem readers use.
+def refile_traded_stems(
+    raw_identifier: str,
+    doi: str,
+    *,
+    normalize: Callable[[str], str],
+    prefix: str,
+) -> int:
+    """Re-file an import filed under a traded identifier (PMID/PMCID/work ID) onto its DOI stem.
 
-    The lazy counterpart of :func:`migrate_misrouted_arxiv`, and lazy of
-    necessity: the destination is the paper's *DOI*, which only a network lookup
-    knows, so no offline sweep could name it. Returns files re-filed; never
-    raises. Caller holds the destination's ``papers.sections_lock``.
-
-    The destination asks the router too — that DOI is usually another ``manual``
-    stem, but ``10.1101/…`` is bioRxiv's and ``10.18653/v1/…`` the Anthology's.
-    """
-    return _refile_onto(
-        _traded_sources(raw_identifier, normalize=openalex.normalize_pmid, prefix="pmid:"),
-        resolve_target(doi),
-    )
-
-
-def refile_work_id_stems(raw_identifier: str, doi: str) -> int:
-    """Re-file an import filed under an OpenAlex work ID onto its DOI stem.
-
-    Lazy, like :func:`refile_pmid_stems`. A bare ``W…`` was a valid freeform label
-    before it resolved, so an import under one orphans without this.
-    """
-    return _refile_onto(
-        _traded_sources(raw_identifier, normalize=openalex.normalize_work_id, prefix="openalex:"),
-        resolve_target(doi),
-    )
-
-
-def refile_pmcid_stems(raw_identifier: str, doi: str) -> int:
-    """Re-file an import filed under a PMCID spelling onto its DOI stem.
-
-    Lazy, like :func:`refile_pmid_stems`. Caller holds the destination's
+    Lazy of necessity: the destination is the paper's *DOI*, which only a network lookup
+    knows. Returns files re-filed; never raises. Caller holds the destination's
     ``papers.sections_lock``.
     """
     return _refile_onto(
-        _traded_sources(raw_identifier, normalize=openalex.normalize_pmcid, prefix="pmc:"),
+        _traded_sources(raw_identifier, normalize=normalize, prefix=prefix),
         resolve_target(doi),
     )
 
@@ -316,7 +294,7 @@ def refile_pmcid_stems(raw_identifier: str, doi: str) -> int:
 def refile_hosted_doi_stems(doi: str, anthology_id: str) -> int:
     """Move an import filed under a hosted DOI onto its Anthology ID's stem.
 
-    Lazy, like :func:`refile_pmid_stems`. Caller holds the destination's
+    Lazy, like :func:`refile_traded_stems`. Caller holds the destination's
     ``papers.sections_lock``.
     """
     return _refile_onto([(resolve_target(doi), "moved")], resolve_target(anthology_id))
@@ -340,28 +318,7 @@ def _refile_onto(sources: list[tuple[Target, RefileOutcome]], dest: Target) -> i
     return refiled
 
 
-# PDF storage
-
-
-def _manual_pdf_path(canonical: str) -> Path:
-    """PDF path in the manual namespace; folds first, like every provider's ``pdf_path``."""
-    return stems.pdf_path(NAMESPACE, doinorm.canonical(canonical))
-
-
 # Import argument checks — shared by both intake paths
-
-
-def _identifier_error(identifier: str) -> dict[str, Any] | None:
-    """Reject an identifier that normalizes to nothing — every blank shares one cache entry."""
-    if not doinorm.normalize(identifier):
-        return {
-            "error": (
-                f"Blank identifier: {identifier!r}. Pass the paper's DOI, arXiv ID, "
-                "or a freeform label — it is the cache key the rest of the pipeline "
-                "looks the file up by."
-            )
-        }
-    return None
 
 
 def _allowed_import_dirs() -> list[Path] | None:
@@ -379,13 +336,17 @@ def _allowed_import_dirs() -> list[Path] | None:
     return dirs or None
 
 
-def _source_error(source: Path, file_path: str) -> dict[str, Any] | None:
-    """Reject a disallowed, missing, or non-regular import source.
-
-    The allowlist runs before ``exists()`` so a caller cannot probe whether a path
-    outside ``IMPORT_ALLOWED_DIRS`` exists. ``source`` is already ``.resolve()``d,
-    so symlinks pointing outside an allowed directory are rejected too.
-    """
+def _prepare_import(file_path: str, identifier: str) -> tuple[Path, Target] | dict[str, Any]:
+    """Validate import arguments and resolve the source path and cache target."""
+    if not doinorm.normalize(identifier):
+        return {
+            "error": (
+                f"Blank identifier: {identifier!r}. Pass the paper's DOI, arXiv ID, "
+                "or a freeform label — it is the cache key the rest of the pipeline "
+                "looks the file up by."
+            )
+        }
+    source = Path(file_path).expanduser().resolve()
     allowed = _allowed_import_dirs()
     if allowed is not None and not any(source.is_relative_to(root) for root in allowed):
         return {
@@ -398,16 +359,6 @@ def _source_error(source: Path, file_path: str) -> dict[str, Any] | None:
         return {"error": f"File not found: {file_path}"}
     if not source.is_file():
         return {"error": f"Not a file: {file_path}"}
-    return None
-
-
-def _prepare_import(file_path: str, identifier: str) -> tuple[Path, Target] | dict[str, Any]:
-    """Validate import arguments and resolve the source path and cache target."""
-    if err := _identifier_error(identifier):
-        return err
-    source = Path(file_path).expanduser().resolve()
-    if err := _source_error(source, file_path):
-        return err
     return source, resolve_target(identifier)
 
 

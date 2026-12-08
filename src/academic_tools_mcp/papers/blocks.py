@@ -1,7 +1,10 @@
 """Markdown block emitters shared by :mod:`.latexml` and :mod:`.jats`. Pure."""
 
 import re
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
+from typing import TypeVar
+
+_T = TypeVar("_T")
 
 # Zero-width, and ``#`` then whitespace: exactly what ``sections._HEADING_RE`` reads.
 _LEADING_HASH_RE = re.compile(r"^(?=#{1,6}\s)", re.MULTILINE)
@@ -25,6 +28,30 @@ def span(value: str | None) -> int:
     """A ``colspan`` / ``rowspan`` attribute as a count: 1 unless a sane integer above it."""
     value = (value or "").strip()
     return min(int(value), MAX_SPAN) if value.isdecimal() and int(value) > 1 else 1
+
+
+def descendants(
+    node: _T, children_of: Callable[[_T], Iterable[_T]], match: Callable[[_T], bool]
+) -> list[_T]:
+    """Every matching descendant under ``node``, not descending into a match."""
+    found: list[_T] = []
+    for child in children_of(node):
+        if match(child):
+            found.append(child)
+        else:
+            found.extend(descendants(child, children_of, match))
+    return found
+
+
+def heading(level: int, text: str) -> str:
+    """Format a markdown ATX heading clamped to ``DEEPEST_LEVEL``, or ``""`` when blank."""
+    return f"{'#' * min(level, DEEPEST_LEVEL)} {text}" if text else ""
+
+
+def join_blocks(blocks: Iterable[str]) -> str:
+    """Join non-blank markdown blocks with blank lines and a trailing newline."""
+    kept = [b for b in blocks if b.strip()]
+    return "\n\n".join(kept) + "\n" if kept else ""
 
 
 def pipe_table(rows: Iterable[Iterable[tuple[str, int, int]]]) -> str:

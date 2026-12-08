@@ -11,7 +11,7 @@ from xml.etree.ElementTree import Element, ParseError
 from defusedxml import DefusedXmlException
 from defusedxml.ElementTree import fromstring
 
-from .blocks import DEEPEST_LEVEL, collapse, escape_headings, pipe_table, span
+from .blocks import collapse, descendants, escape_headings, heading, join_blocks, pipe_table, span
 
 # Subtrees with nothing to read: identifiers, images, and files outside the text.
 _SKIP_TAGS = frozenset(
@@ -100,19 +100,8 @@ def _inline(element: Element) -> str:
 
 
 def _descendants(element: Element, name: str) -> list[Element]:
-    """Every ``name`` element under ``element``, not descending into a match.
-
-    Not ``element.iter()``: that pulls a nested table's rows up into the enclosing
-    one, so the inner content renders inside the outer pipe table *and* again on
-    its own.
-    """
-    found: list[Element] = []
-    for child in element:
-        if _local(child) == name:
-            found.append(child)
-        else:
-            found.extend(_descendants(child, name))
-    return found
+    """Every ``name`` element under ``element``, not descending into a match."""
+    return descendants(element, lambda e: e, lambda e: _local(e) == name)
 
 
 def _table(element: Element) -> str:
@@ -137,8 +126,8 @@ class _Renderer:
 
     def heading(self, level: int, element: Element | None, fallback: str = "") -> None:
         text = collapse(_inline(element)) if element is not None else ""
-        if text := text or fallback:
-            self.blocks.append(f"{'#' * min(level, DEEPEST_LEVEL)} {text}")
+        if line := heading(level, text or fallback):
+            self.blocks.append(line)
 
     def float_(self, element: Element) -> None:
         """A ``fig`` / ``table-wrap``: label and caption as one paragraph, then any table."""
@@ -213,5 +202,4 @@ def to_markdown(xml: str) -> str:
         root = fromstring(xml)
     except (ParseError, DefusedXmlException, ValueError):
         return ""
-    blocks = [block for block in _render(root) if block.strip()]
-    return "\n\n".join(blocks) + "\n" if blocks else ""
+    return join_blocks(_render(root))

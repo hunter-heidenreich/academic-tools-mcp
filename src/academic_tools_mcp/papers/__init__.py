@@ -29,10 +29,10 @@ from .index import (
     recorded_conversion_mode,
     rekey_sections,
     sections_lock,
+    sections_summary,
     store_markdown_and_index,
 )
 from .sections import (
-    Section,
     find_in_markdown,
     first_section_heading,
     get_markdown_content,
@@ -44,7 +44,6 @@ from .sections import (
 
 __all__ = [
     "MarkupMode",
-    "Section",
     "convert_markup",
     "convert_pdf",
     "drop_derived",
@@ -60,5 +59,6 @@ __all__ = [
     "rekey_sections",
     "section_at_offset",
     "sections_lock",
+    "sections_summary",
     "store_markdown_and_index",
 ]

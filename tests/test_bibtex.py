@@ -4,9 +4,10 @@ import pytest
 
 from academic_tools_mcp import bibtex
 from academic_tools_mcp.bibtex import (
+    _author_display_name,
+    _build_key,
     _extract_last_name,
-    _format_authors_bibtex,
-    _generate_key,
+    _format_names,
     generate_acl_bibtex,
     generate_arxiv_bibtex,
     generate_bibtex,
@@ -121,7 +122,7 @@ class TestFormatAuthorsBibtex:
     )
     def test_format_authors(self, names, expected):
         authorships = [{"author": {"display_name": n}} for n in names]
-        assert _format_authors_bibtex(authorships) == expected
+        assert _format_names(authorships, _author_display_name) == expected
 
 
 class TestGenerateKey:
@@ -137,12 +138,7 @@ class TestGenerateKey:
         ],
     )
     def test_generate_key(self, authors, year, title, expected):
-        work = {
-            "authorships": [{"author": {"display_name": n}} for n in authors],
-            "publication_year": year,
-            "title": title,
-        }
-        key = _generate_key(work)
+        key = _build_key(authors[0] if authors else "", str(year), title)
         assert key == expected
         assert key.isascii()
 
@@ -656,9 +652,9 @@ class TestNullAndMissingFields:
     nor a flat provider's missing key may crash a generator."""
 
     def test_null_year_stays_out_of_the_key(self):
-        key = _generate_key(_work(publication_year=None))
-        assert "None" not in key
-        assert key == "smithtest"
+        bib = generate_bibtex(_work(publication_year=None))
+        assert bib.startswith("@article{smithtest,")
+        assert "None" not in bib.splitlines()[0]
 
     @pytest.mark.parametrize(
         ("authorships", "expected_author"),

@@ -69,13 +69,7 @@ def _assert_field_is_safe(rendered: str) -> None:
 
 @given(name=text, title=text, year=years)
 def test_openalex_key_is_ascii_alnum(name: str, title: str, year: object) -> None:
-    key = bibtex._generate_key(
-        {
-            "authorships": [{"author": {"display_name": name}}],
-            "title": title,
-            "publication_year": year,
-        }
-    )
+    key = bibtex._build_key(name, bibtex._key_year(year), title)
     assert _KEY_RE.fullmatch(key), key
 
 
@@ -83,7 +77,7 @@ def test_openalex_key_is_ascii_alnum(name: str, title: str, year: object) -> Non
 def test_flat_key_is_ascii_alnum(name: str, title: str, date: str | None) -> None:
     paper = {"authors": [{"name": name}], "title": title, "published": date, "date": date}
     for field in ("published", "date"):
-        key = bibtex._flat_key(paper, field)
+        key = bibtex._build_key(name, bibtex._year_from_date(paper, field), title)
         assert _KEY_RE.fullmatch(key), key
 
 
