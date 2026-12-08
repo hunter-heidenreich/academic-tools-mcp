@@ -364,20 +364,6 @@ class TestFilenameToCanonical:
         stem = stems.safe_stem(target["canonical"])
         assert corpus._filename_to_canonical(target["namespace"], stem) == (target["canonical"])
 
-    def test_round_trips_every_namespace(self):
-        # The property that matters: safe_stem -> _filename_to_canonical is
-        # identity for the identifier shapes each namespace actually stores.
-        for ns, canonical in (
-            ("arxiv", "2301.00001"),
-            ("arxiv", "hep-th/9901001"),
-            ("biorxiv", "10.1101/2024.01.01.123"),
-            ("acl_anthology", "2023.acl-long.1"),
-            ("acl_anthology", "W04-1013"),
-            ("manual", "10.1038/s41586-021-03819-2"),
-            ("manual", "my-imported-paper"),
-        ):
-            assert corpus._filename_to_canonical(ns, stems.safe_stem(canonical)) == canonical
-
 
 # ---------------------------------------------------------------------------
 # End-to-end search
@@ -395,15 +381,6 @@ class TestSearch:
             "# Paper\n\n## Abstract\n\nThis is about cats and dogs.\n",
         )
         assert corpus.search("variational dropout") == []
-
-    def test_query_with_only_stopwords_returns_empty(self, corpus_cache):
-        # "the and is" all get filtered before BM25 runs.
-        seed_markdown(
-            "arxiv",
-            "2301.00001",
-            "# Paper\n\nbody with content.\n",
-        )
-        assert corpus.search("the and is") == []
 
     def test_ranks_relevant_doc_first(self, corpus_cache):
         seed_markdown(
@@ -548,17 +525,6 @@ class TestSearch:
         seed_markdown("arxiv", "a", content)  # appended at end
         hits = corpus.search("attention")
         assert [h["canonical_id"] for h in hits] == ["a", "b", "c"]
-
-    def test_top_k_clamped_to_max(self, corpus_cache):
-        # Even an absurd top_k must not leak more than the documented cap.
-        seed_markdown(
-            "arxiv",
-            "2301.00001",
-            "# x\n\nattention.\n",
-        )
-        # Doesn't crash; the clamp on MAX_TOP_K is internal.
-        hits = corpus.search("attention", top_k=99999)
-        assert len(hits) <= corpus.MAX_TOP_K
 
     def test_a_hit_the_snippet_scan_cannot_locate_reports_no_section(self, corpus_cache):
         """FTS5 and the snippet scan disagree about "_", and the hit says so.

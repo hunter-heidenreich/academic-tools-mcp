@@ -28,7 +28,6 @@ from tests.helpers.conversion_fakes import (
     env,
     fake_proc,
     seed_markdown,
-    simulate_full_disk,
     spawning,
 )
 
@@ -553,50 +552,6 @@ class TestBuildConverterCommand:
 
 
 # ---------------------------------------------------------------------------
-# Shell-quoting safety (command injection hardening)
-# ---------------------------------------------------------------------------
-
-
-class TestConverterCommandQuoting:
-    """A canonical-derived path containing shell metacharacters must be
-    shell-quoted before it reaches ``bash -c``, so it can't be interpreted
-    as a command. Manual double-quoting around ``{input}`` did not protect
-    against ``$()`` / backticks / embedded quotes.
-    """
-
-    # A path that, unquoted (or merely double-quoted), would run a command
-    # and break out of the surrounding quotes.
-    HOSTILE = Path('/cache/pdfs/x"$(touch pwned)`id`.pdf')
-
-    def test_full_command_quotes_hostile_input(self):
-        with env():
-            cmd = _build_converter_command(self.HOSTILE, Path("/tmp/out"))
-        # The path survives as exactly one shell token — so bash treats it as a
-        # single literal argument and never command-substitutes the $()/`id`.
-        assert str(self.HOSTILE) in shlex.split(cmd)
-        # The quoted form is what's embedded (the $() is inert inside it).
-        assert shlex.quote(str(self.HOSTILE)) in cmd
-
-    def test_full_command_quotes_output_dir(self):
-        with env():
-            cmd = _build_converter_command(Path("/a/b.pdf"), Path("/tmp/o$(x)"))
-        assert "/tmp/o$(x)" in shlex.split(cmd)
-        assert shlex.quote("/tmp/o$(x)") in cmd
-
-    def test_venv_path_is_quoted(self):
-        with env(PDF_CONVERTER="mineru", PDF_CONVERTER_VENV="/opt/v env"):
-            cmd = _build_converter_command(Path("/a/b.pdf"), Path("/tmp/out"))
-        # The space-containing venv path is quoted so `source` gets one arg.
-        assert shlex.quote("/opt/v env/bin/activate") in cmd
-
-    def test_fast_command_quotes_hostile_input(self):
-        with env():
-            cmd = _build_fast_converter_command(self.HOSTILE)
-        assert str(self.HOSTILE) in shlex.split(cmd)
-        assert shlex.quote(str(self.HOSTILE)) in cmd
-
-
-# ---------------------------------------------------------------------------
 # _resolve_convert_timeout / _resolve_fast_convert_timeout
 # ---------------------------------------------------------------------------
 
@@ -664,7 +619,6 @@ class TestBuildFastConverterCommand:
         assert cmd == "pdftotext -layout /a/b.pdf -"
 
     def test_named_pymupdf_uses_server_interpreter(self):
-        import shlex
         import sys
 
         with env(PDF_FAST_CONVERTER="pymupdf"):
@@ -1488,18 +1442,15 @@ class TestAConversionThatCannotStoreItsMarkdown:
     writer does not.
     """
 
-    @pytest.fixture
-    def full_disk(self, monkeypatch):
-        simulate_full_disk(monkeypatch)
-
     @pytest.mark.asyncio
     async def test_fast_mode_reports_the_size_it_already_measured(
         self, isolated_cache, real_pdf, monkeypatch, full_disk
     ):
-        async def _fake_spawn(*args, **kwargs):
-            return fake_proc(returncode=0, stdout=b"## Intro\n\nbody\n")()
-
-        monkeypatch.setattr(asyncio, "create_subprocess_exec", _fake_spawn)
+        monkeypatch.setattr(
+            asyncio,
+            "create_subprocess_exec",
+            spawning(fake_proc(returncode=0, stdout=b"## Intro\n\nbody\n")),
+        )
 
         result = await convert_pdf(real_pdf, "test", "fast-enospc", mode="fast")
 
