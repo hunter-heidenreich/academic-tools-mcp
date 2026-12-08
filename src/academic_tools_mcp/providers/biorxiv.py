@@ -1,6 +1,7 @@
 """bioRxiv/medRxiv client. One API, two servers the shared ``DOI_PREFIX`` can't tell apart."""
 
 import re
+from collections.abc import Callable
 from contextlib import AbstractAsyncContextManager
 from pathlib import Path
 from typing import Any
@@ -13,6 +14,7 @@ from ..net import clients, http
 from ..net.throttle import SubGap, Throttle
 from ..store import cache, singleflight, stems
 from ..util import doinorm, jsonshape, useragent
+from . import fetch
 
 NAMESPACE = "biorxiv"
 
@@ -479,13 +481,11 @@ async def get_jats(doi: str, *, force_refresh: bool = False) -> dict[str, Any]:
     positive cache.
     """
     canonical = canonical_key(doi)
+    not_found_msg = f"No JATS full text for DOI: {doi}"
 
-    async def _fetch() -> dict[str, Any]:
-        def _not_found(msg: str) -> dict[str, Any]:
-            err = http.not_found(msg)
-            cache.put_negative(NAMESPACE, "jats", canonical, err, ttl_seconds=_NEG_TTL_SECONDS)
-            return err
-
+    async def _fetch(
+        not_found: Callable[[str], dict[str, Any]],
+    ) -> httpx.Response | dict[str, Any]:
         # Threaded through: a stale record's URL names the revision being replaced.
         paper = await get_paper(doi, force_refresh=force_refresh)
         if "error" in paper:
@@ -495,34 +495,24 @@ async def get_jats(doi: str, *, force_refresh: bool = False) -> dict[str, Any]:
         if not isinstance(url, str) or (
             (parts := urlsplit(url)).scheme != "https" or parts.hostname not in _JATS_HOSTS
         ):
-            return _not_found(f"No JATS full text for DOI: {doi}")
+            return not_found(not_found_msg)
 
-        try:
-            # In the try: the gap admits through the throttle, so it can refuse
-            # with an ``HTTPX_ERRORS`` member.
-            await _content_gap.wait()
-            response = await _throttled_get(url, timeout=_PDF_TIMEOUT_SECONDS)
-            if response.status_code == 404:
-                return _not_found(f"No JATS full text for DOI: {doi}")
-            response.raise_for_status()
-        except http.HTTPX_ERRORS as e:
-            return http.error_dict(LABEL, e)
-
-        return streaming.markup_dict(
-            response,
-            label=LABEL,
-            kind="JATS XML",
-            marker=_JATS_MARKER,
-            parse_detail="was not a JATS article",
-        )
+        await _content_gap.wait()
+        return await _throttled_get(url, timeout=_PDF_TIMEOUT_SECONDS)
 
     # Tuple-keyed to stay distinct from get_paper's slot, which _fetch awaits.
-    return await cache.cached_lookup(
+    return await fetch.cached_markup_get(
         single_flight=_single_flight,
         namespace=NAMESPACE,
+        label=LABEL,
         entity="jats",
         canonical=canonical,
-        fetch=_fetch,
+        neg_ttl=_NEG_TTL_SECONDS,
+        fetch_response=_fetch,
+        not_found_error=not_found_msg,
+        kind="JATS XML",
+        marker=_JATS_MARKER,
+        parse_detail="was not a JATS article",
         force_refresh=force_refresh,
         sf_key=("jats", canonical),
     )
