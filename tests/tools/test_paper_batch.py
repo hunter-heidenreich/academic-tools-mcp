@@ -13,8 +13,8 @@ from urllib.parse import parse_qs
 import httpx
 import pytest
 
-from academic_tools_mcp import manual, server
-from academic_tools_mcp.download import openaccess, streaming
+from academic_tools_mcp import manual, openaccess, server
+from academic_tools_mcp.download import streaming
 from academic_tools_mcp.net import clients
 from academic_tools_mcp.providers import arxiv, biorxiv, openalex
 from academic_tools_mcp.tools import paper

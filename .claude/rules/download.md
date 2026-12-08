@@ -1,6 +1,7 @@
 ---
 paths:
   - "src/academic_tools_mcp/download/*.py"
+  - "src/academic_tools_mcp/openaccess.py"
 ---
 
 # PDF download and the cached-download protocol

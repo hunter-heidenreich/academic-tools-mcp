@@ -12,7 +12,7 @@ from typing import Annotated, Any, Literal
 from fastmcp import Context
 from pydantic import Field
 
-from .. import corpus, manual, papers
+from .. import corpus, manual, openaccess, papers
 from ..app import (
     CACHE_SEARCH_NAMESPACE,
     CACHE_WRITE_LOCAL_ANNOTATIONS,
@@ -29,7 +29,7 @@ from ..app import (
     read_markdown,
     resolve_paper_target,
 )
-from ..download import artifact, openaccess
+from ..download import artifact
 from ..providers import acl, arxiv, biorxiv, openalex, pmc
 from ..util import doinorm
 
