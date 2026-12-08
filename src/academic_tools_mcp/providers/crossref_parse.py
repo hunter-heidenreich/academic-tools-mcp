@@ -16,10 +16,7 @@ from ..util.jsonshape import (
     str_or_none as _str_or_none,
 )
 
-
-def canonical_doi(doi: str) -> str:
-    """Return a canonical lowercase DOI string for cache keying."""
-    return doinorm.canonical(doi)
+canonical_doi = doinorm.canonical
 
 
 def author_name(author: Any) -> str:
@@ -158,11 +155,3 @@ def _message_of(data: object) -> dict[str, object] | None:
         return None
     message = data.get("message")
     return message if isinstance(message, dict) else None
-
-
-def _not_found_message(doi: str, agency_label: str | None) -> str:
-    """The refusal for a DOI Crossref has no work for, naming the registrar when known."""
-    base = f"No work found on Crossref for DOI: {doi}"
-    if agency_label is None:
-        return base
-    return f"{base}. It is registered with {agency_label}, which this server does not index"

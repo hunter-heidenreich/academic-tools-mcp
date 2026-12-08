@@ -11,7 +11,6 @@ def test_crossref_reexports_public_parse_helpers() -> None:
         "author_name",
         "institution_name",
         "abstract_text",
-        "RETRACTION_UPDATE_TYPES",
         "retracts",
         "updates",
         "relations",

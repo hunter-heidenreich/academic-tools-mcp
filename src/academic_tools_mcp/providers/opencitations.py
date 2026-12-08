@@ -86,9 +86,7 @@ async def _throttled_get(url: str, **kwargs: Any) -> httpx.Response:
     return await _throttle.get(_get_client(), url, **kwargs)
 
 
-def canonical_doi(doi: str) -> str:
-    """Return a canonical lowercase DOI string for cache keying."""
-    return doinorm.canonical(doi)
+canonical_doi = doinorm.canonical
 
 
 def _parse_ids(raw: Any) -> dict[str, str]:

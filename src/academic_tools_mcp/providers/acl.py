@@ -147,9 +147,7 @@ def is_anthology_id(identifier: str) -> bool:
     return bool(_OLD_FORMAT_ID_RE.fullmatch(normalized) or _NEW_FORMAT_ID_RE.fullmatch(normalized))
 
 
-def canonical_key(identifier: str) -> str:
-    """The cache key: the Anthology ID."""
-    return normalize_anthology_id(identifier)
+canonical_key = normalize_anthology_id
 
 
 def _two_digit_volume(collection_id: str, volume_or_rest: str) -> bool:
@@ -480,8 +478,7 @@ async def _refresh_doi_index() -> dict[str, Any] | None:
         try:
             shards = await asyncio.to_thread(_parse_doi_index, response.content)
         except _DUMP_ERRORS:
-            cache.put(NAMESPACE, _INDEX_ENTITY, "last_failure", _parse_error_dict())
-            return None
+            shards = None
         if not shards:
             cache.put(NAMESPACE, _INDEX_ENTITY, "last_failure", _parse_error_dict())
             return None

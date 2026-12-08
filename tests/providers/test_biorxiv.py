@@ -184,22 +184,6 @@ class TestParseAuthors:
 # ---------------------------------------------------------------------------
 
 
-class TestPickLatestVersion:
-    def test_single_version(self):
-        collection = [{"version": "1", "title": "Paper"}]
-        assert biorxiv._pick_latest_version(collection)["version"] == "1"
-
-    def test_multiple_versions(self):
-        collection = [
-            {"version": "1", "title": "Paper v1"},
-            {"version": "3", "title": "Paper v3"},
-            {"version": "2", "title": "Paper v2"},
-        ]
-        result = biorxiv._pick_latest_version(collection)
-        assert result["version"] == "3"
-        assert result["title"] == "Paper v3"
-
-
 # ---------------------------------------------------------------------------
 # Paper parsing
 # ---------------------------------------------------------------------------

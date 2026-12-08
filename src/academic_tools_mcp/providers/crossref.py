@@ -13,9 +13,7 @@ from ..util import config, doinorm, useragent
 from ..util.jsonshape import dict_list, non_empty_str, str_or_none as _str_or_none
 from . import fetch
 from .crossref_parse import (
-    RETRACTION_UPDATE_TYPES as RETRACTION_UPDATE_TYPES,
     _message_of,
-    _not_found_message,
     abstract_text as abstract_text,
     author_name as author_name,
     canonical_doi,
@@ -293,17 +291,21 @@ async def get_work(doi: str, *, force_refresh: bool = False) -> dict[str, Any]:
     (the response's ``message``); ``force_refresh=True`` drops both cache halves first —
     for a reference list that may have grown, or to retry an identifier that 404'd.
     """
+    base_not_found = f"No work found on Crossref for DOI: {doi}"
 
     async def _work_not_found() -> str:
         # The agency turns "we don't have it" into "nobody here ever will" for a
         # DataCite DOI, and rides the same negative entry, so it is paid once per DOI.
-        return _not_found_message(doi, await _agency_label(doi))
+        agency = await _agency_label(doi)
+        if agency is None:
+            return base_not_found
+        return f"{base_not_found}. It is registered with {agency}, which this server does not index"
 
     return await _fetch_doi_entity(
         doi,
         entity="works",
         extract=_message_of,
-        bad_id_message=_not_found_message(doi, None),
+        bad_id_message=base_not_found,
         on_404=_work_not_found,
         force_refresh=force_refresh,
     )
