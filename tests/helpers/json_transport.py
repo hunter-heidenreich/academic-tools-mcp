@@ -116,6 +116,28 @@ def stub_transport(
     return requests
 
 
+def _stub_sequence(
+    monkeypatch: pytest.MonkeyPatch,
+    items: tuple[Any, ...],
+    convert: Callable[[Any], httpx.Response],
+    *,
+    slow: bool = False,
+    provider: Any = None,
+) -> list[httpx.Request]:
+    seq = list(items)
+    index = 0
+
+    async def respond(request: httpx.Request) -> httpx.Response:
+        nonlocal index
+        if slow:
+            await asyncio.sleep(0)
+        item = seq[index] if index < len(seq) else seq[-1]
+        index += 1
+        return convert(item)
+
+    return stub_transport(monkeypatch, respond, provider=provider)
+
+
 def stub_json_responses(
     monkeypatch: pytest.MonkeyPatch,
     *payloads: Any,
@@ -129,18 +151,7 @@ def stub_json_responses(
     sequence is exhausted. ``slow=True`` yields to the event loop before answering so
     concurrent callers overlap. Returns the list of captured ``httpx.Request`` objects.
     """
-    seq = list(payloads)
-    index = 0
-
-    async def respond(request: httpx.Request) -> httpx.Response:
-        nonlocal index
-        if slow:
-            await asyncio.sleep(0)
-        payload = seq[index] if index < len(seq) else seq[-1]
-        index += 1
-        return _to_json_response(payload)
-
-    return stub_transport(monkeypatch, respond, provider=provider)
+    return _stub_sequence(monkeypatch, payloads, _to_json_response, slow=slow, provider=provider)
 
 
 def stub_text_responses(
@@ -155,18 +166,7 @@ def stub_text_responses(
     ``(status, body[, headers])`` tuple, or an exception to raise; the last item
     repeats once exhausted. Returns the list of captured ``httpx.Request`` objects.
     """
-    seq = list(responses)
-    index = 0
-
-    async def respond(request: httpx.Request) -> httpx.Response:
-        nonlocal index
-        if slow:
-            await asyncio.sleep(0)
-        item = seq[index] if index < len(seq) else seq[-1]
-        index += 1
-        return _to_text_response(item)
-
-    return stub_transport(monkeypatch, respond, provider=provider)
+    return _stub_sequence(monkeypatch, responses, _to_text_response, slow=slow, provider=provider)
 
 
 def stub_routes(

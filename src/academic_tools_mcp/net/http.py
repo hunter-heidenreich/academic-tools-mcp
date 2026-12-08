@@ -208,11 +208,12 @@ def _retry_after_seconds(response: httpx.Response) -> float | None:
     for minutes. Returns ``None`` for a missing, unparseable, non-positive or non-finite value,
     leaving the caller's own backoff to apply.
     """
-    value = _header_number(response, "retry-after")
-    if value is None:
-        raw = (response.headers.get("retry-after") or "").strip()
-        if not raw:
-            return None
+    raw = (response.headers.get("retry-after") or "").strip()
+    if not raw:
+        return None
+    try:
+        value: float | None = float(raw)
+    except ValueError:
         value = _retry_after_from_http_date(raw)
     if value is None or not math.isfinite(value) or value <= 0:
         return None
@@ -425,16 +426,20 @@ async def get_with_retry(
     The final attempt returns its response or re-raises. ``max_attempts=2`` is 1 original + 1
     retry, set per provider by ``throttle.Throttle``. GET-only: every cached lookup is a GET.
     """
+
+    def _incr(metric: str) -> None:
+        if provider is not None:
+            stats.incr(provider, metric)
+
     # Clamp: a skipped loop leaves `response` unbound, and UnboundLocalError is a NameError,
     # which HTTPX_ERRORS does not catch.
     max_attempts = max(1, max_attempts)
     for attempt in range(1, max_attempts + 1):
         # Factor 1 on attempt 1, so the first retry waits exactly backoff_seconds.
         effective_backoff = min(backoff_seconds * (2 ** (attempt - 1)), _MAX_SLOT_SLEEP_SECONDS)
-        if provider is not None:
-            # Per outbound request, not per throttle slot: one slot issues up
-            # to max_attempts of them, and this is the politeness-audit number.
-            stats.incr(provider, "http_calls")
+        # Per outbound request, not per throttle slot: one slot issues up
+        # to max_attempts of them, and this is the politeness-audit number.
+        _incr("http_calls")
         try:
             response = await client.get(url, **kwargs)
         except httpx.UnsupportedProtocol:
@@ -443,8 +448,7 @@ async def get_with_retry(
         except httpx.RequestError:  # includes TimeoutException
             if attempt >= max_attempts:
                 raise
-            if provider is not None:
-                stats.incr(provider, "http_retries")
+            _incr("http_retries")
             await asyncio.sleep(effective_backoff)
             continue
 
@@ -452,9 +456,7 @@ async def get_with_retry(
             # Every response, including a 429 — where the budget matters most.
             record_quota(provider, response)
 
-        if attempt >= max_attempts:
-            return response
-        if response.status_code not in _RETRYABLE_STATUSES:
+        if attempt >= max_attempts or response.status_code not in _RETRYABLE_STATUSES:
             return response
 
         retry_after = _retry_after_seconds(response) or 0.0
@@ -462,8 +464,7 @@ async def get_with_retry(
         if sleep_for > _MAX_SLOT_SLEEP_SECONDS:
             # Too long to hold the slot. Counted as no retry, because none is made.
             return response
-        if provider is not None:
-            stats.incr(provider, "http_retries")
+        _incr("http_retries")
         await asyncio.sleep(sleep_for)
 
     # Unreachable: the loop always returns or raises before falling out.

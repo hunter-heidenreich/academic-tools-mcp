@@ -273,3 +273,10 @@ class SubGap:
                 self._last_start = time.monotonic()
         finally:
             self.pending -= 1
+
+    async def get(
+        self, client: httpx.AsyncClient, url: str, *, metered: bool = True, **kwargs: Any
+    ) -> httpx.Response:
+        """Wait out this gap, then issue a GET through the parent throttle."""
+        await self.wait()
+        return await self.throttle.get(client, url, metered=metered, **kwargs)
