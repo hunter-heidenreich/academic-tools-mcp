@@ -8,7 +8,7 @@ every synchronous dict transformation can be unit-tested without async fixtures.
 from collections.abc import Callable
 from typing import Any
 
-from .. import manual
+from .. import routing
 from ..app import crossref_date, openalex_arxiv_id, openalex_pmcid, openalex_pmid
 from ..providers import arxiv, crossref, openalex
 from ..util.jsonshape import as_dict, as_int, dict_list, str_list, unwrap_first
@@ -216,7 +216,7 @@ def format_crossref_metadata(work: dict[str, Any], canonical_id: str | None) -> 
 
 
 _METADATA_FORMATTERS: dict[
-    manual.MetadataSource, Callable[[dict[str, Any], str | None], dict[str, Any]]
+    routing.MetadataSource, Callable[[dict[str, Any], str | None], dict[str, Any]]
 ] = {
     "arxiv": format_arxiv_metadata,
     "biorxiv": format_biorxiv_metadata,
@@ -226,7 +226,7 @@ _METADATA_FORMATTERS: dict[
 
 
 def format_metadata_by_source(
-    source: manual.MetadataSource, obj: dict[str, Any], canonical_id: str | None
+    source: routing.MetadataSource, obj: dict[str, Any], canonical_id: str | None
 ) -> dict[str, Any]:
     """Dispatch a raw provider object to its per-source formatter."""
     return _METADATA_FORMATTERS.get(source, format_openalex_metadata)(obj, canonical_id)

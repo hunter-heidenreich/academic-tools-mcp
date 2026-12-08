@@ -18,7 +18,7 @@ from unittest.mock import MagicMock
 import httpx
 import pytest
 
-from academic_tools_mcp import manual, openaccess
+from academic_tools_mcp import openaccess, routing
 from academic_tools_mcp.download import streaming
 from academic_tools_mcp.net import clients
 from academic_tools_mcp.providers import acl, arxiv, biorxiv, openalex
@@ -39,7 +39,7 @@ _DOI = "10.1162/tacl_a_00001"
 
 
 def _oa_dest() -> Path:
-    return Path(manual.resolve_target(_DOI)["pdf_path"])
+    return Path(routing.resolve_target(_DOI)["pdf_path"])
 
 
 def _stub_get_work(monkeypatch, work: dict) -> None:
@@ -706,7 +706,7 @@ class TestServerDispatch:
         # A real OA re-download (cached=False) must drop the manual-namespace
         # markdown + section index, just like the native providers.
 
-        target = manual.resolve_target(_DOI)
+        target = routing.resolve_target(_DOI)
         ns, canonical = target["namespace"], target["canonical"]
         md_path = stems.markdown_path(ns, canonical)
         md_path.parent.mkdir(parents=True, exist_ok=True)
@@ -735,7 +735,7 @@ class TestServerDispatch:
     async def test_native_identifiers_never_reach_oa_download(self, identifier, monkeypatch):
         """``allow_oa_url=True`` is the generic-DOI escape hatch, not a
         provider override. ``openaccess.download_pdf`` resolves its dest
-        through ``manual.resolve_target`` unconditionally, so a native id
+        through ``routing.resolve_target`` unconditionally, so a native id
         reaching it would write the PDF into that provider's namespace while
         filing the negative verdict under ``openaccess``."""
 

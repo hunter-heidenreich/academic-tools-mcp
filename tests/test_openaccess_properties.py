@@ -15,7 +15,7 @@ import asyncio
 
 from hypothesis import HealthCheck, given, settings, strategies as st
 
-from academic_tools_mcp import manual, openaccess
+from academic_tools_mcp import openaccess, routing
 from academic_tools_mcp.providers import openalex
 from tests.helpers.download_fakes import install_stream, mock_stream_response, passthrough_slot
 from tests.util.test_doinorm_properties import generic_dois
@@ -40,9 +40,9 @@ _wrong_shaped_locations = st.one_of(
 @given(generic_dois)
 def test_every_spelling_shares_one_artifact_and_one_verdict(doi: str) -> None:
     """One DOI, one OA PDF and one negative-cache key — however it was typed."""
-    target = manual.resolve_target(doi)
+    target = routing.resolve_target(doi)
     for spelling in _SPELLINGS:
-        other = manual.resolve_target(spelling.format(doi=doi))
+        other = routing.resolve_target(spelling.format(doi=doi))
         assert other["pdf_path"] == target["pdf_path"], spelling
         assert other["canonical"] == target["canonical"], spelling
 
@@ -98,7 +98,7 @@ def test_a_non_pdf_body_never_reaches_disk(monkeypatch, body: bytes, content_typ
 
     result = asyncio.run(openaccess.download_pdf(doi, force_refresh=True))
 
-    dest = manual.resolve_target(doi)["pdf_path"]
+    dest = routing.resolve_target(doi)["pdf_path"]
     assert "error" in result
     assert result["retryable"] is False
     assert not dest.exists()

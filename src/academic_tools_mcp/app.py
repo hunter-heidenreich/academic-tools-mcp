@@ -16,7 +16,7 @@ from fastmcp import FastMCP
 from mcp.types import ToolAnnotations
 from pydantic import Field
 
-from . import manual, papers
+from . import imports, papers, routing
 from .net import clients, http
 from .providers import acl, arxiv, openalex
 from .store import cache, stems
@@ -37,8 +37,8 @@ def _run_startup_sweeps() -> None:
     if stamp.exists():
         return
     stems.migrate_legacy_stems()
-    manual.migrate_misrouted_arxiv()
-    manual.migrate_acl_stems()
+    imports.migrate_misrouted_arxiv()
+    imports.migrate_acl_stems()
     if cache.CACHE_ROOT.is_dir():
         with contextlib.suppress(OSError):
             stamp.write_text("1\n", encoding="utf-8")
@@ -234,7 +234,7 @@ async def resolve_paper_identifier(
     identifier changes identity**, so no paper gets a second cache key. Graph tools
     use the two non-DOI trades directly: they stay DOI-keyed.
 
-    Not in ``manual.resolve_target``, which is pure and synchronous.
+    Not in ``routing.resolve_target``, which is pure and synchronous.
     """
     identifier, trade_error = await _trade_non_doi(identifier, force_refresh=force_refresh)
     if trade_error is not None:
@@ -244,12 +244,12 @@ async def resolve_paper_identifier(
 
 async def resolve_paper_target(
     identifier: str, *, force_refresh: bool = False
-) -> tuple[str, manual.Target] | dict[str, Any]:
+) -> tuple[str, routing.Target] | dict[str, Any]:
     """Trade *identifier* and resolve its local cache target in one step."""
     resolved, err = await resolve_paper_identifier(identifier, force_refresh=force_refresh)
     if err is not None:
         return err
-    return resolved, manual.resolve_target(resolved)
+    return resolved, routing.resolve_target(resolved)
 
 
 class _NonDoiTrade(NamedTuple):
@@ -266,7 +266,7 @@ _NON_DOI_TRADES: tuple[_NonDoiTrade, ...] = (
         openalex.is_pmid,
         "resolve_pmid",
         "resolve_pmids_batch",
-        partial(manual.refile_traded_stems, normalize=openalex.normalize_pmid, prefix="pmid:"),
+        partial(imports.refile_traded_stems, normalize=openalex.normalize_pmid, prefix="pmid:"),
         "Check the PMID on pubmed.ncbi.nlm.nih.gov, or pass the paper's DOI "
         "directly. Only papers OpenAlex has indexed resolve by PMID.",
         lambda identifier, raw_id: f"PMID {openalex.normalize_pmid(identifier)} ({raw_id})",
@@ -275,7 +275,7 @@ _NON_DOI_TRADES: tuple[_NonDoiTrade, ...] = (
         openalex.is_pmcid,
         "resolve_pmcid",
         "resolve_pmcids_batch",
-        partial(manual.refile_traded_stems, normalize=openalex.normalize_pmcid, prefix="pmc:"),
+        partial(imports.refile_traded_stems, normalize=openalex.normalize_pmcid, prefix="pmc:"),
         "Check the PMCID on pmc.ncbi.nlm.nih.gov, or pass the paper's DOI "
         "or PMID directly. Only papers OpenAlex has indexed resolve by PMCID.",
         lambda identifier, raw_id: f"{openalex.normalize_pmcid(identifier)} ({raw_id})",
@@ -285,7 +285,7 @@ _NON_DOI_TRADES: tuple[_NonDoiTrade, ...] = (
         "resolve_work_id",
         "resolve_work_ids_batch",
         partial(
-            manual.refile_traded_stems, normalize=openalex.normalize_work_id, prefix="openalex:"
+            imports.refile_traded_stems, normalize=openalex.normalize_work_id, prefix="openalex:"
         ),
         "Check the ID on openalex.org, or pass the paper's DOI directly. Only "
         "works OpenAlex still indexes under that ID resolve.",
@@ -361,13 +361,13 @@ async def _trade_hosted_doi(identifier: str) -> str:
     """The Anthology ID for an unrouted DOI the Anthology hosts, else *identifier*. Never errors."""
     if not doinorm.looks_like_doi(identifier):
         return identifier
-    if manual.resolve_target(identifier)["namespace"] != manual.NAMESPACE:
+    if routing.resolve_target(identifier)["namespace"] != routing.NAMESPACE:
         return identifier
 
     anthology_id = await acl.anthology_id_for_doi(identifier)
     if anthology_id is None:
         return identifier
-    await _repair_import(manual.refile_hosted_doi_stems, identifier, anthology_id)
+    await _repair_import(imports.refile_hosted_doi_stems, identifier, anthology_id)
     return anthology_id
 
 
@@ -497,14 +497,14 @@ async def _repair_import(
     ``stat`` calls and a hit is a ``rename``/``link``, never a copy. Holds the
     *destination*'s lock — the one every markdown writer takes.
     """
-    dest = manual.resolve_target(resolved)
+    dest = routing.resolve_target(resolved)
     async with papers.sections_lock(dest["namespace"], dest["canonical"]):
         refile(raw_identifier, resolved)
 
 
 async def read_markdown(
     identifier: str, scan: Callable[[str], _T]
-) -> tuple[manual.Target, _T] | dict[str, Any]:
+) -> tuple[routing.Target, _T] | dict[str, Any]:
     """Resolve *identifier*, read its cached markdown, apply ``scan``.
 
     Returns ``(target, scan(markdown))``, else :func:`not_converted_error`. One

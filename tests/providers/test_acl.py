@@ -7,7 +7,7 @@ from urllib.parse import quote, urlsplit
 import httpx
 import pytest
 
-from academic_tools_mcp import manual
+from academic_tools_mcp import routing
 from academic_tools_mcp.net import clients
 from academic_tools_mcp.providers import acl
 from academic_tools_mcp.store import cache, stems
@@ -99,8 +99,8 @@ class TestStripAclPrefix:
         assert acl._strip_acl_prefix(doi) is None
 
     def test_bare_prefix_falls_through_to_the_generic_doi_route(self):
-        assert manual.resolve_target("10.18653/v1/")["namespace"] == manual.NAMESPACE
-        assert manual.resolve_metadata_source("10.18653/v1/") == "openalex"
+        assert routing.resolve_target("10.18653/v1/")["namespace"] == routing.NAMESPACE
+        assert routing.resolve_metadata_source("10.18653/v1/") == "openalex"
 
 
 class TestParseId:

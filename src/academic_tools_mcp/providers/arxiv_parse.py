@@ -88,7 +88,7 @@ def canonical_arxiv_id(arxiv_id: str) -> str:
 
 
 def is_arxiv_id(identifier: str) -> bool:
-    """The shape test ``manual.resolve_target`` routes on, over the canonical form.
+    """The shape test ``routing.resolve_target`` routes on, over the canonical form.
 
     An id this rejects lands in ``manual`` under a key already arXiv's, so the
     same paper caches, downloads and converts twice.

@@ -13,7 +13,7 @@ from urllib.parse import parse_qs
 import httpx
 import pytest
 
-from academic_tools_mcp import manual, openaccess, server
+from academic_tools_mcp import openaccess, routing, server
 from academic_tools_mcp.download import streaming
 from academic_tools_mcp.net import clients
 from academic_tools_mcp.providers import arxiv, biorxiv, openalex
@@ -87,7 +87,7 @@ class TestBatchResolutionDisagreement:
 
     @pytest.mark.asyncio
     async def test_a_second_opinion_of_none_is_answered_not_raised(self, monkeypatch):
-        real = manual.resolve_metadata_source
+        real = routing.resolve_metadata_source
         calls: list[str] = []
 
         def flaky(identifier):
@@ -96,7 +96,7 @@ class TestBatchResolutionDisagreement:
             # inside _fetch_source, no longer claims it.
             return None if calls.count(identifier) > 1 else real(identifier)
 
-        monkeypatch.setattr(manual, "resolve_metadata_source", flaky)
+        monkeypatch.setattr(routing, "resolve_metadata_source", flaky)
 
         # bioRxiv: still a singleton, so still resolved twice. arXiv now batches.
         result = await server.get_papers_metadata(identifiers=["10.1101/2024.01.01.123"])
@@ -368,7 +368,7 @@ class TestBatchBackpressureAndSearchChaining:
 
         assert result["size_bytes"] == 26
         assert result["cached"] is False
-        target = manual.resolve_target("W4312223440")
+        target = routing.resolve_target("W4312223440")
         assert target["namespace"] == "manual"
         assert target["canonical"] == "w4312223440"
         assert target["pdf_path"].exists()

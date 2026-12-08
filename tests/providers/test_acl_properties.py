@@ -4,7 +4,7 @@ from urllib.parse import urlsplit
 
 from hypothesis import given, strategies as st
 
-from academic_tools_mcp import corpus, manual
+from academic_tools_mcp import corpus, routing
 from academic_tools_mcp.providers import acl
 from academic_tools_mcp.store import stems
 
@@ -77,7 +77,7 @@ def test_pdf_url_is_one_path_segment(aid: str) -> None:
 @given(anthology_ids)
 def test_a_stored_stem_inverts_to_the_key_the_router_files_under(aid: str) -> None:
     """PDF, markdown and section index share one stem, and it round-trips."""
-    target = manual.resolve_target(f"https://doi.org/{acl.ACL_DOI_PREFIX}{aid}")
+    target = routing.resolve_target(f"https://doi.org/{acl.ACL_DOI_PREFIX}{aid}")
     stem = stems.safe_stem(target["canonical"])
 
     assert target["namespace"] == acl.NAMESPACE
@@ -86,4 +86,4 @@ def test_a_stored_stem_inverts_to_the_key_the_router_files_under(aid: str) -> No
     assert stems.sections_key(target["canonical"]) == stem
 
     recovered = corpus._filename_to_canonical(acl.NAMESPACE, stem)
-    assert manual.resolve_target(recovered) == target
+    assert routing.resolve_target(recovered) == target

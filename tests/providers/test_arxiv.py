@@ -219,11 +219,11 @@ class TestVersionedIdentity:
 
     @pytest.mark.asyncio
     async def test_pdf_paths_differ_per_version(self):
-        from academic_tools_mcp import manual
+        from academic_tools_mcp import routing
 
-        v1 = manual.resolve_target("2301.00001v1")["pdf_path"]
-        v2 = manual.resolve_target("2301.00001v2")["pdf_path"]
-        bare = manual.resolve_target("2301.00001")["pdf_path"]
+        v1 = routing.resolve_target("2301.00001v1")["pdf_path"]
+        v2 = routing.resolve_target("2301.00001v2")["pdf_path"]
+        bare = routing.resolve_target("2301.00001")["pdf_path"]
         assert len({str(v1), str(v2), str(bare)}) == 3
 
 

@@ -1,25 +1,18 @@
-"""Import of local PDFs and pre-converted markdown, plus the two dispatchers.
-
-An import is stored in the identifier's *own* provider namespace, so the native
-pipeline tools find it with no duplicate; only an identifier no provider claims
-falls back to ``manual``. ``resolve_target`` decides that, and
-``resolve_metadata_source`` derives from it.
-"""
+"""Local PDF and pre-converted markdown imports, plus cache re-filing and migrations."""
 
 import os
 from collections.abc import Callable
 from pathlib import Path
-from typing import Any, Literal, NamedTuple, TypedDict
+from typing import Any, Literal
 from urllib.parse import unquote
 
-from . import papers
+from . import papers, routing
 from .download import artifact
 from .net import stats
-from .providers import acl, arxiv, biorxiv, openalex
+from .providers import acl, arxiv
+from .routing import Target, resolve_target
 from .store import atomic, cache, stems
 from .util import config, doinorm
-
-NAMESPACE = "manual"
 
 # The one wording for the escape hatch out of every failed download: `enrich_error`
 # only fills a *missing* `suggestion`, so a second copy silently outranks this one.
@@ -31,88 +24,12 @@ IMPORT_SUGGESTION = (
     "which skips convert_paper."
 )
 
-MetadataSource = Literal["arxiv", "biorxiv", "acl_anthology", "openalex"]
 RefileOutcome = Literal["moved", "linked"]
 
 # Covers the `arXiv:` prefix, every abs/pdf URL host, and the `10.48550/arXiv.` DOI.
 _ARXIV_MARKER = "arxiv"
 
-
-class Target(TypedDict):
-    """Where an identifier's PDF and markdown belong."""
-
-    namespace: str
-    canonical: str
-    pdf_path: Path
-
-
-# Provider routing — store in the right namespace automatically
-
-
-class _Route(NamedTuple):
-    """One provider's claim on an identifier, and where it files it."""
-
-    claims: Callable[[str], bool]
-    namespace: str
-    canonical_key: Callable[[str], str]
-    pdf_path: Callable[[str], Path]
-
-
-# Ordered: an arXiv id is not a DOI, an ACL DOI is, so the generic fallback comes last.
-_ROUTES = (
-    _Route(arxiv.is_arxiv_id, arxiv.NAMESPACE, arxiv.canonical_arxiv_id, arxiv.pdf_path),
-    _Route(acl.is_anthology_id, acl.NAMESPACE, acl.canonical_key, acl.pdf_path),
-    _Route(biorxiv.is_biorxiv_doi, biorxiv.NAMESPACE, biorxiv.canonical_key, biorxiv.pdf_path),
-)
-
-
-def resolve_target(identifier: str) -> Target:
-    """Detect the target provider from *identifier* and return routing info.
-
-    Anything no provider claims falls back to ``manual``, keyed by
-    ``doinorm.canonical`` of it — so a label is case-folded too.
-    """
-    normalized = doinorm.normalize(identifier)
-
-    for route in _ROUTES:
-        if route.claims(normalized):
-            canonical = route.canonical_key(normalized)
-            return Target(
-                namespace=route.namespace,
-                canonical=canonical,
-                pdf_path=route.pdf_path(canonical),
-            )
-
-    canonical = doinorm.canonical(normalized)
-    return Target(
-        namespace=NAMESPACE,
-        canonical=canonical,
-        pdf_path=stems.pdf_path(NAMESPACE, canonical),
-    )
-
-
-_METADATA_SOURCE_BY_NAMESPACE: dict[str, MetadataSource] = {
-    arxiv.NAMESPACE: "arxiv",
-    biorxiv.NAMESPACE: "biorxiv",
-    acl.NAMESPACE: "acl_anthology",
-}
-
-
-def resolve_metadata_source(identifier: str) -> MetadataSource | None:
-    """Detect which provider should serve *metadata* for *identifier*.
-
-    ``None`` when nothing claims it. Derived from :func:`resolve_target`, not a
-    second pass over the shapes, so storage and metadata cannot disagree; only
-    the ``manual`` fallback re-tests its key.
-    """
-    target = resolve_target(identifier)
-
-    if source := _METADATA_SOURCE_BY_NAMESPACE.get(target["namespace"]):
-        return source
-
-    if doinorm.looks_like_doi(target["canonical"]) or openalex.is_work_id(identifier):
-        return "openalex"
-    return None
+_MANUAL_NS = routing.NAMESPACE
 
 
 def _slash_candidates(stem: str) -> tuple[str, str, str]:
@@ -164,7 +81,7 @@ def migrate_misrouted_arxiv() -> int:
     and an operator's own markdown would lose the ``"imported"`` marker that
     keeps ``tools/pipeline``'s download cascade from deleting it.
     """
-    return _migrate_stems((NAMESPACE,), arxiv.NAMESPACE, _misrouted_arxiv_id)
+    return _migrate_stems((_MANUAL_NS,), arxiv.NAMESPACE, _misrouted_arxiv_id)
 
 
 def migrate_acl_stems() -> int:
@@ -178,7 +95,7 @@ def migrate_acl_stems() -> int:
         key = _misfiled_anthology_id(stem)
         return (key, "moved") if key is not None else None
 
-    return _migrate_stems((acl.NAMESPACE, NAMESPACE), acl.NAMESPACE, _classify)
+    return _migrate_stems((acl.NAMESPACE, _MANUAL_NS), acl.NAMESPACE, _classify)
 
 
 def _misfiled_anthology_id(stem: str) -> str | None:

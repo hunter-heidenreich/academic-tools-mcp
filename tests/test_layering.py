@@ -35,7 +35,7 @@ _LAYERS: tuple[tuple[str, frozenset[str]], ...] = (
     ("providers", frozenset({"providers"})),
     (
         "content",
-        frozenset({"papers", "manual", "corpus", "bibtex", "openaccess"}),
+        frozenset({"papers", "routing", "imports", "corpus", "bibtex", "openaccess"}),
     ),
     ("app", frozenset({"app"})),
     ("tools", frozenset({"tools"})),

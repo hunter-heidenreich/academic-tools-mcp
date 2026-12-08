@@ -1,7 +1,7 @@
 """The downloaded PDF on disk: is it one, and is the cached copy usable.
 
 Separate from the transport that fetched it, because the pipeline asks these
-questions about files it never downloaded — `manual.import_local_pdf`'s and
+questions about files it never downloaded — `imports.import_local_pdf`'s and
 `tools/pipeline.convert_paper`'s.
 """
 

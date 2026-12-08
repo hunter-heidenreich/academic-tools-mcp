@@ -297,7 +297,7 @@ class TestSectionsKeyForStem:
     """The sections key for a paper already named by a stem on disk.
 
     The identity, and it has to stay one: re-sanitizing would encode the stem's
-    own ``%`` escapes, so ``manual.migrate_misrouted_arxiv`` would invalidate a
+    own ``%`` escapes, so ``imports.migrate_misrouted_arxiv`` would invalidate a
     key nothing was ever stored under and leave the stale index in place.
     """
 

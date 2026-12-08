@@ -8,7 +8,7 @@ of; hypothesis covers the suffixes nobody did.
 
 from hypothesis import given, strategies as st
 
-from academic_tools_mcp import manual
+from academic_tools_mcp import routing
 from academic_tools_mcp.util import doinorm
 
 # Registrant codes are `10.` followed by four or more digits; the suffix is
@@ -89,7 +89,7 @@ def test_dispatch_uses_the_same_shape_test_as_the_cache_key(doi: str) -> None:
     what a DOI is — one spelling routed to OpenAlex, another rejected outright.
     """
     for spelling in (doi, f"https://doi.org/{doi}", f"doi: {doi}", f"  {doi}  "):
-        assert manual.resolve_metadata_source(spelling) == "openalex", spelling
+        assert routing.resolve_metadata_source(spelling) == "openalex", spelling
 
 
 @given(st.text(max_size=60))

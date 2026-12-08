@@ -18,7 +18,7 @@ from typing import Any
 
 import httpx
 
-from . import manual
+from . import imports, routing
 from .download import protocol, streaming
 from .net import clients
 from .net.throttle import Throttle
@@ -90,7 +90,7 @@ async def _resolve_and_download(
         relabelled = {**work, "error": f"{LABEL}: {work['error']}"}
         # Allowlist: a non-retryable 4xx arrives unflagged, so unknown != definitive.
         if work.get("not_found") is True or work.get("retryable") is False:
-            return {**relabelled, "suggestion": manual.IMPORT_SUGGESTION}
+            return {**relabelled, "suggestion": imports.IMPORT_SUGGESTION}
         return relabelled
 
     url = openalex.best_pdf_url(work)
@@ -103,7 +103,7 @@ async def _resolve_and_download(
                 "closed-access, or OpenAlex only knows a landing page."
             ),
             "retryable": False,
-            "suggestion": manual.IMPORT_SUGGESTION,
+            "suggestion": imports.IMPORT_SUGGESTION,
         }
 
     client = _get_client()
@@ -122,7 +122,7 @@ async def _resolve_and_download(
     )
     # Same hatch for a 404 or a non-PDF; the predicate excludes a cap abort and a 0-byte blip.
     if protocol.is_definitive_failure(result):
-        return {**result, "suggestion": manual.IMPORT_SUGGESTION}
+        return {**result, "suggestion": imports.IMPORT_SUGGESTION}
     return result
 
 
@@ -135,7 +135,7 @@ async def download_pdf(identifier: str, *, force_refresh: bool = False) -> dict[
     for ``_NEG_TTL_SECONDS``, while a DOI OpenAlex doesn't know rides OpenAlex's own
     entry. Concurrent callers for one identifier share a fetch.
     """
-    target = manual.resolve_target(identifier)
+    target = routing.resolve_target(identifier)
     dest = target["pdf_path"]
 
     async def _fetch() -> dict[str, Any]:
