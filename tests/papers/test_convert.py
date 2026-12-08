@@ -6,6 +6,7 @@ what the driver does with an outcome, never that a real converter works.
 
 import asyncio
 import shlex
+import signal
 from pathlib import Path
 
 import pytest
@@ -1610,3 +1611,142 @@ class TestConverterSubprocessPlumbing:
 
         assert "error" not in result, result
         assert Path(result["markdown_path"]).read_text(encoding="utf-8").startswith("# Exact")
+
+
+# ---------------------------------------------------------------------------
+# Template errors and subprocess cancellation
+# ---------------------------------------------------------------------------
+
+
+class TestConverterTemplateErrors:
+    """``str.format`` raises KeyError / IndexError / ValueError on a bad
+    template, none of which is an OSError — so a typo'd PDF_CONVERTER escaped
+    convert_paper as a raw exception. The fast path had no ``try`` at all.
+    """
+
+    @pytest.mark.parametrize(
+        "template",
+        [
+            "mytool --in {input} --out {outputdir}",  # unknown placeholder
+            "mytool --in {0}",  # positional
+            "mytool --in {input",  # unbalanced brace
+            "mytool --in {input.nope}",  # attribute access -> AttributeError
+            "mytool --in {input[nope]}",  # subscript -> TypeError
+            "mytool --in {input:>99999999999999}",  # width spec -> MemoryError
+        ],
+    )
+    def test_full_builder_raises_named_error(self, monkeypatch, template, tmp_path):
+        monkeypatch.setenv("PDF_CONVERTER", template)
+        with pytest.raises(papers.convert.ConverterTemplateError) as exc:
+            papers.convert._build_converter_command(tmp_path / "x.pdf", tmp_path / "out")
+        assert "PDF_CONVERTER" in str(exc.value)
+
+    @pytest.mark.parametrize(
+        "template",
+        ["mytool {nope}", "mytool {input", "mytool {input.nope}", "mytool {input[nope]}"],
+    )
+    def test_fast_builder_raises_named_error(self, monkeypatch, template, tmp_path):
+        monkeypatch.setenv("PDF_FAST_CONVERTER", template)
+        with pytest.raises(papers.convert.ConverterTemplateError) as exc:
+            papers.convert._build_fast_converter_command(tmp_path / "x.pdf")
+        assert "PDF_FAST_CONVERTER" in str(exc.value)
+
+    def test_error_names_the_valid_placeholders(self, monkeypatch, tmp_path):
+        monkeypatch.setenv("PDF_CONVERTER", "mytool {wrong}")
+        with pytest.raises(papers.convert.ConverterTemplateError) as exc:
+            papers.convert._build_converter_command(tmp_path / "x.pdf", tmp_path / "out")
+        assert "{input}" in str(exc.value) and "{output_dir}" in str(exc.value)
+
+    def test_valid_templates_still_build(self, monkeypatch, tmp_path):
+        monkeypatch.setenv("PDF_CONVERTER", "mytool --in {input} --out {output_dir}")
+        cmd = papers.convert._build_converter_command(tmp_path / "x.pdf", tmp_path / "out")
+        assert "x.pdf" in cmd and "out" in cmd
+
+    def test_literal_braces_can_be_doubled(self, monkeypatch, tmp_path):
+        monkeypatch.setenv("PDF_CONVERTER", "mytool {{literal}} {input} {output_dir}")
+        cmd = papers.convert._build_converter_command(tmp_path / "x.pdf", tmp_path / "out")
+        assert "{literal}" in cmd
+
+    @pytest.mark.asyncio
+    async def test_bad_fast_template_returns_error_contract(self, monkeypatch, tmp_path):
+        monkeypatch.setenv("PDF_FAST_CONVERTER", "mytool {nope}")
+        pdf = tmp_path / "p.pdf"
+        pdf.write_bytes(b"%PDF-1.4\n")
+
+        result = await papers.convert_pdf(pdf, "manual", "p", mode="fast")
+
+        assert "error" in result
+        assert result["retryable"] is False
+        assert "PDF_FAST_CONVERTER" in result["error"]
+
+    @pytest.mark.asyncio
+    async def test_bad_full_template_returns_error_contract(self, monkeypatch, tmp_path):
+        monkeypatch.setenv("PDF_CONVERTER", "mytool {nope}")
+        pdf = tmp_path / "p.pdf"
+        pdf.write_bytes(b"%PDF-1.4\n")
+
+        result = await papers.convert_pdf(pdf, "manual", "p")
+
+        assert "error" in result
+        assert result["retryable"] is False
+
+
+class TestCancellationKillsTheConverter:
+    """On CancelledError the ``finally`` removed the extraction dir and released
+    the conversion lock, but nothing signalled the subprocess — a MinerU run
+    kept pinning CPU/GPU with its output directory deleted underneath it.
+    """
+
+    @pytest.mark.asyncio
+    async def test_kill_process_group_reaps_a_live_process(self):
+        proc = await asyncio.create_subprocess_exec("sleep", "60", start_new_session=True)
+        assert proc.returncode is None
+
+        await papers.convert._kill_process_group(proc)
+
+        assert proc.returncode is not None, "process was not reaped"
+
+    @pytest.mark.asyncio
+    async def test_kill_process_group_is_safe_on_a_reaped_process(self):
+        proc = await asyncio.create_subprocess_exec("true", start_new_session=True)
+        await proc.wait()
+        await papers.convert._kill_process_group(proc)
+
+    @pytest.mark.parametrize(
+        ("env_var", "mode"),
+        [
+            pytest.param("PDF_CONVERTER", "full", id="full"),
+            pytest.param("PDF_FAST_CONVERTER", "fast", id="fast"),
+        ],
+    )
+    @pytest.mark.asyncio
+    async def test_cancelling_a_conversion_kills_the_subprocess(
+        self, monkeypatch, tmp_path, env_var, mode
+    ):
+        pdf = tmp_path / "p.pdf"
+        pdf.write_bytes(b"%PDF-1.4\n")
+        monkeypatch.setenv(env_var, "sleep 60")
+
+        started: list[object] = []
+        real_exec = asyncio.create_subprocess_exec
+
+        async def spy(*args, **kwargs):
+            proc = await real_exec(*args, **kwargs)
+            started.append(proc)
+            return proc
+
+        monkeypatch.setattr(asyncio, "create_subprocess_exec", spy)
+
+        task = asyncio.create_task(papers.convert_pdf(pdf, "manual", "p", mode=mode))
+        for _ in range(200):
+            await asyncio.sleep(0.01)
+            if started:
+                break
+        assert started, f"{mode} converter never started"
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+
+        proc = started[0]
+        assert proc.returncode is not None, f"{mode} converter was orphaned on cancellation"
+        assert proc.returncode in (-signal.SIGKILL, signal.SIGKILL, 137, -9)

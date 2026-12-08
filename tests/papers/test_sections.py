@@ -664,3 +664,182 @@ class TestEmptyConversion:
     def test_a_real_document_still_reports_a_missing_title(self):
         result = papers.get_section_content("## A\n\nbody\n", "Nonexistent")
         assert "No section matching" in result["error"]
+
+
+# ---------------------------------------------------------------------------
+# papers.find_in_markdown
+# ---------------------------------------------------------------------------
+
+
+_FIND_DOC = """\
+## Introduction
+
+We use a transformer architecture for token prediction.
+
+## Methods
+
+### Architecture
+
+The transformer has multi-head attention.
+
+### Training
+
+Training uses transformer-friendly batching and self-attention.
+
+## Results
+
+The transformer outperforms baselines on every set.
+"""
+
+
+class TestFindInMarkdown:
+    def test_returns_hits_with_section_and_offset(self):
+        hits, truncated = papers.find_in_markdown(_FIND_DOC, "transformer")
+        assert len(hits) >= 4
+        assert truncated is False
+        assert all("section" in h for h in hits)
+        assert all("char_offset" in h for h in hits)
+        assert all("snippet" in h for h in hits)
+        assert all(h["match"] == "transformer" for h in hits)
+        assert hits[0]["section"] == "Introduction"
+
+    def test_case_insensitive_default(self):
+        hits, _ = papers.find_in_markdown(_FIND_DOC, "TRANSFORMER")
+        assert len(hits) >= 4
+        assert hits[0]["match"] == "transformer"
+
+    def test_case_sensitive_filters(self):
+        hits, truncated = papers.find_in_markdown(_FIND_DOC, "TRANSFORMER", case_sensitive=True)
+        assert hits == []
+        assert truncated is False
+
+    def test_whole_words_excludes_partial(self):
+        all_hits, _ = papers.find_in_markdown(_FIND_DOC, "use")
+        whole, _ = papers.find_in_markdown(_FIND_DOC, "use", whole_words=True)
+        assert len(all_hits) > len(whole) >= 1
+        for h in whole:
+            assert h["match"] == "use"
+
+    def test_max_results_caps_output_and_flags_truncated(self):
+        hits, truncated = papers.find_in_markdown(_FIND_DOC, "transformer", max_results=2)
+        assert len(hits) == 2
+        assert truncated is True
+
+    def test_not_truncated_when_under_cap(self):
+        hits, truncated = papers.find_in_markdown(_FIND_DOC, "multi-head attention", max_results=20)
+        assert len(hits) == 1
+        assert truncated is False
+
+    def test_not_truncated_when_matches_equal_cap(self):
+        all_hits, _ = papers.find_in_markdown(_FIND_DOC, "transformer")
+        exact = len(all_hits)
+        hits, truncated = papers.find_in_markdown(_FIND_DOC, "transformer", max_results=exact)
+        assert len(hits) == exact
+        assert truncated is False
+
+    def test_offsets_align_with_get_section_content(self):
+        hits, _ = papers.find_in_markdown(_FIND_DOC, "multi-head attention")
+        assert len(hits) == 1
+        h = hits[0]
+        section = papers.get_section_content(_FIND_DOC, h["section_index"])
+        assert (
+            section["content"][h["char_offset"] : h["char_offset"] + len("multi-head attention")]
+            == "multi-head attention"
+        )
+
+    def test_no_match_returns_empty(self):
+        assert papers.find_in_markdown(_FIND_DOC, "quantum entanglement") == ([], False)
+
+    def test_empty_query_returns_empty(self):
+        assert papers.find_in_markdown(_FIND_DOC, "") == ([], False)
+
+
+_FIND_DOC_ACCENTS = """\
+## References
+
+Work by Gutiérrez on the café method (a naïve baseline).
+
+## Notes
+
+The ﬁnal café result is reported here.
+"""
+
+
+class TestFindInMarkdownNormalize:
+    def test_default_does_not_fold(self):
+        hits, truncated = papers.find_in_markdown(_FIND_DOC_ACCENTS, "cafe")
+        assert hits == []
+        assert truncated is False
+
+    def test_unaccented_query_matches_accented_text(self):
+        hits, _ = papers.find_in_markdown(_FIND_DOC_ACCENTS, "cafe", normalize=True)
+        assert len(hits) >= 1
+        assert hits[0]["match"] == "café"
+
+    def test_accented_query_matches_unaccented_query_direction(self):
+        doc = "## S\n\nThe cafe is open.\n"
+        hits, _ = papers.find_in_markdown(doc, "café", normalize=True)
+        assert len(hits) == 1
+        assert hits[0]["match"] == "cafe"
+
+    def test_offsets_align_with_get_section_content(self):
+        hits, _ = papers.find_in_markdown(_FIND_DOC_ACCENTS, "Gutierrez", normalize=True)
+        assert len(hits) == 1
+        h = hits[0]
+        section = papers.get_section_content(_FIND_DOC_ACCENTS, h["section_index"])
+        off = h["char_offset"]
+        assert section["content"][off : off + len(h["match"])] == h["match"]
+        assert h["match"] == "Gutiérrez"
+
+    def test_ligature_folds(self):
+        hits, _ = papers.find_in_markdown(_FIND_DOC_ACCENTS, "final", normalize=True)
+        assert len(hits) == 1
+        assert hits[0]["match"] == "ﬁnal"
+
+    def test_whole_words_with_normalize(self):
+        doc = "## S\n\nThe café and the cafeteria differ.\n"
+        hits, _ = papers.find_in_markdown(doc, "cafe", normalize=True, whole_words=True)
+        assert len(hits) == 1
+        assert hits[0]["match"] == "café"
+
+    def test_all_combining_query_returns_empty(self):
+        assert papers.find_in_markdown(_FIND_DOC_ACCENTS, "́", normalize=True) == ([], False)
+
+
+class TestFindInMarkdownSnippets:
+    """The snippet is agent-facing output and was asserted nowhere: every test
+    checked only that the key existed, so an empty or newline-riddled snippet
+    shipped green.
+    """
+
+    def test_a_snippet_contains_the_match_and_its_context(self):
+        hits, _ = papers.find_in_markdown(_FIND_DOC, "multi-head")
+        snippet = hits[0]["snippet"]
+        assert "multi-head" in snippet
+        assert "The transformer has" in snippet, "the left window was not included"
+
+    def test_a_snippet_is_one_line(self):
+        hits, _ = papers.find_in_markdown(_FIND_DOC, "Architecture")
+        assert hits, "expected a match spanning the heading/body boundary"
+        assert all("\n" not in h["snippet"] for h in hits)
+
+    def test_a_match_at_the_start_clamps_the_left_window(self):
+        hits, _ = papers.find_in_markdown("## S\n\nalpha beta gamma\n", "alpha")
+        assert hits[0]["char_offset"] == 0
+        assert hits[0]["snippet"].startswith("alpha")
+
+    def test_a_match_at_the_end_clamps_the_right_window(self):
+        hits, _ = papers.find_in_markdown("## S\n\nalpha beta omega\n", "omega")
+        assert hits[0]["snippet"].endswith("omega")
+
+    def test_case_sensitive_still_finds_a_correctly_cased_match(self):
+        hits, _ = papers.find_in_markdown(_FIND_DOC, "transformer", case_sensitive=True)
+        assert len(hits) == 4
+
+    def test_every_hit_names_its_own_section(self):
+        hits, _ = papers.find_in_markdown(_FIND_DOC, "transformer")
+        assert [h["section"] for h in hits] == ["Introduction", "Methods", "Methods", "Results"]
+        assert [h["section_index"] for h in hits] == [0, 1, 1, 2]
+
+    def test_a_document_with_no_sections_finds_nothing(self):
+        assert papers.find_in_markdown("", "anything") == ([], False)

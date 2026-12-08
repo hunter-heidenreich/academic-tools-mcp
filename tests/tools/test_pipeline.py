@@ -1258,3 +1258,201 @@ class TestPmcJatsPipeline:
         assert result["retryable"] is True
         assert result["conversion_mode"] == "jats"
         assert "Europe PMC" in result["suggestion"]
+
+
+# ---------------------------------------------------------------------------
+# Cascade: re-downloading a PDF should drop cached markdown + sections
+# ---------------------------------------------------------------------------
+
+
+class TestDownloadPdfCascade:
+    @pytest.mark.asyncio
+    async def test_force_refresh_drops_markdown_and_sections(self, monkeypatch):
+        """force_refresh=True with cached=False in the result invalidates
+        the converted markdown and section index for that paper."""
+
+        # Stub arxiv.download_pdf to claim a successful re-download
+        async def fake_download(arxiv_id, *, force_refresh=False):
+            return {
+                "path": "/tmp/dummy.pdf",
+                "size_bytes": 1234,
+                "cached": False,
+            }
+
+        monkeypatch.setattr(server.arxiv, "download_pdf", fake_download)
+
+        # Place a fake markdown + sections cache for the canonical id
+        canonical = "2301.00001"
+        md_path = stems.markdown_path("arxiv", canonical)
+        md_path.parent.mkdir(parents=True, exist_ok=True)
+        md_path.write_text("# Stale\n\nold markdown content\n")
+        cache.put(
+            "arxiv",
+            "sections",
+            stems.sections_key(canonical),
+            {"sections": [{"index": 0, "title": "Stale"}], "markdown_checksum": "x"},
+        )
+        assert md_path.exists()
+
+        result = await pipeline._download_pdf_by_provider("2301.00001", force_refresh=True)
+
+        # The cascade must have happened
+        assert "error" not in result
+        assert result.get("cached") is False
+        assert result.get("cascaded_invalidated") == ["markdown", "sections"]
+        assert not md_path.exists(), "Markdown should have been deleted"
+        assert cache.get("arxiv", "sections", stems.sections_key(canonical)) is None, (
+            "Sections cache should have been invalidated"
+        )
+
+    @pytest.mark.asyncio
+    async def test_no_cascade_on_cache_hit(self, monkeypatch):
+        """When the PDF was served from cache (cached=True), no cascade —
+        the existing markdown is still consistent with the bytes on disk."""
+
+        async def fake_download(arxiv_id, *, force_refresh=False):
+            return {
+                "path": "/tmp/dummy.pdf",
+                "size_bytes": 1234,
+                "cached": True,
+            }
+
+        monkeypatch.setattr(server.arxiv, "download_pdf", fake_download)
+
+        canonical = "2301.00002"
+        md_path = stems.markdown_path("arxiv", canonical)
+        md_path.parent.mkdir(parents=True, exist_ok=True)
+        md_path.write_text("# Fresh\n\nstill valid\n")
+
+        result = await pipeline._download_pdf_by_provider("2301.00002", force_refresh=True)
+        assert result.get("cached") is True
+        assert "cascaded_invalidated" not in result
+        assert md_path.exists(), "Cached-hit must NOT delete markdown"
+
+    @pytest.mark.asyncio
+    async def test_acl_doi_routes_to_the_anthology_and_cascades(self, monkeypatch):
+        """The ACL branch of the provider dispatch, end to end.
+
+        The cascade drops artifacts keyed on ``target["canonical"]``, so this
+        also pins that the ACL PDF is filed under that same key.
+        """
+        seen = {}
+
+        async def fake_download(doi, *, force_refresh=False):
+            seen["doi"] = doi
+            seen["force_refresh"] = force_refresh
+            return {"path": "/tmp/dummy.pdf", "size_bytes": 1234, "cached": False}
+
+        monkeypatch.setattr(acl, "download_pdf", fake_download)
+
+        doi = "10.18653/v1/P16-1160"
+        canonical = acl.canonical_key(doi)
+        md_path = stems.markdown_path(acl.NAMESPACE, canonical)
+        md_path.parent.mkdir(parents=True, exist_ok=True)
+        md_path.write_text("# Stale\n")
+        cache.put(
+            acl.NAMESPACE,
+            "sections",
+            stems.sections_key(canonical),
+            {"sections": [], "markdown_checksum": "x"},
+        )
+
+        result = await pipeline._download_pdf_by_provider(doi, force_refresh=True)
+
+        assert seen == {"doi": doi, "force_refresh": True}
+        assert result.get("cascaded_invalidated") == ["markdown", "sections"]
+        assert not md_path.exists()
+        assert cache.get(acl.NAMESPACE, "sections", stems.sections_key(canonical)) is None
+
+    @pytest.mark.asyncio
+    async def test_a_hosted_doi_downloads_as_its_anthology_id_and_brings_its_import(
+        self, monkeypatch
+    ):
+        """A hosted DOI is traded before routing, and its import follows it."""
+        doi = "10.1162/tacl.a.63"
+        seen = {}
+
+        async def hosted(candidate):
+            return "2026.tacl-1.1" if candidate == doi else None
+
+        async def fake_download(identifier, *, force_refresh=False):
+            seen["identifier"] = identifier
+            return {"size_bytes": 1234, "cached": True}
+
+        monkeypatch.setattr(acl, "anthology_id_for_doi", hosted)
+        monkeypatch.setattr(acl, "download_pdf", fake_download)
+
+        imported = stems.markdown_path("manual", doi)
+        imported.parent.mkdir(parents=True, exist_ok=True)
+        imported.write_text("# Imported\n")
+
+        result = await pipeline._download_pdf_by_provider(doi)
+
+        assert "error" not in result
+        assert seen == {"identifier": "2026.tacl-1.1"}
+        assert stems.markdown_path(acl.NAMESPACE, "2026.tacl-1.1").read_text() == "# Imported\n"
+        assert not imported.exists()
+
+    @pytest.mark.asyncio
+    async def test_fresh_bytes_cascade_without_force_refresh(self, monkeypatch):
+        """New bytes on disk invalidate the markdown they superseded.
+
+        The cascade is keyed on what happened, not on what the caller asked
+        for: a PDF that was evicted and re-fetched leaves the old markdown
+        describing a file that is gone, and ``convert_paper`` would serve it as
+        ``cached: True``.
+        """
+
+        async def fake_download(arxiv_id, *, force_refresh=False):
+            return {"path": "/tmp/dummy.pdf", "size_bytes": 100, "cached": False}
+
+        monkeypatch.setattr(server.arxiv, "download_pdf", fake_download)
+
+        canonical = "2301.00003"
+        md_path = stems.markdown_path("arxiv", canonical)
+        md_path.parent.mkdir(parents=True, exist_ok=True)
+        md_path.write_text("# Stale\n")
+        cache.put(
+            "arxiv",
+            "sections",
+            stems.sections_key(canonical),
+            {"sections": [], "markdown_checksum": "x", "conversion_mode": "full"},
+        )
+
+        result = await pipeline._download_pdf_by_provider("2301.00003", force_refresh=False)
+
+        assert result["cascaded_invalidated"] == ["markdown", "sections"]
+        assert not md_path.exists()
+
+    @pytest.mark.asyncio
+    async def test_imported_markdown_survives_an_implicit_cascade(self, monkeypatch):
+        """Markdown the operator supplied is not converter output to redo.
+
+        No converter can reproduce it, so a download that merely refilled an
+        absent PDF must not destroy it. Explicit ``force_refresh=True`` still
+        does — that is what the flag means.
+        """
+
+        async def fake_download(arxiv_id, *, force_refresh=False):
+            return {"path": "/tmp/dummy.pdf", "size_bytes": 100, "cached": False}
+
+        monkeypatch.setattr(server.arxiv, "download_pdf", fake_download)
+
+        canonical = "2301.00004"
+        md_path = stems.markdown_path("arxiv", canonical)
+        md_path.parent.mkdir(parents=True, exist_ok=True)
+        md_path.write_text("# Hand written\n")
+        cache.put(
+            "arxiv",
+            "sections",
+            stems.sections_key(canonical),
+            {"sections": [], "markdown_checksum": "x", "conversion_mode": "imported"},
+        )
+
+        result = await pipeline._download_pdf_by_provider("2301.00004", force_refresh=False)
+        assert "cascaded_invalidated" not in result
+        assert md_path.read_text() == "# Hand written\n"
+
+        forced = await pipeline._download_pdf_by_provider("2301.00004", force_refresh=True)
+        assert forced["cascaded_invalidated"] == ["markdown", "sections"]
+        assert not md_path.exists()

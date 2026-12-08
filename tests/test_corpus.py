@@ -1053,3 +1053,111 @@ class TestBm25StatisticsStayHonest:
             con.execute("INSERT OR REPLACE INTO meta VALUES ('stat_churn', 'not-a-number')")
         con.close()
         assert corpus.search("neural", top_k=3)
+
+
+# ---------------------------------------------------------------------------
+# Unindexable and non-Latin documents
+# ---------------------------------------------------------------------------
+
+
+class TestUnindexableDocumentsAreReported:
+    """A document FTS5 derives no terms from can never match, so it is
+    recorded with a reason rather than being silently absent from the corpus.
+
+    "No terms" means what ``unicode61`` means by it — no letter or digit in
+    any script.
+    """
+
+    @pytest.fixture
+    def markdown_corpus(self, tmp_path):
+        md = tmp_path / "manual" / "markdown"
+        md.mkdir(parents=True)
+        (md / "english.md").write_text("# A\n\nTransformer attention.\n", encoding="utf-8")
+        (md / "punctuation.md").write_text("# ---\n\n... !!! ??? ***\n", encoding="utf-8")
+        (md / "emoji.md").write_text("# \U0001f642\n\n\U0001f600 \U0001f389\n", encoding="utf-8")
+        return md
+
+    def test_tokenless_documents_are_recorded_not_dropped(self, markdown_corpus):
+        reported = corpus.unindexable()
+        stems_found = {r["stem"] for r in reported}
+        assert stems_found == {"punctuation", "emoji"}
+        assert all(r["reason"] == "no_indexable_tokens" for r in reported)
+
+    def test_a_tokenless_document_leaves_no_postings(self, markdown_corpus):
+        corpus.search("transformer")
+        con = corpus._connect()
+        try:
+            rowids = {
+                r["rowid"]
+                for r in con.execute(
+                    "SELECT rowid FROM files WHERE unindexable = 'no_indexable_tokens'"
+                )
+            }
+            assert rowids, "the fixture seeds two tokenless papers"
+            for table in ("fts", "fts_norm"):
+                indexed = {r[0] for r in con.execute(f"SELECT rowid FROM {table}")}
+                assert not (rowids & indexed)
+        finally:
+            con.close()
+
+    def test_indexable_documents_are_not_reported(self, markdown_corpus):
+        assert "english" not in {r["stem"] for r in corpus.unindexable()}
+
+    def test_namespace_filter_applies(self, markdown_corpus):
+        assert corpus.unindexable("arxiv") == []
+        assert len(corpus.unindexable("manual")) == 2
+
+    def test_search_still_returns_the_indexable_paper(self, markdown_corpus):
+        hits = corpus.search("transformer", top_k=5)
+        assert [h["canonical_id"] for h in hits] == ["english"]
+
+    def test_an_empty_document_is_reported(self, tmp_path):
+        md = tmp_path / "manual" / "markdown"
+        md.mkdir(parents=True)
+        (md / "blank.md").write_text("", encoding="utf-8")
+        assert {r["stem"] for r in corpus.unindexable()} == {"blank"}
+
+    def test_a_document_that_becomes_indexable_is_promoted(self, markdown_corpus):
+        assert len(corpus.unindexable()) == 2
+        (markdown_corpus / "punctuation.md").write_text(
+            "# Title\n\nattention mechanism study.\n", encoding="utf-8"
+        )
+        reported = corpus.unindexable()
+        assert {r["stem"] for r in reported} == {"emoji"}
+        assert "punctuation" in {h["canonical_id"] for h in corpus.search("attention")}
+
+    def test_a_deleted_document_is_pruned_from_the_report(self, markdown_corpus):
+        (markdown_corpus / "punctuation.md").unlink()
+        assert {r["stem"] for r in corpus.unindexable()} == {"emoji"}
+
+
+class TestNonLatinDocumentsAreIndexedNotReported:
+    """A paper in a non-Latin script is indexed, searchable, and not reported."""
+
+    @pytest.fixture
+    def markdown_corpus(self, tmp_path):
+        md = tmp_path / "manual" / "markdown"
+        md.mkdir(parents=True)
+        (md / "russian.md").write_text("# Сети\n\nнейронных сетей.\n", encoding="utf-8")
+        (md / "greek.md").write_text("# Δίκτυα\n\nνευρωνικά δίκτυα.\n", encoding="utf-8")
+        (md / "japanese.md").write_text("# 研究\n\n用語 注意力機構 が現れる。\n", encoding="utf-8")
+        return md
+
+    def test_none_are_reported_unindexable(self, markdown_corpus):
+        assert corpus.unindexable() == []
+
+    @pytest.mark.parametrize(
+        ("query", "expected"),
+        [("нейронных", "russian"), ("νευρωνικά", "greek"), ("注意力機構", "japanese")],
+    )
+    def test_each_is_findable_in_its_own_script(self, markdown_corpus, query, expected):
+        assert [h["canonical_id"] for h in corpus.search(query)] == [expected]
+
+    def test_cjk_matches_whole_runs_not_substrings(self, tmp_path):
+        md = tmp_path / "manual" / "markdown"
+        md.mkdir(parents=True)
+        (md / "run.md").write_text("# 研究\n\n注意力機構の研究。\n", encoding="utf-8")
+
+        assert [h["canonical_id"] for h in corpus.search("注意力機構の研究")] == ["run"]
+        assert corpus.search("注意力機構") == []
+        assert corpus.unindexable() == []
