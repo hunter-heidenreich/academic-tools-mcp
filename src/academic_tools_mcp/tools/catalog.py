@@ -129,9 +129,38 @@ def _repository_rank(repo: dict[str, Any]) -> tuple[bool, bool, int]:
     return (not repo.get("is_official"), stars is None, -(stars or 0))
 
 
-def _rank_repositories(repositories: list[dict[str, Any]], limit: int) -> list[dict[str, Any]]:
-    """The first *limit* repositories by ``_repository_rank``; ties keep upstream order."""
-    return sorted(repositories, key=_repository_rank)[:limit]
+def _pick(data: dict[str, Any], keys: tuple[str, ...]) -> dict[str, Any]:
+    return {k: data[k] for k in keys}
+
+
+def _paper_header(canonical: str) -> dict[str, str]:
+    return {"arxiv_id": canonical, "pwc_url": paperswithcode.PAPER_PAGE_URL.format(canonical)}
+
+
+_CODE_KEYS = (
+    "has_official_implementation",
+    "project_pages",
+    "hf_models",
+    "hf_datasets",
+    "hf_spaces",
+    "hf_artifact_counts",
+)
+_CATALOG_KEYS = (
+    "title",
+    "published",
+    "tldr",
+    "conference",
+    "conference_url",
+    "conference_award",
+    "organizations",
+    "tasks",
+    "methods",
+    "introduced_benchmarks",
+    "introduced_frameworks",
+    "leaderboard_ranks",
+    "predecessors",
+    "successors",
+)
 
 
 @mcp.tool(annotations=READ_ONLY_NETWORK_ANNOTATIONS)
@@ -162,19 +191,13 @@ async def get_paper_code(
     total = paper["repository_count"]
     if total is None:
         total = len(repositories)
-    ranked = _rank_repositories(repositories, max_repositories)
+    ranked = sorted(repositories, key=_repository_rank)[:max_repositories]
     return {
-        "arxiv_id": canonical,
-        "pwc_url": paperswithcode.PAPER_PAGE_URL.format(canonical),
-        "has_official_implementation": paper["has_official_implementation"],
+        **_paper_header(canonical),
+        **_pick(paper, _CODE_KEYS),
         "repository_count": total,
         "repositories": ranked,
         "repositories_truncated": len(ranked) < max(total, len(repositories)),
-        "project_pages": paper["project_pages"],
-        "hf_models": paper["hf_models"],
-        "hf_datasets": paper["hf_datasets"],
-        "hf_spaces": paper["hf_spaces"],
-        "hf_artifact_counts": paper["hf_artifact_counts"],
     }
 
 
@@ -196,23 +219,9 @@ async def get_paper_catalog(
     if "error" in paper:
         return paper
     return {
-        "arxiv_id": canonical,
-        "pwc_url": paperswithcode.PAPER_PAGE_URL.format(canonical),
-        "title": paper["title"],
-        "published": paper["published"],
-        "tldr": paper["tldr"],
-        "conference": paper["conference"],
-        "conference_url": paper["conference_url"],
-        "conference_award": paper["conference_award"],
-        "organizations": paper["organizations"],
+        **_paper_header(canonical),
+        **_pick(paper, _CATALOG_KEYS),
         "hf_authors": [author for author in paper["authors"] if author["hf_username"]],
-        "tasks": paper["tasks"],
-        "methods": paper["methods"],
-        "introduced_benchmarks": paper["introduced_benchmarks"],
-        "introduced_frameworks": paper["introduced_frameworks"],
-        "leaderboard_ranks": paper["leaderboard_ranks"],
-        "predecessors": paper["predecessors"],
-        "successors": paper["successors"],
     }
 
 

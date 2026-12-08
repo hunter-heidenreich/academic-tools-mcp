@@ -110,15 +110,11 @@ def _unknown_identifier_error(identifier: str) -> dict[str, Any]:
     }
 
 
-_ARXIV_METADATA_HINT = "Check the arXiv ID format (e.g. 2301.00001) or use search_arxiv."
-
-_BIORXIV_METADATA_HINT = "Check the DOI format (10.1101/...) or use search_crossref_by_title."
-
 # Must stay total over ``MetadataSource``: subscripted on the error path, where a
 # KeyError would surface late.
 _METADATA_HINT_BY_SOURCE: dict[manual.MetadataSource, str] = {
-    "arxiv": _ARXIV_METADATA_HINT,
-    "biorxiv": _BIORXIV_METADATA_HINT,
+    "arxiv": "Check the arXiv ID format (e.g. 2301.00001) or use search_arxiv.",
+    "biorxiv": "Check the DOI format (10.1101/...) or use search_crossref_by_title.",
     "acl_anthology": "Check the Anthology ID on aclanthology.org (e.g. P16-1160, 2023.acl-long.1).",
     "openalex": "Check the DOI format or use search_crossref_by_title to find the correct DOI.",
 }
@@ -153,18 +149,19 @@ async def _fetch_source(
 
     source = manual.resolve_metadata_source(identifier)
     canonical_id = _canonical_for_source(source, identifier)
-    if source == "arxiv":
-        obj = await arxiv.get_paper(identifier, force_refresh=force_refresh)
-        work, oa_retryable = await _arxiv_fallback(canonical_id, obj, force_refresh=force_refresh)
+    if source in ("arxiv", "biorxiv"):
+        fetcher = arxiv.get_paper if source == "arxiv" else biorxiv.get_paper
+        lookup_id = (
+            _arxiv_datacite_doi(canonical_id)
+            if source == "arxiv" and canonical_id
+            else canonical_id
+        )
+        obj = await fetcher(identifier, force_refresh=force_refresh)
+        work, oa_retryable = await _openalex_outage_fallback(
+            lookup_id, obj, force_refresh=force_refresh
+        )
         if work is not None:
-            return "openalex", canonical_id, {**work, "arxiv_unavailable": True}
-        if oa_retryable:
-            obj = {**obj, "openalex_fallback_retryable": True}
-    elif source == "biorxiv":
-        obj = await biorxiv.get_paper(identifier, force_refresh=force_refresh)
-        work, oa_retryable = await _biorxiv_fallback(canonical_id, obj, force_refresh=force_refresh)
-        if work is not None:
-            return "openalex", canonical_id, {**work, "biorxiv_unavailable": True}
+            return "openalex", canonical_id, {**work, f"{source}_unavailable": True}
         if oa_retryable:
             obj = {**obj, "openalex_fallback_retryable": True}
     elif source == "acl_anthology":
@@ -257,35 +254,13 @@ def _arxiv_datacite_doi(arxiv_id: str) -> str:
     return f"{arxiv.ARXIV_DOI_PREFIX}{arxiv.base_arxiv_id(arxiv_id)}"
 
 
-async def _biorxiv_fallback(
-    canonical_id: str | None, obj: dict[str, Any], *, force_refresh: bool
+async def _openalex_outage_fallback(
+    lookup_id: str | None, obj: dict[str, Any], *, force_refresh: bool
 ) -> tuple[dict[str, Any] | None, bool]:
-    """OpenAlex's work for a DOI bioRxiv failed to serve, and whether that lookup failed transiently.
-
-    ``_crossref_fallback``'s contract. Only an upstream-transient bioRxiv failure
-    qualifies: a definitive miss stays bioRxiv's, and a local refusal (``backpressure``,
-    ``quota_exhausted``) says nothing about bioRxiv.
-    """
-    if not (canonical_id and _is_upstream_transient(obj)):
+    """OpenAlex's work when a preprint provider fails transiently, and whether OpenAlex failed transiently."""
+    if not (lookup_id and _is_upstream_transient(obj)):
         return None, False
-    work = await openalex.get_work(canonical_id, force_refresh=force_refresh)
-    if "error" not in work:
-        return work, False
-    return None, work.get("retryable") is True
-
-
-async def _arxiv_fallback(
-    canonical_id: str | None, obj: dict[str, Any], *, force_refresh: bool
-) -> tuple[dict[str, Any] | None, bool]:
-    """OpenAlex's work for an arXiv ID arXiv failed to serve, and whether that lookup failed transiently.
-
-    ``_biorxiv_fallback``'s contract. Only an upstream-transient arXiv failure
-    qualifies: a definitive miss stays arXiv's, and a local refusal (``backpressure``,
-    ``quota_exhausted``) says nothing about arXiv.
-    """
-    if not (canonical_id and _is_upstream_transient(obj)):
-        return None, False
-    work = await openalex.get_work(_arxiv_datacite_doi(canonical_id), force_refresh=force_refresh)
+    work = await openalex.get_work(lookup_id, force_refresh=force_refresh)
     if "error" not in work:
         return work, False
     return None, work.get("retryable") is True
@@ -414,6 +389,26 @@ async def get_paper_metadata(
     )
 
 
+def _versions_envelope(
+    source: str,
+    canonical_id: str,
+    record: dict[str, Any],
+    *,
+    submitter: Any,
+    extra: dict[str, Any],
+) -> dict[str, Any]:
+    versions = dict_list(record.get("versions"))
+    return {
+        "_source": source,
+        "_canonical_id": canonical_id,
+        **extra,
+        "submitter": submitter,
+        "license": record.get("license"),
+        "versions": versions,
+        "version_count": len(versions),
+    }
+
+
 @mcp.tool(annotations=READ_ONLY_NETWORK_ANNOTATIONS)
 async def get_paper_versions(
     identifier: PREPRINT_ID,
@@ -426,7 +421,16 @@ async def get_paper_versions(
     refused locally without a request — resolve via ``get_paper_metadata`` first.
     """
     if biorxiv.is_biorxiv_doi(identifier):
-        return await _biorxiv_versions(identifier, force_refresh=force_refresh)
+        paper = await biorxiv.get_paper(identifier, force_refresh=force_refresh)
+        if "error" in paper:
+            return enrich_error(paper, _METADATA_HINT_BY_SOURCE["biorxiv"])
+        return _versions_envelope(
+            "biorxiv",
+            biorxiv.canonical_key(identifier),
+            paper,
+            submitter=None,
+            extra={"doi": paper.get("doi"), "server": paper.get("server")},
+        )
 
     if not arxiv.is_arxiv_id(identifier):
         return {
@@ -438,37 +442,14 @@ async def get_paper_versions(
 
     record = await arxiv.get_versions(identifier, force_refresh=force_refresh)
     if "error" in record:
-        return enrich_error(record, _ARXIV_METADATA_HINT)
-
-    versions = dict_list(record.get("versions"))
-    return {
-        "_source": "arxiv",
-        "_canonical_id": arxiv.base_arxiv_id(identifier),
-        "arxiv_id": record.get("arxiv_id"),
-        "submitter": record.get("submitter"),
-        "license": record.get("license"),
-        "versions": versions,
-        "version_count": len(versions),
-    }
-
-
-async def _biorxiv_versions(identifier: str, *, force_refresh: bool) -> dict[str, Any]:
-    """get_paper_versions' bioRxiv branch, read off the details record."""
-    paper = await biorxiv.get_paper(identifier, force_refresh=force_refresh)
-    if "error" in paper:
-        return enrich_error(paper, _BIORXIV_METADATA_HINT)
-
-    versions = dict_list(paper.get("versions"))
-    return {
-        "_source": "biorxiv",
-        "_canonical_id": biorxiv.canonical_key(identifier),
-        "doi": paper.get("doi"),
-        "server": paper.get("server"),
-        "submitter": None,
-        "license": paper.get("license"),
-        "versions": versions,
-        "version_count": len(versions),
-    }
+        return enrich_error(record, _METADATA_HINT_BY_SOURCE["arxiv"])
+    return _versions_envelope(
+        "arxiv",
+        arxiv.base_arxiv_id(identifier),
+        record,
+        submitter=record.get("submitter"),
+        extra={"arxiv_id": record.get("arxiv_id")},
+    )
 
 
 class _BatchPlan(NamedTuple):
@@ -617,21 +598,16 @@ async def get_papers_metadata(
                 slot: int, canonical: str, ident: str, err: dict[str, Any]
             ) -> None:
                 async with singleton_sem:
-                    work, oa_retryable = await _arxiv_fallback(
-                        canonical, err, force_refresh=force_refresh
+                    work, oa_retryable = await _openalex_outage_fallback(
+                        _arxiv_datacite_doi(canonical), err, force_refresh=force_refresh
                     )
                 if work is not None:
-                    flagged = {**work, "arxiv_unavailable": True}
-                    formatted = _flag_fallback(
-                        format_metadata_by_source("openalex", flagged, canonical), flagged
+                    results[slot] = _format_slot(
+                        "openalex", canonical, {**work, "arxiv_unavailable": True}, ident
                     )
-                    formatted["_input"] = ident
-                    results[slot] = formatted
                     return
-                enriched = enrich_error(dict(err), _METADATA_HINT_BY_SOURCE["arxiv"])
-                if oa_retryable:
-                    enriched["openalex_fallback_retryable"] = True
-                results[slot] = {"_input": ident, **enriched}
+                entry = {**err, "openalex_fallback_retryable": True} if oa_retryable else err
+                results[slot] = _format_slot("arxiv", canonical, entry, ident)
 
             await asyncio.gather(
                 *(
@@ -776,16 +752,10 @@ async def get_author(
     author_id: AUTHOR_ID,
     force_refresh: FORCE_REFRESH = False,
 ) -> dict[str, Any]:
-    """Fetch an author's OpenAlex profile (chain from get_paper_authors).
+    """Fetch an author's OpenAlex profile (chain from ``get_paper_authors`` or ``search_authors``).
 
     Returns ``{name, openalex_id, orcid, works_count, cited_by_count, h_index,
-    i10_index, current_institutions, top_topics, affiliations}``. ``top_topics``
-    is [{name, count}], capped at 5; ``affiliations`` is the full history
-    ([{institution, country_code, years}], years sorted). ``works_count`` /
-    ``cited_by_count`` / ``h_index`` drift with time.
-
-    Errors: not found / bad ID → ``{error, suggestion}`` pointing at
-    get_paper_authors or an ORCID.
+    i10_index, current_institutions, top_topics, affiliations}``.
     """
     author = await openalex.get_author(author_id, force_refresh=force_refresh)
     if "error" in author:
@@ -803,21 +773,11 @@ async def get_institution(
     institution_id: INSTITUTION_ID,
     force_refresh: FORCE_REFRESH = False,
 ) -> dict[str, Any]:
-    """Fetch an institution's OpenAlex profile (chain from autocomplete_openalex).
+    """Fetch an institution's OpenAlex profile (chain from ``autocomplete_openalex``).
 
     Returns ``{name, openalex_id, ror, country_code, type, homepage_url,
     works_count, cited_by_count, h_index, i10_index, city, region,
-    alternative_names, parent_institutions}``. ``alternative_names`` merges
-    OpenAlex's acronyms and alternative spellings, capped at 10;
-    ``parent_institutions`` is the lineage above this one, so a hospital or campus
-    names its university. ``works_count`` / ``cited_by_count`` / ``h_index`` drift
-    with time.
-
-    Resolves what an affiliation string names, not where an author worked when a
-    given paper was written — affiliations elsewhere are current, not paper-time.
-
-    Errors: not found / bad ID → ``{error, suggestion}`` pointing at
-    autocomplete_openalex or a ROR.
+    alternative_names, parent_institutions}``.
     """
     institution = await openalex.get_institution(institution_id, force_refresh=force_refresh)
     if "error" in institution:
@@ -830,10 +790,6 @@ async def get_institution(
     return format_institution_profile(institution)
 
 
-# Names this tool in the DOI-only refusal `resolve_doi_identifier` builds.
-_UPDATES_SUBJECT = "Crossref update notices"
-
-
 @mcp.tool(annotations=READ_ONLY_NETWORK_ANNOTATIONS)
 async def get_paper_updates(doi: DOI, force_refresh: FORCE_REFRESH = False) -> dict[str, Any]:
     """Check a Crossref DOI for retraction/correction notices and preprint relations.
@@ -844,7 +800,7 @@ async def get_paper_updates(doi: DOI, force_refresh: FORCE_REFRESH = False) -> d
     bill of health.
     """
     doi, bad = await resolve_doi_identifier(
-        doi, subject=_UPDATES_SUBJECT, force_refresh=force_refresh
+        doi, subject="Crossref update notices", force_refresh=force_refresh
     )
     if bad is not None:
         return bad

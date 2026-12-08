@@ -22,6 +22,54 @@ def arxiv_pdf_url(paper: dict[str, Any]) -> str | None:
     return None
 
 
+def _pick(data: dict[str, Any], keys: tuple[str, ...]) -> dict[str, Any]:
+    return {k: data.get(k) for k in keys}
+
+
+_ARXIV_KEYS = (
+    "title",
+    "published",
+    "updated",
+    "primary_category",
+    "categories",
+    "doi",
+    "journal_ref",
+    "comment",
+)
+_BIORXIV_KEYS = (
+    "doi",
+    "title",
+    "date",
+    "version",
+    "type",
+    "category",
+    "license",
+    "server",
+    "published_doi",
+    "published_journal",
+    "published_date",
+    "pdf_url",
+)
+_ACL_KEYS = (
+    "anthology_id",
+    "title",
+    "doi",
+    "year",
+    "month",
+    "booktitle",
+    "volume_type",
+    "journal_volume",
+    "journal_issue",
+    "venues",
+    "publisher",
+    "address",
+    "pages",
+    "bibkey",
+    "url",
+    "pdf_url",
+)
+
+
 def format_arxiv_metadata(
     paper: dict[str, Any],
     canonical_id: str | None,
@@ -29,19 +77,12 @@ def format_arxiv_metadata(
     followed_published: bool | None = None,
 ) -> dict[str, Any]:
     """Shape an arXiv entry into the ``get_paper_metadata`` response envelope."""
-    result = {
+    result: dict[str, Any] = {
         "_source": "arxiv",
         "_canonical_id": canonical_id,
         "arxiv_id": arxiv.id_from_entry(paper),
-        "title": paper.get("title"),
-        "published": paper.get("published"),
-        "updated": paper.get("updated"),
-        "primary_category": paper.get("primary_category"),
-        "categories": paper.get("categories"),
+        **_pick(paper, _ARXIV_KEYS),
         "pdf_url": arxiv_pdf_url(paper),
-        "doi": paper.get("doi"),
-        "journal_ref": paper.get("journal_ref"),
-        "comment": paper.get("comment"),
     }
     # Absent unless a chain was attempted, so the default shape is unchanged.
     if followed_published is not None:
@@ -56,22 +97,11 @@ def format_biorxiv_metadata(
     followed_published: bool | None = None,
 ) -> dict[str, Any]:
     """Shape a bioRxiv/medRxiv record into the ``get_paper_metadata`` response envelope."""
-    result = {
+    result: dict[str, Any] = {
         "_source": "biorxiv",
         "_canonical_id": canonical_id,
-        "doi": paper.get("doi"),
-        "title": paper.get("title"),
-        "date": paper.get("date"),
-        "version": paper.get("version"),
-        "type": paper.get("type"),
-        "category": paper.get("category"),
-        "license": paper.get("license"),
-        "server": paper.get("server"),
-        "published_doi": paper.get("published_doi"),
-        "published_journal": paper.get("published_journal"),
-        "published_date": paper.get("published_date"),
+        **_pick(paper, _BIORXIV_KEYS),
         "funding": dict_list(paper.get("funding")),
-        "pdf_url": paper.get("pdf_url"),
     }
     # Absent unless a chain was attempted, so the default shape is unchanged.
     if followed_published is not None:
@@ -81,26 +111,7 @@ def format_biorxiv_metadata(
 
 def format_acl_metadata(paper: dict[str, Any], canonical_id: str | None) -> dict[str, Any]:
     """Shape an ACL Anthology record into the ``get_paper_metadata`` response envelope."""
-    return {
-        "_source": "acl_anthology",
-        "_canonical_id": canonical_id,
-        "anthology_id": paper.get("anthology_id"),
-        "title": paper.get("title"),
-        "doi": paper.get("doi"),
-        "year": paper.get("year"),
-        "month": paper.get("month"),
-        "booktitle": paper.get("booktitle"),
-        "volume_type": paper.get("volume_type"),
-        "journal_volume": paper.get("journal_volume"),
-        "journal_issue": paper.get("journal_issue"),
-        "venues": paper.get("venues"),
-        "publisher": paper.get("publisher"),
-        "address": paper.get("address"),
-        "pages": paper.get("pages"),
-        "bibkey": paper.get("bibkey"),
-        "url": paper.get("url"),
-        "pdf_url": paper.get("pdf_url"),
-    }
+    return {"_source": "acl_anthology", "_canonical_id": canonical_id, **_pick(paper, _ACL_KEYS)}
 
 
 def format_openalex_metadata(work: dict[str, Any], canonical_id: str | None) -> dict[str, Any]:
@@ -204,20 +215,21 @@ def format_crossref_metadata(work: dict[str, Any], canonical_id: str | None) -> 
     }
 
 
+_METADATA_FORMATTERS: dict[
+    manual.MetadataSource, Callable[[dict[str, Any], str | None], dict[str, Any]]
+] = {
+    "arxiv": format_arxiv_metadata,
+    "biorxiv": format_biorxiv_metadata,
+    "acl_anthology": format_acl_metadata,
+    "openalex": format_openalex_metadata,
+}
+
+
 def format_metadata_by_source(
     source: manual.MetadataSource, obj: dict[str, Any], canonical_id: str | None
 ) -> dict[str, Any]:
-    """Dispatch a raw provider object to its per-source formatter.
-
-    ``openalex`` is the fall-through, so callers gate on a successful ``_fetch_source``.
-    """
-    if source == "arxiv":
-        return format_arxiv_metadata(obj, canonical_id)
-    if source == "biorxiv":
-        return format_biorxiv_metadata(obj, canonical_id)
-    if source == "acl_anthology":
-        return format_acl_metadata(obj, canonical_id)
-    return format_openalex_metadata(obj, canonical_id)
+    """Dispatch a raw provider object to its per-source formatter."""
+    return _METADATA_FORMATTERS.get(source, format_openalex_metadata)(obj, canonical_id)
 
 
 def institution_names(items: Any, key: str) -> list[str]:

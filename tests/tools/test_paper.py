@@ -222,8 +222,8 @@ class TestMetadataHintsCentralized:
         stub_async(monkeypatch, openalex, "get_work", {"error": "boom"})
 
         cases = [
-            ("2301.00001", paper._ARXIV_METADATA_HINT),
-            ("10.1101/2024.01.01.123", paper._BIORXIV_METADATA_HINT),
+            ("2301.00001", paper._METADATA_HINT_BY_SOURCE["arxiv"]),
+            ("10.1101/2024.01.01.123", paper._METADATA_HINT_BY_SOURCE["biorxiv"]),
             ("P16-1160", paper._METADATA_HINT_BY_SOURCE["acl_anthology"]),
             ("10.1038/s41586-024-07000-0", paper._METADATA_HINT_BY_SOURCE["openalex"]),
         ]
