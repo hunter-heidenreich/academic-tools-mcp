@@ -18,7 +18,7 @@ Four invariants, each with a concrete failure the module has to be safe from:
 
 from hypothesis import given, strategies as st
 
-from academic_tools_mcp import corpus, manual
+from academic_tools_mcp import corpus, routing
 from academic_tools_mcp.providers import biorxiv
 from academic_tools_mcp.store import stems
 from academic_tools_mcp.util import doinorm
@@ -79,10 +79,10 @@ def test_every_spelling_routes_to_biorxiv(pair: tuple[str, str]) -> None:
     """The shape test and the router agree, so no caller re-derives the shape."""
     spelling, doi = pair
     assert biorxiv.is_biorxiv_doi(spelling) is True
-    target = manual.resolve_target(spelling)
+    target = routing.resolve_target(spelling)
     assert target["namespace"] == biorxiv.NAMESPACE
     assert target["canonical"] == doi.lower()
-    assert manual.resolve_metadata_source(spelling) == "biorxiv"
+    assert routing.resolve_metadata_source(spelling) == "biorxiv"
 
 
 @given(spellings())
@@ -96,7 +96,7 @@ def test_canonical_key_is_normalize_lowercased(pair: tuple[str, str]) -> None:
 def test_normalization_is_idempotent(identifier: str) -> None:
     """A second pass is a no-op, for any input at all.
 
-    `manual.resolve_target` composes the two — it calls `canonical_key` on
+    `routing.resolve_target` composes the two — it calls `canonical_key` on
     `doinorm.normalize`'s output — so a spelling that moves twice keys separately
     from its own output.
     """
@@ -112,7 +112,7 @@ def test_a_foreign_doi_is_never_rewritten(doi: str) -> None:
 
     Ungated, it would trim a `v2` or `.full` tail off an unrelated registrant's
     DOI — and `_normalize_doi` sees every DOI in the repo, because
-    `manual.resolve_target` asks `is_biorxiv_doi` about all of them.
+    `routing.resolve_target` asks `is_biorxiv_doi` about all of them.
     """
     if doi.startswith(biorxiv.DOI_PREFIX):
         return
@@ -145,7 +145,7 @@ def test_a_stored_stem_inverts_to_an_identifier_the_router_accepts(doi: str) -> 
     stem = biorxiv.pdf_path(doi).stem
     recovered = corpus._filename_to_canonical(biorxiv.NAMESPACE, stem)
     assert recovered == canonical
-    target = manual.resolve_target(recovered)
+    target = routing.resolve_target(recovered)
     assert target["namespace"] == biorxiv.NAMESPACE
     assert target["canonical"] == canonical
 

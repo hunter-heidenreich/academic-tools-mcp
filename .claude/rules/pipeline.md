@@ -1,6 +1,7 @@
 ---
 paths:
-  - "src/academic_tools_mcp/manual.py"
+  - "src/academic_tools_mcp/routing.py"
+  - "src/academic_tools_mcp/imports.py"
 ---
 
 # Paper identity and manual imports

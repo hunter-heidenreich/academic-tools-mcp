@@ -3,7 +3,7 @@
 The invariant these pin is the one `providers/arxiv.py` states about itself:
 every spelling of one arXiv paper must collapse to one cache key, because a
 spelling the module rejects is not merely unfetchable — it is not an arXiv
-*shape* either, so `manual.resolve_target` files the paper under `manual` with
+*shape* either, so `routing.resolve_target` files the paper under `manual` with
 a canonical key that is already arXiv's, and the same paper caches, downloads
 and converts twice.
 
@@ -18,7 +18,7 @@ move that file makes with
 
 from hypothesis import given, strategies as st
 
-from academic_tools_mcp import manual
+from academic_tools_mcp import routing
 from academic_tools_mcp.providers import arxiv
 from tests.test_corpus_properties import arxiv_new_ids, arxiv_old_ids
 
@@ -91,7 +91,7 @@ def test_every_accepted_spelling_routes_to_arxiv(ident: str) -> None:
     """
     for spelling in _spellings(ident):
         assert arxiv.is_arxiv_id(spelling), spelling
-        target = manual.resolve_target(spelling)
+        target = routing.resolve_target(spelling)
         assert target["namespace"] == arxiv.NAMESPACE, spelling
         assert target["canonical"] == arxiv.canonical_arxiv_id(ident), spelling
 
@@ -172,4 +172,4 @@ def test_an_arxiv_doi_with_a_non_id_tail_is_not_claimed(tail: str) -> None:
     doi = f"{arxiv.ARXIV_DOI_PREFIX}{tail}"
     assert not arxiv.is_arxiv_id(doi)
     assert arxiv.normalize_arxiv_id(doi) == doi
-    assert manual.resolve_target(doi)["namespace"] != arxiv.NAMESPACE
+    assert routing.resolve_target(doi)["namespace"] != arxiv.NAMESPACE

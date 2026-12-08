@@ -21,7 +21,7 @@ file makes with ``from tests.util.test_doinorm_properties import dois``.
 
 from hypothesis import HealthCheck, given, settings, strategies as st
 
-from academic_tools_mcp import corpus, manual
+from academic_tools_mcp import corpus, imports, routing
 from academic_tools_mcp.store import cache, stems
 from academic_tools_mcp.util import doinorm
 from tests.test_corpus_properties import (
@@ -53,8 +53,8 @@ def test_storage_and_metadata_agree_about_arxiv(identifier: str) -> None:
     Both call ``arxiv.is_arxiv_id``; a second copy of the shape in either one
     would let a paper's metadata and its PDF route to different providers.
     """
-    routes_to_arxiv = manual.resolve_target(identifier)["namespace"] == "arxiv"
-    assert routes_to_arxiv == (manual.resolve_metadata_source(identifier) == "arxiv")
+    routes_to_arxiv = routing.resolve_target(identifier)["namespace"] == "arxiv"
+    assert routes_to_arxiv == (routing.resolve_metadata_source(identifier) == "arxiv")
 
 
 @given(identifiers)
@@ -62,7 +62,7 @@ def test_a_non_arxiv_identifier_never_claims_the_arxiv_namespace(identifier: str
     """Whatever routes to ``arxiv`` round-trips through the arXiv canonicaliser."""
     from academic_tools_mcp.providers import arxiv
 
-    target = manual.resolve_target(identifier)
+    target = routing.resolve_target(identifier)
     if target["namespace"] != "arxiv":
         return
     assert target["canonical"] == arxiv.canonical_arxiv_id(identifier)
@@ -79,7 +79,7 @@ def test_the_router_and_the_stem_inversion_share_one_grammar(identifier: str) ->
     """
     from academic_tools_mcp.providers import arxiv_parse
 
-    canonical = manual.resolve_target(identifier)["canonical"]
+    canonical = routing.resolve_target(identifier)["canonical"]
 
     assert arxiv_parse._OLD_ID_RE.match(canonical)
     assert corpus._ARXIV_OLDSTYLE_STEM_RE.match(stems.safe_stem(canonical))
@@ -106,13 +106,13 @@ def test_a_swept_paper_lands_where_the_router_looks(tmp_path_factory, monkeypatc
     monkeypatch.setattr(cache, "CACHE_ROOT", root)
 
     legacy_key = doinorm.canonical(spelling)
-    legacy = stems.markdown_path(manual.NAMESPACE, legacy_key)
+    legacy = stems.markdown_path(routing.NAMESPACE, legacy_key)
     legacy.parent.mkdir(parents=True, exist_ok=True)
     legacy.write_text("# Body", encoding="utf-8")
 
-    manual.migrate_misrouted_arxiv()
+    imports.migrate_misrouted_arxiv()
 
-    target = manual.resolve_target(spelling)
+    target = routing.resolve_target(spelling)
     swept = stems.markdown_path(target["namespace"], target["canonical"])
     assert target["namespace"] == "arxiv"
     assert swept.exists()
@@ -126,12 +126,12 @@ def test_the_sweep_is_idempotent(tmp_path_factory, monkeypatch, spelling):
     root = tmp_path_factory.mktemp("cache")
     monkeypatch.setattr(cache, "CACHE_ROOT", root)
 
-    legacy = stems.markdown_path(manual.NAMESPACE, doinorm.canonical(spelling))
+    legacy = stems.markdown_path(routing.NAMESPACE, doinorm.canonical(spelling))
     legacy.parent.mkdir(parents=True, exist_ok=True)
     legacy.write_text("# Body", encoding="utf-8")
 
-    assert manual.migrate_misrouted_arxiv() == 1
-    assert manual.migrate_misrouted_arxiv() == 0
+    assert imports.migrate_misrouted_arxiv() == 1
+    assert imports.migrate_misrouted_arxiv() == 0
 
 
 # ---------------------------------------------------------------------------
@@ -150,7 +150,7 @@ def test_a_pdf_filename_is_filesystem_and_shell_safe(canonical: str) -> None:
     stem the path builder never produces. ``~`` is the character that broke
     that agreement.
     """
-    name = stems.pdf_path(manual.NAMESPACE, canonical).name
+    name = stems.pdf_path(routing.NAMESPACE, canonical).name
 
     assert name.endswith(".pdf")
     assert stems._MIGRATED_STEM_RE.match(name.removesuffix(".pdf"))

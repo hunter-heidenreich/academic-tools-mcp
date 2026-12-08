@@ -107,11 +107,11 @@ class TestVersionlessIdentity:
         # A spelling `is_biorxiv_doi` rejects is not merely unfetchable: manual
         # files it under its own namespace with a key that is already
         # biorxiv's, so the same paper caches, downloads and converts twice.
-        from academic_tools_mcp import manual
+        from academic_tools_mcp import routing
 
         assert biorxiv.is_biorxiv_doi(spelling) is True
-        assert manual.resolve_target(spelling)["namespace"] == biorxiv.NAMESPACE
-        assert manual.resolve_metadata_source(spelling) == "biorxiv"
+        assert routing.resolve_target(spelling)["namespace"] == biorxiv.NAMESPACE
+        assert routing.resolve_metadata_source(spelling) == "biorxiv"
 
     @pytest.mark.parametrize(
         "other",
@@ -634,10 +634,10 @@ class TestPathTraversalIsRefused:
     @pytest.mark.asyncio
     async def test_the_router_really_sends_these_here(self):
         # `is_biorxiv_doi` is a bare prefix test, so these really do route here.
-        from academic_tools_mcp import manual
+        from academic_tools_mcp import routing
 
         assert biorxiv.is_biorxiv_doi("10.1101/x/..") is True
-        assert manual.resolve_target("10.1101/x/..")["namespace"] == biorxiv.NAMESPACE
+        assert routing.resolve_target("10.1101/x/..")["namespace"] == biorxiv.NAMESPACE
 
 
 class TestPdfUrlIsBuiltFromAnUntrustedBody:

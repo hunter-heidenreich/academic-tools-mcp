@@ -6,7 +6,7 @@ from typing import Annotated, Any, NamedTuple
 
 from pydantic import Field
 
-from .. import manual
+from .. import routing
 from ..app import (
     DOI,
     FORCE_REFRESH,
@@ -81,7 +81,7 @@ AUTHORS_PAGE_SIZE = Annotated[
 ]
 
 
-def _canonical_for_source(source: manual.MetadataSource | None, identifier: str) -> str | None:
+def _canonical_for_source(source: routing.MetadataSource | None, identifier: str) -> str | None:
     """The provider's canonical form of ``identifier``, echoed as ``_canonical_id``."""
     if source == "arxiv":
         return arxiv.canonical_arxiv_id(identifier)
@@ -112,14 +112,14 @@ def _unknown_identifier_error(identifier: str) -> dict[str, Any]:
 
 # Must stay total over ``MetadataSource``: subscripted on the error path, where a
 # KeyError would surface late.
-_METADATA_HINT_BY_SOURCE: dict[manual.MetadataSource, str] = {
+_METADATA_HINT_BY_SOURCE: dict[routing.MetadataSource, str] = {
     "arxiv": "Check the arXiv ID format (e.g. 2301.00001) or use search_arxiv.",
     "biorxiv": "Check the DOI format (10.1101/...) or use search_crossref_by_title.",
     "acl_anthology": "Check the Anthology ID on aclanthology.org (e.g. P16-1160, 2023.acl-long.1).",
     "openalex": "Check the DOI format or use search_crossref_by_title to find the correct DOI.",
 }
 
-_BIBTEX_GENERATORS: dict[manual.MetadataSource, Callable[[dict[str, Any]], str]] = {
+_BIBTEX_GENERATORS: dict[routing.MetadataSource, Callable[[dict[str, Any]], str]] = {
     "arxiv": generate_arxiv_bibtex,
     "biorxiv": generate_biorxiv_bibtex,
     "acl_anthology": generate_acl_bibtex,
@@ -129,7 +129,7 @@ _BIBTEX_GENERATORS: dict[manual.MetadataSource, Callable[[dict[str, Any]], str]]
 
 async def _fetch_source(
     identifier: str, *, force_refresh: bool = False
-) -> tuple[manual.MetadataSource | None, str | None, dict[str, Any]]:
+) -> tuple[routing.MetadataSource | None, str | None, dict[str, Any]]:
     """Resolve an identifier and fetch its raw provider object.
 
     Returns ``(source, canonical_id, obj)`` — ``(None, None, unknown-identifier error)``
@@ -147,7 +147,7 @@ async def _fetch_source(
     if pmid_error is not None:
         return None, None, pmid_error
 
-    source = manual.resolve_metadata_source(identifier)
+    source = routing.resolve_metadata_source(identifier)
     canonical_id = _canonical_for_source(source, identifier)
     if source in ("arxiv", "biorxiv"):
         fetcher = arxiv.get_paper if source == "arxiv" else biorxiv.get_paper
@@ -207,7 +207,7 @@ async def _follow_published(
 
 
 async def _crossref_fallback(
-    source: manual.MetadataSource,
+    source: routing.MetadataSource,
     canonical_id: str | None,
     obj: dict[str, Any],
     *,
@@ -275,7 +275,7 @@ def _flag_fallback(result: dict[str, Any], obj: dict[str, Any]) -> dict[str, Any
 
 
 def _provider_error(
-    obj: dict[str, Any], source: manual.MetadataSource, *, crossref_retryable: bool
+    obj: dict[str, Any], source: routing.MetadataSource, *, crossref_retryable: bool
 ) -> dict[str, Any]:
     """A provider error with its per-source hint, plus the fallback's own verdict."""
     result = enrich_error(obj, _METADATA_HINT_BY_SOURCE[source])
@@ -285,14 +285,14 @@ def _provider_error(
 
 
 async def _finish_paper_dispatch(
-    source: manual.MetadataSource,
+    source: routing.MetadataSource,
     canonical_id: str | None,
     obj: dict[str, Any],
     *,
     force_refresh: bool,
     fallback_crossref: bool,
     on_crossref: Callable[[dict[str, Any], str | None], dict[str, Any]],
-    on_source: Callable[[manual.MetadataSource, str | None, dict[str, Any]], dict[str, Any]],
+    on_source: Callable[[routing.MetadataSource, str | None, dict[str, Any]], dict[str, Any]],
 ) -> dict[str, Any]:
     """Run Crossref fallback, error enrichment, and formatting for a fetched paper."""
     cr, cr_retryable = await _crossref_fallback(
@@ -311,7 +311,7 @@ async def _dispatch_paper_tool(
     force_refresh: bool,
     fallback_crossref: bool,
     on_crossref: Callable[[dict[str, Any], str | None], dict[str, Any]],
-    on_source: Callable[[manual.MetadataSource, str | None, dict[str, Any]], dict[str, Any]],
+    on_source: Callable[[routing.MetadataSource, str | None, dict[str, Any]], dict[str, Any]],
 ) -> dict[str, Any]:
     """Shared fetch, Crossref-fallback, and error-enrichment pipeline for paper tools."""
     source, canonical_id, obj = await _fetch_source(identifier, force_refresh=force_refresh)
@@ -465,7 +465,7 @@ class _BatchPlan(NamedTuple):
     module scope would carry slots between calls.
     """
 
-    source: manual.MetadataSource
+    source: routing.MetadataSource
     fetch: Callable[[list[str]], Awaitable[dict[str, dict[str, Any]]]]
     canonical: Callable[[str], str]
     missing: Callable[[str], str]
@@ -521,7 +521,7 @@ async def get_papers_metadata(
     by_source = {plan.source: plan for plan in plans}
 
     def _format_slot(
-        source: manual.MetadataSource,
+        source: routing.MetadataSource,
         canonical: str | None,
         obj: dict[str, Any],
         ident: str,
@@ -564,7 +564,7 @@ async def get_papers_metadata(
         if pmid_error is not None:
             results[i] = {"_input": ident, **pmid_error}
             continue
-        source = manual.resolve_metadata_source(routed)
+        source = routing.resolve_metadata_source(routed)
         plan = (
             by_source.get(source)
             if source is not None and not openalex.is_work_id(routed)
@@ -647,7 +647,7 @@ async def get_paper_authors(
     start, end = page_bounds(page, page_size)
 
     def _on_source(
-        source: manual.MetadataSource, canonical_id: str | None, obj: dict[str, Any]
+        source: routing.MetadataSource, canonical_id: str | None, obj: dict[str, Any]
     ) -> dict[str, Any]:
         if source == "openalex":
             page_slice = format_openalex_authors(obj, start, end)
@@ -691,7 +691,7 @@ async def get_paper_abstract(
     """
 
     def _on_source(
-        source: manual.MetadataSource, canonical_id: str | None, obj: dict[str, Any]
+        source: routing.MetadataSource, canonical_id: str | None, obj: dict[str, Any]
     ) -> dict[str, Any]:
         if source == "arxiv":
             abstract = obj.get("summary")

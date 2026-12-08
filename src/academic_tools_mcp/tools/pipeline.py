@@ -12,7 +12,7 @@ from typing import Annotated, Any, Literal
 from fastmcp import Context
 from pydantic import Field
 
-from .. import corpus, manual, openaccess, papers
+from .. import corpus, imports, openaccess, papers, routing
 from ..app import (
     CACHE_SEARCH_NAMESPACE,
     CACHE_WRITE_LOCAL_ANNOTATIONS,
@@ -165,7 +165,7 @@ def _markup_source(
             f"{biorxiv.LABEL}'s JATS full text",
         )
     if (
-        namespace == manual.NAMESPACE
+        namespace == routing.NAMESPACE
         and not has_usable_pdf
         and (doinorm.looks_like_doi(identifier) or openalex.is_work_id(identifier))
     ):
@@ -223,7 +223,7 @@ async def _download_pdf_by_provider(
             "suggestion": (
                 "For a generic publisher DOI or OpenAlex work ID, retry with "
                 "allow_oa_url=True to fetch the open-access PDF URL OpenAlex reports "
-                f"(if any). {manual.IMPORT_SUGGESTION}"
+                f"(if any). {imports.IMPORT_SUGGESTION}"
             ),
         }
 
@@ -233,7 +233,7 @@ async def _download_pdf_by_provider(
             result,
             "Wait and retry — the provider is temporarily unavailable."
             if result.get("retryable") is True
-            else manual.IMPORT_SUGGESTION,
+            else imports.IMPORT_SUGGESTION,
         )
 
     if result.get("cached") is False:
@@ -294,7 +294,7 @@ def _convert_suggestion(result: dict[str, Any], mode: str) -> str:
         )
     return (
         "Read the error above — it names what failed. A missing or misconfigured "
-        f"converter is an operator fix, not a retry. {manual.IMPORT_SUGGESTION}"
+        f"converter is an operator fix, not a retry. {imports.IMPORT_SUGGESTION}"
     )
 
 
@@ -528,7 +528,7 @@ async def import_paper(
 
     # Synchronous and unbounded in size, so off the event loop; under
     # sections_lock, which every writer of the markdown/section-index pair takes.
-    importer = manual.import_local_pdf if ext == ".pdf" else manual.import_markdown
+    importer = imports.import_local_pdf if ext == ".pdf" else imports.import_markdown
     async with papers.sections_lock(target["namespace"], target["canonical"]):
         result = _strip_internal_paths(
             await asyncio.to_thread(importer, file_path, identifier, force_refresh=force_refresh)

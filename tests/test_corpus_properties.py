@@ -4,7 +4,7 @@ Three invariants here are stronger than any example set, and each has already
 been violated by code that passed a hand-written suite:
 
 * A hit's ``canonical_id`` must chain back into the paper tools. That is a
-  round-trip through two modules — ``manual.resolve_target`` picks the
+  round-trip through two modules — ``routing.resolve_target`` picks the
   namespace, ``stems.safe_stem`` writes the filename, ``_filename_to_canonical``
   reads it back — and an identifier shape missing from any one of the three
   produces a hit that goes nowhere. Examples covered the shapes someone thought
@@ -21,7 +21,7 @@ import re
 
 from hypothesis import HealthCheck, assume, given, settings, strategies as st
 
-from academic_tools_mcp import corpus, manual
+from academic_tools_mcp import corpus, routing
 from academic_tools_mcp.store import cache, stems
 from academic_tools_mcp.util import textnorm
 from tests.util.test_doinorm_properties import dois
@@ -136,7 +136,7 @@ def test_a_stored_paper_inverts_to_the_key_it_was_stored_under(identifier: str) 
     not from the test, so a shape the router sends somewhere unexpected fails
     here rather than passing against a namespace it never reaches.
     """
-    target = manual.resolve_target(identifier)
+    target = routing.resolve_target(identifier)
     stem = stems.safe_stem(target["canonical"])
     assert corpus._filename_to_canonical(target["namespace"], stem) == target["canonical"]
 
@@ -151,7 +151,7 @@ def test_a_spelling_of_an_arxiv_id_is_never_a_second_cache_entry(spelling: str) 
     """
     from academic_tools_mcp.providers import arxiv
 
-    target = manual.resolve_target(spelling)
+    target = routing.resolve_target(spelling)
     assert target["namespace"] == "arxiv"
     assert target["canonical"] == arxiv.normalize_arxiv_id(spelling).lower()
     assert ":" not in target["canonical"]
@@ -180,7 +180,7 @@ def test_an_old_style_arxiv_id_routes_to_arxiv_in_any_case(
     downloads and two conversions of one paper.
     """
     spelled = _mixed_case(identifier, case_flags)
-    target = manual.resolve_target(spelled)
+    target = routing.resolve_target(spelled)
     assert target["namespace"] == "arxiv"
     assert target["canonical"] == identifier.lower()
 
@@ -188,8 +188,8 @@ def test_an_old_style_arxiv_id_routes_to_arxiv_in_any_case(
 @given(identifiers)
 def test_the_round_trip_is_stable_under_a_second_pass(identifier: str) -> None:
     """Re-routing a recovered canonical id lands on the same namespace and key."""
-    first = manual.resolve_target(identifier)
-    second = manual.resolve_target(first["canonical"])
+    first = routing.resolve_target(identifier)
+    second = routing.resolve_target(first["canonical"])
     assert (second["namespace"], second["canonical"]) == (first["namespace"], first["canonical"])
 
 

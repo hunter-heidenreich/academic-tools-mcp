@@ -28,7 +28,7 @@ from typing import Any
 import pytest
 from hypothesis import HealthCheck, given, settings, strategies as st
 
-from academic_tools_mcp import manual, openaccess, papers, server
+from academic_tools_mcp import openaccess, papers, routing, server
 from academic_tools_mcp.providers import acl, arxiv, biorxiv
 from academic_tools_mcp.store import cache, stems
 from academic_tools_mcp.tools import pipeline
@@ -101,7 +101,7 @@ def test_no_pipeline_response_carries_a_cache_path(
     agents drive this pipeline by identifier, and a leaked path invites them to
     read the cache directly instead.
     """
-    target = manual.resolve_target(identifier)
+    target = routing.resolve_target(identifier)
     ns, canonical = target["namespace"], target["canonical"]
     md_path = _seed_index(ns, canonical, "## A\n\nbody\n", mode)
     target["pdf_path"].parent.mkdir(parents=True, exist_ok=True)
@@ -165,7 +165,7 @@ def test_the_cascade_fires_exactly_when_replaceable_bytes_landed(
     deleting inside it leaves `convert_paper` serving text for a PDF that is
     gone.
     """
-    target = manual.resolve_target(identifier)
+    target = routing.resolve_target(identifier)
     ns, canonical = target["namespace"], target["canonical"]
     body = "## A\n\nbody\n"
     md_path = _seed_index(ns, canonical, body, mode)
@@ -246,7 +246,7 @@ def test_every_conversion_error_carries_a_suggestion(
     cause is worse than advice that defers to the one already reported.
     """
     identifier = "convert-advice"
-    target = manual.resolve_target(identifier)
+    target = routing.resolve_target(identifier)
     target["pdf_path"].parent.mkdir(parents=True, exist_ok=True)
     target["pdf_path"].write_bytes(b"%PDF-1.4 stub")
 
@@ -284,7 +284,7 @@ def test_a_section_key_is_an_index_exactly_when_python_reads_it_as_one(
     can never be reached by that title. Pinning the split is what stops a
     hand-rolled "is it a digit" test from drifting away from it.
     """
-    target = manual.resolve_target("key-dispatch")
+    target = routing.resolve_target("key-dispatch")
     _seed_markdown(target["namespace"], target["canonical"], "## Alpha\n\nbody\n")
 
     result = asyncio.run(server.get_paper_section("key-dispatch", section))
@@ -320,7 +320,7 @@ def test_paging_a_section_reproduces_it_exactly(
     repeats a character is invisible until someone reads the result.
     """
     body = "\n".join(paragraphs)
-    target = manual.resolve_target("pager-prop")
+    target = routing.resolve_target("pager-prop")
     _seed_markdown(target["namespace"], target["canonical"], f"## A\n\n{body}\n")
 
     walked = ""
@@ -374,6 +374,6 @@ def test_import_routes_on_the_lowercased_suffix(
     else:
         assert "Unsupported file extension" in result["error"]
         assert "suggestion" in result
-        target = manual.resolve_target(identifier)
+        target = routing.resolve_target(identifier)
         assert not stems.markdown_path(target["namespace"], target["canonical"]).exists()
         assert not target["pdf_path"].exists()

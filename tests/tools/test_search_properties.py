@@ -31,7 +31,7 @@ from typing import Any
 import pytest
 from hypothesis import HealthCheck, given, settings, strategies as st
 
-from academic_tools_mcp import corpus, manual, server
+from academic_tools_mcp import corpus, routing, server
 from academic_tools_mcp.providers import arxiv, crossref, openalex, wikipedia
 from academic_tools_mcp.store import stems
 from academic_tools_mcp.tools import search
@@ -347,7 +347,7 @@ def test_every_spelling_of_one_paper_echoes_one_identifier(
     `2301.00001v2` as two papers when they are one file — the contract
     `_canonical_id` holds for the paper family and `doi` for the graph tools.
     """
-    target = manual.resolve_target(identifier)
+    target = routing.resolve_target(identifier)
     md_path = stems.markdown_path(target["namespace"], target["canonical"])
     md_path.parent.mkdir(parents=True, exist_ok=True)
     md_path.write_text("# T\n\n## Intro\n\nvariational dropout.\n", encoding="utf-8")

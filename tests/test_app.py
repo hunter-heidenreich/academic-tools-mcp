@@ -10,7 +10,7 @@ from pathlib import Path
 
 import pytest
 
-from academic_tools_mcp import app, manual, server
+from academic_tools_mcp import app, imports, routing, server
 from academic_tools_mcp.net import clients
 from academic_tools_mcp.providers import acl, openalex
 from academic_tools_mcp.store import cache, stems
@@ -31,9 +31,9 @@ class TestLifespanSweeps:
             stems, "migrate_legacy_stems", lambda: (calls.append("mig_stems"), 0)[1]
         )
         monkeypatch.setattr(
-            manual, "migrate_misrouted_arxiv", lambda: (calls.append("mig_arxiv"), 0)[1]
+            imports, "migrate_misrouted_arxiv", lambda: (calls.append("mig_arxiv"), 0)[1]
         )
-        monkeypatch.setattr(manual, "migrate_acl_stems", lambda: (calls.append("mig_acl"), 0)[1])
+        monkeypatch.setattr(imports, "migrate_acl_stems", lambda: (calls.append("mig_acl"), 0)[1])
 
         async def fake_aclose_all() -> None:
             calls.append("aclose_all")
@@ -388,7 +388,7 @@ class TestResolveDoiIdentifier:
 class TestReadMarkdown:
     @pytest.mark.asyncio
     async def test_reads_and_scans_cached_markdown(self) -> None:
-        target = manual.resolve_target("2301.00001")
+        target = routing.resolve_target("2301.00001")
         md_path = stems.markdown_path(target["namespace"], target["canonical"])
         md_path.parent.mkdir(parents=True, exist_ok=True)
         md_path.write_text("# Title\n\nBody text.", encoding="utf-8")
@@ -410,7 +410,7 @@ class TestReadMarkdown:
 
     @pytest.mark.asyncio
     async def test_invalid_utf8_degrades_to_not_converted_error(self) -> None:
-        target = manual.resolve_target("2301.00002")
+        target = routing.resolve_target("2301.00002")
         md_path = stems.markdown_path(target["namespace"], target["canonical"])
         md_path.parent.mkdir(parents=True, exist_ok=True)
         md_path.write_bytes(b"\xff\xfe\x00\x80")
@@ -422,7 +422,7 @@ class TestReadMarkdown:
 
     @pytest.mark.asyncio
     async def test_os_error_mid_read_degrades_to_not_converted_error(self) -> None:
-        target = manual.resolve_target("2301.00003")
+        target = routing.resolve_target("2301.00003")
         md_path = stems.markdown_path(target["namespace"], target["canonical"])
         # A directory at the markdown path exists() == True, then raises IsADirectoryError.
         md_path.mkdir(parents=True, exist_ok=True)

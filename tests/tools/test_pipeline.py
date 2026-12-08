@@ -20,7 +20,7 @@ from pathlib import Path
 
 import pytest
 
-from academic_tools_mcp import manual, papers, server
+from academic_tools_mcp import imports, papers, routing, server
 from academic_tools_mcp.providers import acl, arxiv, biorxiv, openalex, pmc
 from academic_tools_mcp.store import cache, stems
 from academic_tools_mcp.tools import pipeline
@@ -44,7 +44,7 @@ class TestNonUtf8Reads:
         # No sections cache seeded → get_paper_sections must read+parse the
         # markdown, which is where the encoding-less read bit.
         ident = "non-utf8-sections"
-        target = manual.resolve_target(ident)
+        target = routing.resolve_target(ident)
         _seed_markdown(target["namespace"], target["canonical"], _NON_ASCII_MD)
 
         with _c_ctype_locale():
@@ -68,7 +68,7 @@ class TestConcurrentUnlink:
         # cascade that wins the lock and unlinks the file in that gap must
         # not raise FileNotFoundError.
         ident = "race-sections"
-        target = manual.resolve_target(ident)
+        target = routing.resolve_target(ident)
         ns, canonical = target["namespace"], target["canonical"]
         md_path = _seed_markdown(ns, canonical, "## A\n\nbody\n")
 
@@ -96,7 +96,7 @@ class TestConcurrentUnlink:
         # asyncio — but the read must still degrade to a clean error rather
         # than an uncaught FileNotFoundError if the file is gone at read time.
         ident = "race-section"
-        target = manual.resolve_target(ident)
+        target = routing.resolve_target(ident)
         md_path = _seed_markdown(target["namespace"], target["canonical"], "## A\n\nbody\n")
 
         real_read_text = Path.read_text
@@ -126,7 +126,7 @@ class TestConvertErrorStripsPaths:
     @pytest.mark.asyncio
     async def test_convert_paper_strips_paths_on_error(self, isolated_cache, monkeypatch):
         ident = "strip-error"
-        target = manual.resolve_target(ident)
+        target = routing.resolve_target(ident)
         # The pdf.exists() precheck must pass so we reach papers.convert_pdf.
         pdf = target["pdf_path"]
         pdf.parent.mkdir(parents=True, exist_ok=True)
@@ -338,7 +338,7 @@ class TestDownloadPdfTool:
 
 
 def _seed_pdf(identifier, body=b"%PDF-1.4 stub"):
-    target = manual.resolve_target(identifier)
+    target = routing.resolve_target(identifier)
     pdf = target["pdf_path"]
     pdf.parent.mkdir(parents=True, exist_ok=True)
     pdf.write_bytes(body)
@@ -497,7 +497,7 @@ class TestGetPaperSectionsTool:
         the index has recorded it all along.
         """
         ident = f"prov-{mode}"
-        target = manual.resolve_target(ident)
+        target = routing.resolve_target(ident)
         _seed_index(target["namespace"], target["canonical"], "## A\n\nbody\n", mode)
 
         result = await server.get_paper_sections(ident)
@@ -507,7 +507,7 @@ class TestGetPaperSectionsTool:
     @pytest.mark.asyncio
     async def test_total_approx_tokens_sums_the_sections(self, isolated_cache):
         ident = "totals"
-        target = manual.resolve_target(ident)
+        target = routing.resolve_target(ident)
         _seed_index(
             target["namespace"], target["canonical"], "## A\n\nalpha\n\n## B\n\nbeta\n", "full"
         )
@@ -521,7 +521,7 @@ class TestGetPaperSectionsTool:
     async def test_force_refresh_reaches_the_index(self, isolated_cache):
         """The flag drops the index; the re-parse must agree with the markdown."""
         ident = "refresh-sections"
-        target = manual.resolve_target(ident)
+        target = routing.resolve_target(ident)
         ns, canonical = target["namespace"], target["canonical"]
         _seed_index(ns, canonical, "## A\n\nbody\n", "full")
         # Rewrite the markdown *and* re-stamp the stale checksum, so only an
@@ -550,7 +550,7 @@ class TestGetPaperSectionTool:
     @pytest.mark.asyncio
     async def test_paging_threads_offset_and_max_chars(self, isolated_cache):
         ident = "pager"
-        target = manual.resolve_target(ident)
+        target = routing.resolve_target(ident)
         body = "x" * 100
         _seed_markdown(target["namespace"], target["canonical"], f"## A\n\n{body}\n")
 
@@ -569,7 +569,7 @@ class TestGetPaperSectionTool:
     @pytest.mark.asyncio
     async def test_an_out_of_range_index_names_the_range(self, isolated_cache):
         ident = "oor"
-        target = manual.resolve_target(ident)
+        target = routing.resolve_target(ident)
         _seed_markdown(target["namespace"], target["canonical"], "## A\n\nbody\n")
 
         result = await server.get_paper_section(ident, "7")
@@ -579,7 +579,7 @@ class TestGetPaperSectionTool:
     @pytest.mark.asyncio
     async def test_an_ambiguous_title_lists_the_matches(self, isolated_cache):
         ident = "ambig"
-        target = manual.resolve_target(ident)
+        target = routing.resolve_target(ident)
         _seed_markdown(
             target["namespace"], target["canonical"], "## Results\n\na\n\n## Results\n\nb\n"
         )
@@ -597,7 +597,7 @@ class TestGetPaperSectionTool:
         heading pair there is.
         """
         ident = "exact"
-        target = manual.resolve_target(ident)
+        target = routing.resolve_target(ident)
         _seed_markdown(
             target["namespace"], target["canonical"], "## Results\n\na\n\n## Results II\n\nb\n"
         )
@@ -619,7 +619,7 @@ class TestGetPaperMarkdownTool:
     @pytest.mark.asyncio
     async def test_reads_full_markdown_and_pages_by_offset(self, isolated_cache):
         ident = "full-md"
-        target = manual.resolve_target(ident)
+        target = routing.resolve_target(ident)
         markdown = "## Intro\n\nAlpha body.\n\n## Methods\n\nBeta body.\n"
         _seed_markdown(target["namespace"], target["canonical"], markdown)
 
@@ -639,7 +639,7 @@ class TestGetPaperMarkdownTool:
     @pytest.mark.asyncio
     async def test_offset_beyond_document_length_returns_error(self, isolated_cache):
         ident = "md-oor"
-        target = manual.resolve_target(ident)
+        target = routing.resolve_target(ident)
         _seed_markdown(target["namespace"], target["canonical"], "## A\n\nbody\n")
 
         result = await server.get_paper_markdown(ident, offset=999)
@@ -667,8 +667,8 @@ class TestImportPaperExtensions:
         def boom(*_a, **_k):  # pragma: no cover - must not be called
             raise AssertionError("import must not be attempted")
 
-        monkeypatch.setattr(manual, "import_local_pdf", boom)
-        monkeypatch.setattr(manual, "import_markdown", boom)
+        monkeypatch.setattr(imports, "import_local_pdf", boom)
+        monkeypatch.setattr(imports, "import_markdown", boom)
 
         source = tmp_path / name
         source.write_text("hello\n")
@@ -884,7 +884,7 @@ class TestConvertPaperHtmlFirst:
     @pytest.mark.asyncio
     async def test_no_rendering_falls_through_to_the_pdf(self, isolated_cache, monkeypatch):
         _serve_html(monkeypatch, {"error": "No HTML rendering", "not_found": True})
-        target = manual.resolve_target("2301.00001")
+        target = routing.resolve_target("2301.00001")
         target["pdf_path"].parent.mkdir(parents=True, exist_ok=True)
         target["pdf_path"].write_bytes(b"%PDF-1.4 stub")
         seen = []
@@ -968,7 +968,7 @@ class TestConvertPaperHtmlFirst:
     ):
         _serve_html(monkeypatch, {"markup": _RENDERING})
         await server.convert_paper("2301.00001")
-        target = manual.resolve_target("2301.00001")
+        target = routing.resolve_target("2301.00001")
 
         async def fresh_download(identifier, *, force_refresh=False):
             return {"path": str(target["pdf_path"]), "size_bytes": 9, "cached": False}
@@ -1036,7 +1036,7 @@ class TestConvertPaperJatsFirst:
     @pytest.mark.asyncio
     async def test_no_jats_falls_through_to_the_pdf(self, isolated_cache, monkeypatch):
         _serve_jats(monkeypatch, {"error": "No JATS full text", "not_found": True})
-        target = manual.resolve_target(_BIORXIV_DOI)
+        target = routing.resolve_target(_BIORXIV_DOI)
         target["pdf_path"].parent.mkdir(parents=True, exist_ok=True)
         target["pdf_path"].write_bytes(b"%PDF-1.4 stub")
         seen = []
@@ -1063,7 +1063,7 @@ class TestConvertPaperJatsFirst:
     ):
         _serve_jats(monkeypatch, {"markup": _JATS})
         await server.convert_paper(_BIORXIV_DOI)
-        target = manual.resolve_target(_BIORXIV_DOI)
+        target = routing.resolve_target(_BIORXIV_DOI)
 
         async def fresh_download(identifier, *, force_refresh=False):
             return {"path": str(target["pdf_path"]), "size_bytes": 9, "cached": False}
@@ -1215,7 +1215,7 @@ class TestPmcJatsPipeline:
     @pytest.mark.asyncio
     async def test_skips_pmc_when_usable_pdf_is_already_cached(self, monkeypatch):
         doi = "10.1371/journal.pone.0000002"
-        pdf_path = manual.resolve_target(doi)["pdf_path"]
+        pdf_path = routing.resolve_target(doi)["pdf_path"]
         pdf_path.parent.mkdir(parents=True, exist_ok=True)
         pdf_path.write_bytes(b"%PDF-1.4\nbody")
 

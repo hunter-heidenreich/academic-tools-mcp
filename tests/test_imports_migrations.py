@@ -1,4 +1,4 @@
-"""Tests for startup migration and re-file sweeps in ``manual``."""
+"""Tests for startup migration and re-file sweeps in ``imports``."""
 
 import errno
 import os
@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 
-from academic_tools_mcp import manual, papers
+from academic_tools_mcp import imports, papers, routing
 from academic_tools_mcp.providers import openalex
 from academic_tools_mcp.store import atomic, cache, stems
 
@@ -69,25 +69,25 @@ class TestOldStyleArxivRouting:
         ],
     )
     def test_routes_to_the_arxiv_namespace(self, identifier):
-        assert manual.resolve_target(identifier)["namespace"] == "arxiv"
-        assert manual.resolve_metadata_source(identifier) == "arxiv"
+        assert routing.resolve_target(identifier)["namespace"] == "arxiv"
+        assert routing.resolve_metadata_source(identifier) == "arxiv"
 
     def test_the_prefix_is_not_part_of_the_cache_key(self):
-        prefixed = manual.resolve_target("arXiv:2301.00001v2")
-        bare = manual.resolve_target("2301.00001v2")
+        prefixed = routing.resolve_target("arXiv:2301.00001v2")
+        bare = routing.resolve_target("2301.00001v2")
         assert prefixed["canonical"] == bare["canonical"] == "2301.00001v2"
         assert prefixed["pdf_path"] == bare["pdf_path"]
 
     def test_a_freeform_label_that_merely_starts_with_arxiv_is_untouched(self):
         # The prefix strip must not capture a label; only something that is an
         # arXiv id underneath it changes namespace.
-        target = manual.resolve_target("arxiv:my-notes")
+        target = routing.resolve_target("arxiv:my-notes")
         assert target["namespace"] == "manual"
         assert target["canonical"] == "arxiv:my-notes"
 
     def test_case_variants_share_one_cache_key(self):
-        upper = manual.resolve_target("HEP-TH/9901001")
-        lower = manual.resolve_target("hep-th/9901001")
+        upper = routing.resolve_target("HEP-TH/9901001")
+        lower = routing.resolve_target("hep-th/9901001")
         assert (upper["namespace"], upper["canonical"]) == (lower["namespace"], lower["canonical"])
         assert upper["pdf_path"] == lower["pdf_path"]
 
@@ -95,7 +95,7 @@ class TestOldStyleArxivRouting:
         "identifier", ["10.1101/2024.01.01.123", "10.1038/x", "my-label", "arxiv:my-notes"]
     )
     def test_non_arxiv_identifiers_are_unaffected(self, identifier):
-        assert manual.resolve_target(identifier)["namespace"] != "arxiv"
+        assert routing.resolve_target(identifier)["namespace"] != "arxiv"
 
 
 class TestMigrateMisroutedArxiv:
@@ -124,7 +124,7 @@ class TestMigrateMisroutedArxiv:
         linked rather than moved — a freeform label could have written it — so
         it stays readable under ``manual`` too.
         """
-        assert manual.migrate_misrouted_arxiv() == 8
+        assert imports.migrate_misrouted_arxiv() == 8
 
         for entity, suffix in (("pdfs", ".pdf"), ("markdown", ".md")):
             arxiv_dir = misrouted / "arxiv" / entity
@@ -150,7 +150,7 @@ class TestMigrateMisroutedArxiv:
         and a freeform label an operator imported under that name. Linking
         serves both readings off one inode.
         """
-        manual.migrate_misrouted_arxiv()
+        imports.migrate_misrouted_arxiv()
 
         source = misrouted / "manual" / "pdfs" / "cond-mat.stat-mech_0501001.pdf"
         target = misrouted / "arxiv" / "pdfs" / "cond-mat.stat-mech_0501001.pdf"
@@ -160,25 +160,25 @@ class TestMigrateMisroutedArxiv:
     def test_a_linked_markdown_keeps_its_manual_section_index(self, misrouted):
         """Only a moved markdown orphans its index; a linked one is still readable."""
         for stem in ("cond-mat.stat-mech_0501001", "arxiv%3Ahep-th_9901001"):
-            cache.put(manual.NAMESPACE, "sections", stems.sections_key_for_stem(stem), {"s": 1})
+            cache.put(routing.NAMESPACE, "sections", stems.sections_key_for_stem(stem), {"s": 1})
 
-        manual.migrate_misrouted_arxiv()
+        imports.migrate_misrouted_arxiv()
 
         linked = stems.sections_key_for_stem("cond-mat.stat-mech_0501001")
         moved = stems.sections_key_for_stem("arxiv%3Ahep-th_9901001")
-        assert cache.get(manual.NAMESPACE, "sections", linked) is not None
-        assert cache.get(manual.NAMESPACE, "sections", moved) is None
+        assert cache.get(routing.NAMESPACE, "sections", linked) is not None
+        assert cache.get(routing.NAMESPACE, "sections", moved) is None
 
     def test_is_idempotent(self, misrouted):
-        assert manual.migrate_misrouted_arxiv() == 8
-        assert manual.migrate_misrouted_arxiv() == 0
+        assert imports.migrate_misrouted_arxiv() == 8
+        assert imports.migrate_misrouted_arxiv() == 0
 
     def test_never_overwrites_an_existing_target(self, misrouted):
         target_dir = misrouted / "arxiv" / "pdfs"
         target_dir.mkdir(parents=True)
         (target_dir / "hep-th_9901001v2.pdf").write_text("the real one")
 
-        manual.migrate_misrouted_arxiv()
+        imports.migrate_misrouted_arxiv()
 
         assert (target_dir / "hep-th_9901001v2.pdf").read_text() == "the real one"
         assert (misrouted / "manual" / "pdfs" / "hep-th_9901001v2.pdf").exists()
@@ -186,7 +186,7 @@ class TestMigrateMisroutedArxiv:
     def test_a_subdirectory_is_not_a_paper(self, misrouted):
         (misrouted / "manual" / "pdfs" / "hep-th_9901002").mkdir()
 
-        assert manual.migrate_misrouted_arxiv() == 8
+        assert imports.migrate_misrouted_arxiv() == 8
 
     def test_a_refile_that_fails_leaves_the_file_for_the_next_run(self, misrouted, monkeypatch):
         """Neither re-filing path raises out of the lifespan; a skip is for the next run."""
@@ -200,11 +200,11 @@ class TestMigrateMisroutedArxiv:
         monkeypatch.setattr(Path, "rename", failing_rename)
         monkeypatch.setattr(os, "link", failing_link)
 
-        assert manual.migrate_misrouted_arxiv() == 0
+        assert imports.migrate_misrouted_arxiv() == 0
         assert (misrouted / "manual" / "pdfs" / "hep-th_9901001v2.pdf").exists()
 
     def test_empty_cache_is_a_no_op(self):
-        assert manual.migrate_misrouted_arxiv() == 0
+        assert imports.migrate_misrouted_arxiv() == 0
 
     @pytest.mark.parametrize(
         "identifier",
@@ -218,9 +218,9 @@ class TestMigrateMisroutedArxiv:
         ],
     )
     def test_a_migrated_paper_is_findable_under_its_arxiv_identifier(self, misrouted, identifier):
-        manual.migrate_misrouted_arxiv()
+        imports.migrate_misrouted_arxiv()
 
-        target = manual.resolve_target(identifier)
+        target = routing.resolve_target(identifier)
         assert stems.markdown_path(target["namespace"], target["canonical"]).exists()
 
     def test_a_moved_markdown_drops_its_stale_manual_section_index(self, misrouted):
@@ -231,7 +231,7 @@ class TestMigrateMisroutedArxiv:
         papers.store_markdown_and_index("manual", canonical, md_path, "# T", "imported")
         assert cache.get("manual", "sections", stems.sections_key(canonical)) is not None
 
-        manual.migrate_misrouted_arxiv()
+        imports.migrate_misrouted_arxiv()
 
         assert cache.get("manual", "sections", stems.sections_key(canonical)) is None
         assert stems.markdown_path("arxiv", "2301.00001").exists()
@@ -247,7 +247,7 @@ class TestMigrateMisroutedArxiv:
         md_path = stems.markdown_path("manual", canonical)
         papers.store_markdown_and_index("manual", canonical, md_path, "# T", "imported")
 
-        manual.migrate_misrouted_arxiv()
+        imports.migrate_misrouted_arxiv()
 
         assert papers.recorded_conversion_mode("arxiv", "2301.00001") == "imported"
 
@@ -257,7 +257,7 @@ class TestMigrateMisroutedArxiv:
         md_path = stems.markdown_path("manual", canonical)
         papers.store_markdown_and_index("manual", canonical, md_path, "# T", "imported")
 
-        manual.migrate_misrouted_arxiv()
+        imports.migrate_misrouted_arxiv()
 
         assert papers.recorded_conversion_mode("manual", canonical) == "imported"
         assert papers.recorded_conversion_mode("arxiv", canonical) == "imported"
@@ -303,7 +303,7 @@ class TestRefileTradedStems:
         _seed_pair("manual", prefixed.lower())
 
         assert (
-            manual.refile_traded_stems(prefixed, self.DOI, normalize=normalize, prefix=prefix) == 2
+            imports.refile_traded_stems(prefixed, self.DOI, normalize=normalize, prefix=prefix) == 2
         )
         assert stems.markdown_path("manual", self.DOI).read_text() == "orphan"
         assert not stems.markdown_path("manual", prefixed.lower()).exists()
@@ -312,7 +312,7 @@ class TestRefileTradedStems:
     def test_a_bare_stem_is_re_filed(self, orphans, normalize, prefix, _prefixed, bare, _url):
         _seed_pair("manual", bare.lower())
 
-        assert manual.refile_traded_stems(bare, self.DOI, normalize=normalize, prefix=prefix) == 2
+        assert imports.refile_traded_stems(bare, self.DOI, normalize=normalize, prefix=prefix) == 2
 
         source = stems.markdown_path("manual", bare.lower())
         target = stems.markdown_path("manual", self.DOI)
@@ -331,7 +331,7 @@ class TestRefileTradedStems:
     ):
         _seed_pair("manual", url.lower())
 
-        assert manual.refile_traded_stems(url, self.DOI, normalize=normalize, prefix=prefix) == 2
+        assert imports.refile_traded_stems(url, self.DOI, normalize=normalize, prefix=prefix) == 2
         assert stems.markdown_path("manual", self.DOI).read_text() == "orphan"
 
     @pytest.mark.parametrize(("normalize", "prefix", "prefixed", "_bare", "_url"), _TRADED_SPECS)
@@ -341,13 +341,13 @@ class TestRefileTradedStems:
         _seed_pair("manual", prefixed.lower())
 
         assert (
-            manual.refile_traded_stems(
+            imports.refile_traded_stems(
                 prefixed, "10.1101/2024.01.01.573000", normalize=normalize, prefix=prefix
             )
             == 2
         )
         assert (
-            manual.refile_traded_stems(
+            imports.refile_traded_stems(
                 prefixed, "10.1101/2024.01.01.573000", normalize=normalize, prefix=prefix
             )
             == 0
@@ -364,7 +364,7 @@ class TestRefileTradedStems:
             "imported",
         )
 
-        manual.refile_traded_stems(
+        imports.refile_traded_stems(
             "pmid:20079334", self.DOI, normalize=openalex.normalize_pmid, prefix="pmid:"
         )
 
@@ -377,7 +377,7 @@ class TestRefileTradedStems:
         _seed_pair("manual", "pmid:20079334")
         atomic.write_text(stems.markdown_path("manual", self.DOI), "live")
 
-        manual.refile_traded_stems(
+        imports.refile_traded_stems(
             "pmid:20079334", self.DOI, normalize=openalex.normalize_pmid, prefix="pmid:"
         )
         assert stems.markdown_path("manual", self.DOI).read_text() == "live"
@@ -391,7 +391,7 @@ class TestRefileTradedStems:
         monkeypatch.setattr("pathlib.Path.rename", boom)
 
         assert (
-            manual.refile_traded_stems(
+            imports.refile_traded_stems(
                 "pmid:20079334", self.DOI, normalize=openalex.normalize_pmid, prefix="pmid:"
             )
             == 0
@@ -415,9 +415,9 @@ class TestMigrateAclStems:
     def test_refiles_onto_the_anthology_id(self, namespace, stem, key):
         _seed_pair(namespace, stem, text="acl", raw_stem=True)
 
-        assert manual.migrate_acl_stems() == 2
+        assert imports.migrate_acl_stems() == 2
 
-        target = manual.resolve_target(key)
+        target = routing.resolve_target(key)
         assert target["pdf_path"].read_text() == "acl"
         assert stems.markdown_path("acl_anthology", key).read_text() == "acl"
         assert not stems.markdown_path_for_stem(namespace, stem).exists()
@@ -427,19 +427,19 @@ class TestMigrateAclStems:
         _seed_pair("manual", "10.1038_nature12373", text="acl", raw_stem=True)
         _seed_pair("manual", "my-paper", text="acl", raw_stem=True)
 
-        assert manual.migrate_acl_stems() == 0
+        assert imports.migrate_acl_stems() == 0
 
     def test_is_idempotent(self):
         _seed_pair("acl_anthology", "10.18653_v1_p16-1160", text="acl", raw_stem=True)
 
-        assert manual.migrate_acl_stems() == 2
-        assert manual.migrate_acl_stems() == 0
+        assert imports.migrate_acl_stems() == 2
+        assert imports.migrate_acl_stems() == 0
 
     def test_never_overwrites_an_existing_target(self):
         _seed_pair("acl_anthology", "P16-1160", text="current", raw_stem=True)
         _seed_pair("acl_anthology", "10.18653_v1_p16-1160", text="legacy", raw_stem=True)
 
-        assert manual.migrate_acl_stems() == 0
+        assert imports.migrate_acl_stems() == 0
         assert stems.markdown_path("acl_anthology", "P16-1160").read_text() == "current"
 
     def test_skips_in_flight_temp_files(self):
@@ -447,17 +447,17 @@ class TestMigrateAclStems:
         pdfs.mkdir(parents=True)
         (pdfs / "10.18653_v1_p16-1160.pdf.tmp").write_text("partial")
 
-        assert manual.migrate_acl_stems() == 0
+        assert imports.migrate_acl_stems() == 0
 
     def test_empty_cache_is_a_no_op(self):
-        assert manual.migrate_acl_stems() == 0
+        assert imports.migrate_acl_stems() == 0
 
     def test_a_refiled_markdown_keeps_its_imported_marker(self):
         legacy = "10.18653/v1/p16-1160"
         md_path = stems.markdown_path("acl_anthology", legacy)
         papers.store_markdown_and_index("acl_anthology", legacy, md_path, "# T", "imported")
 
-        manual.migrate_acl_stems()
+        imports.migrate_acl_stems()
 
         assert papers.recorded_conversion_mode("acl_anthology", "P16-1160") == "imported"
         assert papers.recorded_conversion_mode("acl_anthology", legacy) is None
@@ -470,10 +470,10 @@ class TestRefileHostedDoiStems:
         doi = "10.1162/tacl.a.63"
         _seed_pair("manual", doi, text="hosted")
 
-        assert manual.refile_hosted_doi_stems(doi, "2026.tacl-1.1") == 2
+        assert imports.refile_hosted_doi_stems(doi, "2026.tacl-1.1") == 2
 
-        assert manual.resolve_target("2026.tacl-1.1")["pdf_path"].read_text() == "hosted"
-        assert not manual.resolve_target(doi)["pdf_path"].exists()
+        assert routing.resolve_target("2026.tacl-1.1")["pdf_path"].read_text() == "hosted"
+        assert not routing.resolve_target(doi)["pdf_path"].exists()
 
     def test_nothing_to_move_is_a_no_op(self):
-        assert manual.refile_hosted_doi_stems("10.1162/tacl.a.63", "2026.tacl-1.1") == 0
+        assert imports.refile_hosted_doi_stems("10.1162/tacl.a.63", "2026.tacl-1.1") == 0

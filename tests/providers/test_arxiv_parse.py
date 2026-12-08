@@ -189,7 +189,7 @@ class TestSpellingsThatMissedTheRouter:
     """Regression: each of these normalized to itself, so `is_arxiv_id` said no.
 
     A rejected spelling does not merely fail to fetch — it is not an arXiv
-    *shape*, so `manual.resolve_target` files the paper under `manual` and the
+    *shape*, so `routing.resolve_target` files the paper under `manual` and the
     same paper caches, downloads and converts a second time.
     """
 
@@ -210,11 +210,11 @@ class TestSpellingsThatMissedTheRouter:
         ],
     )
     def test_it_normalizes_to_the_bare_id(self, spelling: str) -> None:
-        from academic_tools_mcp import manual
+        from academic_tools_mcp import routing
 
         assert arxiv_parse.canonical_arxiv_id(spelling) == "2301.00001"
         assert arxiv_parse.is_arxiv_id(spelling)
-        assert manual.resolve_target(spelling)["namespace"] == arxiv.NAMESPACE
+        assert routing.resolve_target(spelling)["namespace"] == arxiv.NAMESPACE
 
     def test_an_old_style_id_survives_the_doi_form(self) -> None:
         assert arxiv_parse.normalize_arxiv_id("10.48550/arXiv.hep-th/9901001") == "hep-th/9901001"

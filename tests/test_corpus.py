@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 
-from academic_tools_mcp import corpus, manual, papers, server
+from academic_tools_mcp import corpus, papers, routing, server
 from academic_tools_mcp.store import cache, stems
 from tests.helpers.conversion_fakes import seed_markdown
 
@@ -360,7 +360,7 @@ class TestFilenameToCanonical:
         shape asserted against a namespace the router never assigns is a green
         test over a dead branch.
         """
-        target = manual.resolve_target(identifier)
+        target = routing.resolve_target(identifier)
         stem = stems.safe_stem(target["canonical"])
         assert corpus._filename_to_canonical(target["namespace"], stem) == (target["canonical"])
 

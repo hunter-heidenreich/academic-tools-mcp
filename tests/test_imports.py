@@ -3,155 +3,10 @@ import os
 
 import pytest
 
-from academic_tools_mcp import manual
+from academic_tools_mcp import imports, routing
 from academic_tools_mcp.store import atomic, stems
 from tests.helpers.checksums import markdown_checksum
 from tests.helpers.conversion_fakes import c_ctype_locale as _c_ctype_locale
-
-# ---------------------------------------------------------------------------
-# PDF filename
-# ---------------------------------------------------------------------------
-
-
-class TestPdfFilename:
-    def test_doi_slashes_replaced(self):
-        assert (
-            stems.pdf_path(manual.NAMESPACE, "10.1038/s41586-024-00001-1").name
-            == "10.1038_s41586-024-00001-1.pdf"
-        )
-
-    def test_colons_replaced(self):
-        assert stems.pdf_path(manual.NAMESPACE, "some:label").name == "some%3Alabel.pdf"
-
-    def test_space_and_underscore_do_not_collide(self):
-        # Regression: both used to become "a_b.pdf", so importing "a b" after
-        # "a_b" silently replaced the other paper's cached PDF.
-        assert (
-            stems.pdf_path(manual.NAMESPACE, "a b").name
-            != stems.pdf_path(manual.NAMESPACE, "a_b").name
-        )
-
-    def test_freeform(self):
-        assert stems.pdf_path(manual.NAMESPACE, "my-paper").name == "my-paper.pdf"
-
-    def test_strips_shell_metacharacters(self):
-        # The filename is fed to the converter subprocess, so an exotic
-        # identifier must not carry shell metacharacters into the name.
-        name = stems.pdf_path(manual.NAMESPACE, 'x"$(touch pwned)`id`;rm /|y').name
-        assert name.endswith(".pdf")
-        for bad in ('"', "$", "(", ")", "`", ";", "|", " ", "/"):
-            assert bad not in name
-
-
-# ---------------------------------------------------------------------------
-# Provider routing
-# ---------------------------------------------------------------------------
-
-
-class TestResolveTarget:
-    def test_arxiv_new_style(self):
-        target = manual.resolve_target("2301.00001")
-        assert target["namespace"] == "arxiv"
-        assert target["canonical"] == "2301.00001"
-
-    def test_arxiv_with_version(self):
-        # The version is part of identity: an imported v2 must not land on
-        # top of a cached v1 (or be served in its place).
-        target = manual.resolve_target("2301.00001v2")
-        assert target["namespace"] == "arxiv"
-        assert target["canonical"] == "2301.00001v2"
-
-    def test_arxiv_versions_get_distinct_targets(self):
-        v1 = manual.resolve_target("2301.00001v1")
-        v2 = manual.resolve_target("2301.00001v2")
-        assert v1["canonical"] != v2["canonical"]
-        assert v1["pdf_path"] != v2["pdf_path"]
-
-    def test_arxiv_old_style(self):
-        target = manual.resolve_target("hep-th/9901001")
-        assert target["namespace"] == "arxiv"
-        assert target["canonical"] == "hep-th/9901001"
-
-    def test_arxiv_url(self):
-        target = manual.resolve_target("https://arxiv.org/abs/2301.00001v2")
-        assert target["namespace"] == "arxiv"
-        assert target["canonical"] == "2301.00001v2"
-
-    def test_biorxiv_doi(self):
-        target = manual.resolve_target("10.1101/2024.01.01.573838")
-        assert target["namespace"] == "biorxiv"
-        assert target["canonical"] == "10.1101/2024.01.01.573838"
-
-    def test_biorxiv_url(self):
-        target = manual.resolve_target("https://doi.org/10.1101/2024.01.01.573838")
-        assert target["namespace"] == "biorxiv"
-
-    def test_acl_doi(self):
-        target = manual.resolve_target("10.18653/v1/2023.acl-long.1")
-        assert target["namespace"] == "acl_anthology"
-
-    def test_acl_doi_url(self):
-        target = manual.resolve_target("https://doi.org/10.18653/v1/2023.acl-long.1")
-        assert target["namespace"] == "acl_anthology"
-
-    def test_generic_doi_falls_back_to_manual(self):
-        target = manual.resolve_target("10.1038/s41586-024-00001-1")
-        assert target["namespace"] == "manual"
-
-    def test_freeform_falls_back_to_manual(self):
-        target = manual.resolve_target("my-paper-2024")
-        assert target["namespace"] == "manual"
-
-
-class TestResolveMetadataSource:
-    def test_arxiv_new_style(self):
-        assert manual.resolve_metadata_source("2301.00001") == "arxiv"
-
-    def test_arxiv_with_version(self):
-        assert manual.resolve_metadata_source("2301.00001v2") == "arxiv"
-
-    def test_arxiv_old_style(self):
-        assert manual.resolve_metadata_source("hep-th/9901001") == "arxiv"
-
-    def test_arxiv_url(self):
-        assert manual.resolve_metadata_source("https://arxiv.org/abs/2301.00001") == "arxiv"
-
-    def test_biorxiv_doi(self):
-        assert manual.resolve_metadata_source("10.1101/2024.01.01.573838") == "biorxiv"
-
-    def test_biorxiv_url(self):
-        assert (
-            manual.resolve_metadata_source("https://doi.org/10.1101/2024.01.01.573838") == "biorxiv"
-        )
-
-    @pytest.mark.parametrize(
-        "identifier",
-        ["10.18653/v1/2023.acl-long.1", "W04-1013", "https://aclanthology.org/P16-1160/"],
-    )
-    def test_acl_identifiers_route_to_the_anthology(self, identifier):
-        assert manual.resolve_metadata_source(identifier) == "acl_anthology"
-
-    def test_an_acl_volume_doi_routes_to_openalex(self):
-        assert manual.resolve_metadata_source("10.18653/v1/W17-47") == "openalex"
-
-    def test_generic_publisher_doi_routes_to_openalex(self):
-        assert manual.resolve_metadata_source("10.1038/s41586-024-00001-1") == "openalex"
-
-    def test_doi_url_routes_to_openalex(self):
-        assert (
-            manual.resolve_metadata_source("https://doi.org/10.1038/s41586-024-00001-1")
-            == "openalex"
-        )
-
-    def test_doi_prefix_routes_to_openalex(self):
-        assert manual.resolve_metadata_source("doi:10.1038/s41586-024-00001-1") == "openalex"
-
-    def test_freeform_label_returns_none(self):
-        assert manual.resolve_metadata_source("my-paper-2024") is None
-
-    def test_empty_string_returns_none(self):
-        assert manual.resolve_metadata_source("") is None
-
 
 # ---------------------------------------------------------------------------
 # Local import
@@ -160,12 +15,12 @@ class TestResolveMetadataSource:
 
 class TestImportLocalPdf:
     def test_file_not_found(self):
-        result = manual.import_local_pdf("/nonexistent/path.pdf", "test-id")
+        result = imports.import_local_pdf("/nonexistent/path.pdf", "test-id")
         assert "error" in result
         assert "not found" in result["error"].lower()
 
     def test_directory_not_file(self, tmp_path):
-        result = manual.import_local_pdf(str(tmp_path), "test-id")
+        result = imports.import_local_pdf(str(tmp_path), "test-id")
         assert "error" in result
         assert "not a file" in result["error"].lower()
 
@@ -178,7 +33,7 @@ class TestImportLocalPdf:
         import uuid
 
         ident = f"10.1038/test-import-{uuid.uuid4().hex[:8]}"
-        result = manual.import_local_pdf(str(pdf), ident)
+        result = imports.import_local_pdf(str(pdf), ident)
         assert "error" not in result
         assert result["identifier"] == ident
         assert result["namespace"] == "manual"
@@ -199,7 +54,7 @@ class TestImportLocalPdf:
 
         monkeypatch.setattr(atomic, "copy", _full_disk)
 
-        result = manual.import_local_pdf(str(pdf), "10.1038/test-nospace")
+        result = imports.import_local_pdf(str(pdf), "10.1038/test-nospace")
 
         assert "error" in result
         assert "Could not copy" in result["error"]
@@ -213,13 +68,13 @@ class TestImportLocalPdf:
         import uuid
 
         ident = f"10.1038/test-cached-{uuid.uuid4().hex[:8]}"
-        manual.import_local_pdf(str(pdf), ident)
-        result = manual.import_local_pdf(str(pdf), ident)
+        imports.import_local_pdf(str(pdf), ident)
+        result = imports.import_local_pdf(str(pdf), ident)
         assert result["cached"] is True
 
     def test_tilde_expansion(self, tmp_path, monkeypatch):
         # Ensure expanduser works (just test that it doesn't crash on ~)
-        result = manual.import_local_pdf("~/nonexistent-paper-12345.pdf", "test")
+        result = imports.import_local_pdf("~/nonexistent-paper-12345.pdf", "test")
         assert "error" in result
 
     def test_arxiv_routes_to_arxiv_namespace(self, tmp_path):
@@ -229,7 +84,7 @@ class TestImportLocalPdf:
         import uuid
 
         ident = f"2301.{uuid.uuid4().int % 100000:05d}"
-        result = manual.import_local_pdf(str(pdf), ident)
+        result = imports.import_local_pdf(str(pdf), ident)
         assert "error" not in result
         assert result["namespace"] == "arxiv"
         assert "arxiv" in result["path"]
@@ -241,7 +96,7 @@ class TestImportLocalPdf:
         import uuid
 
         ident = f"10.1101/2024.01.01.{uuid.uuid4().hex[:6]}"
-        result = manual.import_local_pdf(str(pdf), ident)
+        result = imports.import_local_pdf(str(pdf), ident)
         assert "error" not in result
         assert result["namespace"] == "biorxiv"
         assert "biorxiv" in result["path"]
@@ -254,7 +109,7 @@ class TestImportLocalPdf:
         import uuid
 
         ident = f"10.1038/test-bogus-{uuid.uuid4().hex[:8]}"
-        result = manual.import_local_pdf(str(bogus), ident)
+        result = imports.import_local_pdf(str(bogus), ident)
         assert "error" in result
         assert "%PDF-" in result["error"]
 
@@ -265,7 +120,7 @@ class TestImportLocalPdf:
         import uuid
 
         ident = f"10.1038/test-empty-{uuid.uuid4().hex[:8]}"
-        result = manual.import_local_pdf(str(empty), ident)
+        result = imports.import_local_pdf(str(empty), ident)
         assert "error" in result
         assert "%PDF-" in result["error"]
 
@@ -277,12 +132,12 @@ class TestImportLocalPdf:
 
 class TestImportMarkdown:
     def test_file_not_found(self):
-        result = manual.import_markdown("/nonexistent/paper.md", "test-id")
+        result = imports.import_markdown("/nonexistent/paper.md", "test-id")
         assert "error" in result
         assert "not found" in result["error"].lower()
 
     def test_directory_not_file(self, tmp_path):
-        result = manual.import_markdown(str(tmp_path), "test-id")
+        result = imports.import_markdown(str(tmp_path), "test-id")
         assert "error" in result
         assert "not a file" in result["error"].lower()
 
@@ -293,7 +148,7 @@ class TestImportMarkdown:
         import uuid
 
         ident = f"10.1038/test-md-{uuid.uuid4().hex[:8]}"
-        result = manual.import_markdown(str(md), ident)
+        result = imports.import_markdown(str(md), ident)
         assert "error" not in result
         assert result["identifier"] == ident
         assert result["namespace"] == "manual"
@@ -309,8 +164,8 @@ class TestImportMarkdown:
         import uuid
 
         ident = f"10.1038/test-md-cached-{uuid.uuid4().hex[:8]}"
-        manual.import_markdown(str(md), ident)
-        result = manual.import_markdown(str(md), ident)
+        imports.import_markdown(str(md), ident)
+        result = imports.import_markdown(str(md), ident)
         assert result["cached"] is True
 
     def test_sections_available_immediately(self, tmp_path):
@@ -323,10 +178,10 @@ class TestImportMarkdown:
         from academic_tools_mcp.store import cache
 
         ident = f"10.1038/test-md-sections-{uuid.uuid4().hex[:8]}"
-        result = manual.import_markdown(str(md), ident)
+        result = imports.import_markdown(str(md), ident)
 
         namespace = result["namespace"]
-        target = manual.resolve_target(ident)
+        target = routing.resolve_target(ident)
         canonical = target["canonical"]
         cached = cache.get(namespace, "sections", stems.sections_key(canonical))
         assert cached is not None
@@ -343,10 +198,10 @@ class TestImportMarkdown:
         from academic_tools_mcp.store import cache
 
         ident = f"10.1038/test-md-checksum-{uuid.uuid4().hex[:8]}"
-        result = manual.import_markdown(str(md), ident)
+        result = imports.import_markdown(str(md), ident)
 
         namespace = result["namespace"]
-        canonical = manual.resolve_target(ident)["canonical"]
+        canonical = routing.resolve_target(ident)["canonical"]
         cached = cache.get(namespace, "sections", stems.sections_key(canonical))
         assert cached is not None
         # Checksum present and matches the markdown actually written to cache.
@@ -366,9 +221,9 @@ class TestImportMarkdown:
         from academic_tools_mcp.store import cache
 
         ident = f"10.1038/test-md-keys-{uuid.uuid4().hex[:8]}"
-        result = manual.import_markdown(str(md), ident)
+        result = imports.import_markdown(str(md), ident)
 
-        canonical = manual.resolve_target(ident)["canonical"]
+        canonical = routing.resolve_target(ident)["canonical"]
         cached = cache.get(result["namespace"], "sections", stems.sections_key(canonical))
         assert set(cached) == {
             "sections",
@@ -397,7 +252,7 @@ class TestImportMarkdown:
         from academic_tools_mcp import server
 
         ident = f"headingless-{uuid.uuid4().hex[:8]}"
-        assert "error" not in manual.import_markdown(str(md), ident)
+        assert "error" not in imports.import_markdown(str(md), ident)
 
         result = await server.get_paper_sections(ident)
 
@@ -415,9 +270,9 @@ class TestImportMarkdown:
         import uuid
 
         ident = f"10.1038/test-md-verbatim-{uuid.uuid4().hex[:8]}"
-        result = manual.import_markdown(str(md), ident)
+        result = imports.import_markdown(str(md), ident)
 
-        canonical = manual.resolve_target(ident)["canonical"]
+        canonical = routing.resolve_target(ident)["canonical"]
         md_path = stems.markdown_path(result["namespace"], canonical)
         assert md_path.read_text(encoding="utf-8") == body
 
@@ -428,7 +283,7 @@ class TestImportMarkdown:
         import uuid
 
         ident = f"2301.{uuid.uuid4().int % 100000:05d}"
-        result = manual.import_markdown(str(md), ident)
+        result = imports.import_markdown(str(md), ident)
         assert "error" not in result
         assert result["namespace"] == "arxiv"
         assert "arxiv" in result["markdown_path"]
@@ -441,7 +296,7 @@ class TestImportMarkdown:
         import uuid
 
         ident = f"10.1038/test-utf8-{uuid.uuid4().hex[:8]}"
-        result = manual.import_markdown(str(bad), ident)
+        result = imports.import_markdown(str(bad), ident)
         assert "error" in result
         assert "UTF-8" in result["error"]
 
@@ -461,13 +316,13 @@ class TestImportForceRefresh:
         v2.write_bytes(b"%PDF-1.4 version TWO is strictly longer")
         ident = "10.1234/force-refresh-pdf"
 
-        first = manual.import_local_pdf(str(v1), ident)
+        first = imports.import_local_pdf(str(v1), ident)
         assert first["cached"] is False
         # A brand-new import has nothing to cascade.
         assert "cascaded_invalidated" not in first
 
         namespace = first["namespace"]
-        canonical = manual.resolve_target(ident)["canonical"]
+        canonical = routing.resolve_target(ident)["canonical"]
 
         # Simulate a prior conversion: markdown + sections cache present.
         md_path = stems.markdown_path(namespace, canonical)
@@ -481,16 +336,16 @@ class TestImportForceRefresh:
         )
 
         # Without force_refresh, re-import is a cache hit and old bytes survive.
-        hit = manual.import_local_pdf(str(v2), ident)
+        hit = imports.import_local_pdf(str(v2), ident)
         assert hit["cached"] is True
-        assert manual.resolve_target(ident)["pdf_path"].read_bytes() == b"%PDF-1.4 version ONE"
+        assert routing.resolve_target(ident)["pdf_path"].read_bytes() == b"%PDF-1.4 version ONE"
 
         # With force_refresh, new bytes land and derived state is dropped.
-        refreshed = manual.import_local_pdf(str(v2), ident, force_refresh=True)
+        refreshed = imports.import_local_pdf(str(v2), ident, force_refresh=True)
         assert refreshed["cached"] is False
         assert refreshed["cascaded_invalidated"] == ["markdown", "sections"]
         assert (
-            manual.resolve_target(ident)["pdf_path"].read_bytes()
+            routing.resolve_target(ident)["pdf_path"].read_bytes()
             == b"%PDF-1.4 version TWO is strictly longer"
         )
         assert not md_path.exists()
@@ -505,21 +360,21 @@ class TestImportForceRefresh:
         md2.write_text("## Beta\n\nSecond.\n\n## Gamma\n\nThird.", encoding="utf-8")
         ident = "10.1234/force-refresh-md"
 
-        first = manual.import_markdown(str(md1), ident)
+        first = imports.import_markdown(str(md1), ident)
         assert first["cached"] is False
         assert [s["title"] for s in first["sections"]] == ["Alpha"]
 
         # Cache hit keeps v1.
-        hit = manual.import_markdown(str(md2), ident)
+        hit = imports.import_markdown(str(md2), ident)
         assert hit["cached"] is True
         assert [s["title"] for s in hit["sections"]] == ["Alpha"]
 
-        refreshed = manual.import_markdown(str(md2), ident, force_refresh=True)
+        refreshed = imports.import_markdown(str(md2), ident, force_refresh=True)
         assert refreshed["cached"] is False
         assert [s["title"] for s in refreshed["sections"]] == ["Beta", "Gamma"]
 
         namespace = refreshed["namespace"]
-        canonical = manual.resolve_target(ident)["canonical"]
+        canonical = routing.resolve_target(ident)["canonical"]
         md_path = stems.markdown_path(namespace, canonical)
         assert md_path.read_text(encoding="utf-8") == "## Beta\n\nSecond.\n\n## Gamma\n\nThird."
         cached = cache.get(namespace, "sections", stems.sections_key(canonical))
@@ -534,11 +389,11 @@ class TestImportAtomicityAndEncoding:
         pdf.write_bytes(b"%PDF-1.4 real content")
         ident = "10.1234/zero-byte"
 
-        dest = manual.resolve_target(ident)["pdf_path"]
+        dest = routing.resolve_target(ident)["pdf_path"]
         dest.parent.mkdir(parents=True, exist_ok=True)
         dest.write_bytes(b"")  # truncated/torn leftover from an interrupted import
 
-        result = manual.import_local_pdf(str(pdf), ident)
+        result = imports.import_local_pdf(str(pdf), ident)
         assert result["cached"] is False
         assert dest.read_bytes() == b"%PDF-1.4 real content"
 
@@ -554,7 +409,7 @@ class TestImportAtomicityAndEncoding:
         pdf.write_bytes(b"%PDF-1.4 real content")
         ident = "10.1234/unlink-race"
 
-        dest = manual.resolve_target(ident)["pdf_path"]
+        dest = routing.resolve_target(ident)["pdf_path"]
         dest.parent.mkdir(parents=True, exist_ok=True)
         dest.write_bytes(b"%PDF-1.4 already here")
 
@@ -575,7 +430,7 @@ class TestImportAtomicityAndEncoding:
 
         monkeypatch.setattr(Path, "stat", vanishing_stat)
 
-        result = manual.import_local_pdf(str(pdf), ident)
+        result = imports.import_local_pdf(str(pdf), ident)
 
         assert "error" not in result
         assert result["cached"] is False
@@ -592,7 +447,7 @@ class TestImportAtomicityAndEncoding:
         pdf = tmp_path / "real.pdf"
         pdf.write_bytes(b"%PDF-1.4 real content")
         ident = "10.1234/post-copy-race"
-        dest = manual.resolve_target(ident)["pdf_path"]
+        dest = routing.resolve_target(ident)["pdf_path"]
 
         real_stat = Path.stat
 
@@ -605,7 +460,7 @@ class TestImportAtomicityAndEncoding:
 
         monkeypatch.setattr(Path, "stat", vanishing_stat)
 
-        result = manual.import_local_pdf(str(pdf), ident)
+        result = imports.import_local_pdf(str(pdf), ident)
 
         assert "error" in result
         assert "file vanished" in result["error"]
@@ -616,14 +471,14 @@ class TestImportAtomicityAndEncoding:
         pdf = tmp_path / "p.pdf"
         pdf.write_bytes(b"%PDF-1.4 content")
         ident = "10.1234/atomic-copy"
-        dest = manual.resolve_target(ident)["pdf_path"]
+        dest = routing.resolve_target(ident)["pdf_path"]
 
         def boom(*_a, **_kw):
             raise OSError("copy interrupted")
 
         monkeypatch.setattr(shutil, "copyfileobj", boom)
 
-        result = manual.import_local_pdf(str(pdf), ident)
+        result = imports.import_local_pdf(str(pdf), ident)
         assert "error" in result
         assert not dest.exists(), "a failed copy left a torn canonical PDF"
         assert list(dest.parent.glob("*.tmp")) == []
@@ -635,16 +490,16 @@ class TestImportAtomicityAndEncoding:
         ident = "10.1234/non-ascii"
 
         with _c_ctype_locale():
-            first = manual.import_markdown(str(md), ident)
+            first = imports.import_markdown(str(md), ident)
             assert "error" not in first
             assert first["cached"] is False
             # Cached-branch re-read must also decode UTF-8 under the C locale.
-            second = manual.import_markdown(str(md), ident)
+            second = imports.import_markdown(str(md), ident)
             assert "error" not in second
             assert second["cached"] is True
 
         namespace = first["namespace"]
-        canonical = manual.resolve_target(ident)["canonical"]
+        canonical = routing.resolve_target(ident)["canonical"]
         md_path = stems.markdown_path(namespace, canonical)
         assert md_path.read_text(encoding="utf-8") == content
 
@@ -660,18 +515,18 @@ class TestImportPaperToolDoesNotBlockTheLoop:
         import asyncio
         import time
 
-        from academic_tools_mcp import manual as manual_mod, server
+        from academic_tools_mcp import imports, server
 
         pdf = tmp_path / "slow.pdf"
         pdf.write_bytes(b"%PDF-1.4 payload")
 
-        real_import = manual_mod.import_local_pdf
+        real_import = imports.import_local_pdf
 
         def slow_import(*args, **kwargs):
             time.sleep(0.20)  # blocking, as a large atomic copy is
             return real_import(*args, **kwargs)
 
-        monkeypatch.setattr(manual_mod, "import_local_pdf", slow_import)
+        monkeypatch.setattr(imports, "import_local_pdf", slow_import)
 
         stop = False
         worst_gap = 0.0
@@ -711,7 +566,7 @@ class TestImportPaperToolDoesNotBlockTheLoop:
         md = tmp_path / "paper.md"
         md.write_text("## Intro\n\nBody.\n", encoding="utf-8")
         ident = "10.1234/locked-import"
-        target = manual.resolve_target(ident)
+        target = routing.resolve_target(ident)
 
         lock = papers.sections_lock(target["namespace"], target["canonical"])
         await lock.acquire()
@@ -735,7 +590,7 @@ class TestImportPaperToolDoesNotBlockTheLoop:
         pdf = tmp_path / "paper.pdf"
         pdf.write_bytes(b"%PDF-1.4 body")
         ident = "10.1234/locked-pdf-import"
-        target = manual.resolve_target(ident)
+        target = routing.resolve_target(ident)
 
         lock = papers.sections_lock(target["namespace"], target["canonical"])
         await lock.acquire()
@@ -767,7 +622,7 @@ class TestImportPaperTool:
         refreshed = await server.import_paper(str(v2), ident, force_refresh=True)
         assert refreshed["cached"] is False
         assert refreshed["cascaded_invalidated"] == ["markdown", "sections"]
-        assert manual.resolve_target(ident)["pdf_path"].read_bytes() == b"%PDF-1.4 TWO is longer"
+        assert routing.resolve_target(ident)["pdf_path"].read_bytes() == b"%PDF-1.4 TWO is longer"
 
     @pytest.mark.asyncio
     async def test_markdown_force_refresh_slims_to_section_count(self, tmp_path):
@@ -804,7 +659,7 @@ class TestBlankIdentifier:
         pdf = tmp_path / "paper.pdf"
         pdf.write_bytes(b"%PDF-1.4 fake content")
 
-        result = manual.import_local_pdf(str(pdf), identifier)
+        result = imports.import_local_pdf(str(pdf), identifier)
 
         assert "Blank identifier" in result["error"]
 
@@ -813,7 +668,7 @@ class TestBlankIdentifier:
         md = tmp_path / "paper.md"
         md.write_text("## Intro\n\nHello.")
 
-        result = manual.import_markdown(str(md), identifier)
+        result = imports.import_markdown(str(md), identifier)
 
         assert "Blank identifier" in result["error"]
 
@@ -823,7 +678,7 @@ class TestBlankIdentifier:
         pdf = tmp_path / "paper.pdf"
         pdf.write_bytes(b"%PDF-1.4 fake content")
 
-        manual.import_local_pdf(str(pdf), "  ")
+        imports.import_local_pdf(str(pdf), "  ")
 
         assert not (cache.CACHE_ROOT / "manual" / "pdfs").exists()
 
@@ -846,7 +701,7 @@ class TestSourceAndCacheReadFailures:
 
         monkeypatch.setattr(Path, "open", refusing_open)
 
-        result = manual.import_local_pdf(str(pdf), "10.1038/unreadable-pdf")
+        result = imports.import_local_pdf(str(pdf), "10.1038/unreadable-pdf")
 
         assert "Could not read file" in result["error"]
 
@@ -865,7 +720,7 @@ class TestSourceAndCacheReadFailures:
 
         monkeypatch.setattr(Path, "read_text", refusing_read_text)
 
-        result = manual.import_markdown(str(md), "10.1038/unreadable-md")
+        result = imports.import_markdown(str(md), "10.1038/unreadable-md")
 
         assert "Could not read file" in result["error"]
 
@@ -875,12 +730,12 @@ class TestSourceAndCacheReadFailures:
         md = tmp_path / "paper.md"
         md.write_text("## Intro\n\nHello.")
         ident = "10.1038/corrupt-cache"
-        assert "error" not in manual.import_markdown(str(md), ident)
+        assert "error" not in imports.import_markdown(str(md), ident)
 
-        target = manual.resolve_target(ident)
+        target = routing.resolve_target(ident)
         stems.markdown_path(target["namespace"], target["canonical"]).write_bytes(b"\xff\xfe# T")
 
-        result = manual.import_markdown(str(md), ident)
+        result = imports.import_markdown(str(md), ident)
 
         assert "not valid UTF-8" in result["error"]
         assert "force_refresh=True" in result["error"]
@@ -891,9 +746,9 @@ class TestSourceAndCacheReadFailures:
         md = tmp_path / "paper.md"
         md.write_text("## Intro\n\nHello.")
         ident = "10.1038/unreadable-cache"
-        assert "error" not in manual.import_markdown(str(md), ident)
+        assert "error" not in imports.import_markdown(str(md), ident)
 
-        target = manual.resolve_target(ident)
+        target = routing.resolve_target(ident)
         cached_path = stems.markdown_path(target["namespace"], target["canonical"])
         real_read_text = Path.read_text
 
@@ -904,7 +759,7 @@ class TestSourceAndCacheReadFailures:
 
         monkeypatch.setattr(Path, "read_text", refusing_read_text)
 
-        result = manual.import_markdown(str(md), ident)
+        result = imports.import_markdown(str(md), ident)
 
         assert "Could not read cached markdown" in result["error"]
 
@@ -916,7 +771,7 @@ class TestResponseIdentifierIsTheCacheKey:
         pdf = tmp_path / "paper.pdf"
         pdf.write_bytes(b"%PDF-1.4 fake content")
 
-        result = manual.import_local_pdf(str(pdf), "arXiv:2301.00001v2")
+        result = imports.import_local_pdf(str(pdf), "arXiv:2301.00001v2")
 
         assert result["identifier"] == "2301.00001v2"
         assert result["namespace"] == "arxiv"
@@ -925,7 +780,7 @@ class TestResponseIdentifierIsTheCacheKey:
         md = tmp_path / "paper.md"
         md.write_text("## Intro\n\nHello.")
 
-        result = manual.import_markdown(str(md), "https://doi.org/10.1038/S41586-024-00002-2")
+        result = imports.import_markdown(str(md), "https://doi.org/10.1038/S41586-024-00002-2")
 
         assert result["identifier"] == "10.1038/s41586-024-00002-2"
 
@@ -933,8 +788,8 @@ class TestResponseIdentifierIsTheCacheKey:
         pdf = tmp_path / "paper.pdf"
         pdf.write_bytes(b"%PDF-1.4 fake content")
 
-        first = manual.import_local_pdf(str(pdf), "arXiv:2301.00002")
-        again = manual.import_local_pdf(str(pdf), first["identifier"])
+        first = imports.import_local_pdf(str(pdf), "arXiv:2301.00002")
+        again = imports.import_local_pdf(str(pdf), first["identifier"])
 
         assert again["cached"] is True
         assert again["identifier"] == first["identifier"]
@@ -953,8 +808,8 @@ class TestImportAllowedDirs:
 
         monkeypatch.setenv("IMPORT_ALLOWED_DIRS", str(allowed))
 
-        pdf_res = manual.import_local_pdf(str(pdf), "secret-pdf")
-        md_res = manual.import_markdown(str(md), "secret-md")
+        pdf_res = imports.import_local_pdf(str(pdf), "secret-pdf")
+        md_res = imports.import_markdown(str(md), "secret-md")
 
         assert "outside IMPORT_ALLOWED_DIRS" in pdf_res["error"]
         assert "outside IMPORT_ALLOWED_DIRS" in md_res["error"]
@@ -966,7 +821,7 @@ class TestImportAllowedDirs:
         allowed.mkdir()
         monkeypatch.setenv("IMPORT_ALLOWED_DIRS", str(allowed))
 
-        res = manual.import_local_pdf(str(tmp_path / "nope.pdf"), "nope")
+        res = imports.import_local_pdf(str(tmp_path / "nope.pdf"), "nope")
         assert "outside IMPORT_ALLOWED_DIRS" in res["error"]
 
     def test_blocks_symlink_escaping_allowed_dir(self, tmp_path, monkeypatch):
@@ -981,7 +836,7 @@ class TestImportAllowedDirs:
 
         monkeypatch.setenv("IMPORT_ALLOWED_DIRS", str(allowed))
 
-        res = manual.import_markdown(str(link), "escape")
+        res = imports.import_markdown(str(link), "escape")
         assert "outside IMPORT_ALLOWED_DIRS" in res["error"]
 
     def test_allows_files_inside_multiple_pathsep_dirs(self, tmp_path, monkeypatch):
@@ -996,8 +851,8 @@ class TestImportAllowedDirs:
 
         monkeypatch.setenv("IMPORT_ALLOWED_DIRS", f"{dir_a}{os.pathsep}{dir_b}")
 
-        pdf_res = manual.import_local_pdf(str(pdf), "ok-pdf")
-        md_res = manual.import_markdown(str(md), "ok-md")
+        pdf_res = imports.import_local_pdf(str(pdf), "ok-pdf")
+        md_res = imports.import_markdown(str(md), "ok-md")
 
         assert "error" not in pdf_res
         assert "error" not in md_res
