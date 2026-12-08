@@ -6,12 +6,19 @@ map back to ORIGINAL offsets, which ``original_span`` reads to slice a match
 out of the untransformed text.
 """
 
+import html
 import re
 import unicodedata
 
 # ASCII is NFKD-identity, non-combining and one-to-one under lower(), so such a
 # run maps to itself index-for-index and skips the loop — ~4x on a whole paper.
 _SEGMENT_RE = re.compile(r"[\x00-\x7f]+|[^\x00-\x7f]+")
+_MARKUP_TAG_RE = re.compile(r"<[^>]+>")
+
+
+def strip_markup(raw: str) -> str:
+    """Strip inline XML/HTML tags, decode entities, and collapse whitespace."""
+    return " ".join(html.unescape(_MARKUP_TAG_RE.sub(" ", raw)).split())
 
 
 def fold(text: str) -> str:

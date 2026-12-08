@@ -5,7 +5,6 @@ failures are worth a negative entry. Kept apart from the transport: what is wort
 caching is a policy question, not a wire one.
 """
 
-import copy
 from collections.abc import Awaitable, Callable
 from pathlib import Path
 from typing import Any
@@ -75,24 +74,20 @@ async def cached_download(
             return _decorate(hit)
         return cache.get_negative(namespace, entity, canonical)
 
-    if force_refresh:
-        cache.invalidate(namespace, entity, canonical)
-    else:
-        early = _short_circuit()
-        if early is not None:
-            return copy.deepcopy(early)
-
-    async def _runner() -> dict[str, Any]:
-        # A leader may have landed the file or a definitive failure while we
-        # waited. Skipped under force_refresh: the caller asked for fresh bytes.
-        if not force_refresh:
-            early = _short_circuit()
-            if early is not None:
-                return early
+    async def _fetch_and_record() -> dict[str, Any]:
         result = await fetch()
         if is_definitive_failure(result):
             cache.put_negative(namespace, entity, canonical, result, ttl_seconds=neg_ttl)
         return _decorate(result)
 
-    result = await single_flight.do(sf_key if sf_key is not None else canonical, _runner)
-    return copy.deepcopy(result)
+    return await cache.coalesce_cached(
+        single_flight=single_flight,
+        namespace=namespace,
+        entity=entity,
+        canonical=canonical,
+        short_circuit=_short_circuit,
+        fetch=_fetch_and_record,
+        force_refresh=force_refresh,
+        sf_key=sf_key,
+        recheck_on_refresh=False,
+    )

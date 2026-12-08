@@ -134,22 +134,23 @@ async def stream_to_file(
     A prefix read costs the connection — httpcore drops one left unread — which
     beats an unbounded buffer.
     """
+
+    def _err(message: str, *, retryable: bool = False, **extra: Any) -> dict[str, Any]:
+        return {"error": message, "retryable": retryable, **extra}
+
     max_bytes = resolve_max_pdf_bytes()
     written = 0
 
     try:
-        if not http.is_public_http_url(url):
-            raise httpx.InvalidURL(f"Disallowed non-public host in URL: {url}")
         if isinstance(client, httpx.AsyncClient):
             req_hooks = client.event_hooks.setdefault("request", [])
             if _require_public_url not in req_hooks:
                 req_hooks.append(_require_public_url)
+        elif not http.is_public_http_url(url):
+            raise httpx.InvalidURL(f"Disallowed non-public host in URL: {url}")
         async with slot_factory(), client.stream("GET", url, timeout=timeout) as response:
             if response.status_code == 404:
-                return {
-                    "error": (not_found_message or f"{provider_label}: PDF not found at {url}"),
-                    "retryable": False,
-                }
+                return _err(not_found_message or f"{provider_label}: PDF not found at {url}")
             # Not `>= 400`: a Location-less 3xx lands here, and sniffing one for
             # `%PDF-` would negative-cache a redirect as a landing page.
             if not 200 <= response.status_code < 300:
@@ -159,14 +160,11 @@ async def stream_to_file(
             if require_pdf:
                 content_type = response.headers.get("content-type", "")
                 if content_type.lower().lstrip().startswith(("text/html", "text/plain")):
-                    return {
-                        "error": (
-                            f"{provider_label}: {url} returned an HTML "
-                            f"page (Content-Type: {content_type}), not a "
-                            "PDF — likely a landing or paywall page."
-                        ),
-                        "retryable": False,
-                    }
+                    return _err(
+                        f"{provider_label}: {url} returned an HTML "
+                        f"page (Content-Type: {content_type}), not a "
+                        "PDF — likely a landing or paywall page."
+                    )
 
             checked_pdf = not require_pdf
             with atomic.staged_write(dest, mode="wb") as stage:
@@ -174,37 +172,29 @@ async def stream_to_file(
                     if not checked_pdf:
                         # First chunk suffices: ByteChunker shortens only the last.
                         if not artifact.has_pdf_magic(chunk):
-                            return {
-                                "error": (
-                                    f"{provider_label}: {url} did not "
-                                    "return a PDF (missing %PDF- header) "
-                                    "— likely a landing or paywall page."
-                                ),
-                                "retryable": False,
-                            }
+                            return _err(
+                                f"{provider_label}: {url} did not "
+                                "return a PDF (missing %PDF- header) "
+                                "— likely a landing or paywall page."
+                            )
                         checked_pdf = True
                     if max_bytes is not None and written + len(chunk) > max_bytes:
-                        return {
-                            "error": (
-                                f"{provider_label}: PDF exceeds "
-                                f"MAX_PDF_BYTES ({max_bytes} bytes). "
-                                "Increase MAX_PDF_BYTES or set it to "
-                                "'none' to disable the cap."
-                            ),
-                            "retryable": False,
-                            "max_bytes": max_bytes,
-                        }
+                        return _err(
+                            f"{provider_label}: PDF exceeds "
+                            f"MAX_PDF_BYTES ({max_bytes} bytes). "
+                            "Increase MAX_PDF_BYTES or set it to "
+                            "'none' to disable the cap.",
+                            max_bytes=max_bytes,
+                        )
                     stage.file.write(chunk)
                     written += len(chunk)
                 if written == 0:
                     # The %PDF- sniff can't catch this: with no chunks it never ran.
-                    return {
-                        "error": (
-                            f"{provider_label}: {url} returned an empty body "
-                            "(0 bytes) — nothing was cached."
-                        ),
-                        "retryable": True,
-                    }
+                    return _err(
+                        f"{provider_label}: {url} returned an empty body "
+                        "(0 bytes) — nothing was cached.",
+                        retryable=True,
+                    )
                 stage.commit()
         return {"path": str(dest), "size_bytes": written, "cached": False}
     except (httpx.InvalidURL, httpx.UnsupportedProtocol) as e:

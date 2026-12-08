@@ -1,11 +1,10 @@
 """The shared on-disk cache: atomic writes, TTLs, negative entries, single-flight."""
 
-import contextlib
 import copy
 import hashlib
 import json
 import time
-from collections.abc import Awaitable, Callable, Hashable
+from collections.abc import Awaitable, Callable, Hashable, Iterable
 from pathlib import Path
 from typing import Any
 
@@ -83,10 +82,13 @@ def _neg_path(namespace: str, entity: str, identifier: str) -> Path:
     return cache_dir(namespace, entity) / _NEG_SUBDIR / f"{_cache_key(identifier)}.json"
 
 
-def _unlink_quietly(path: Path) -> None:
-    """Best-effort unlink. FileNotFoundError is an OSError, so absent is fine."""
-    with contextlib.suppress(OSError):
+def _unlink_quietly(path: Path) -> bool:
+    """Best-effort unlink; returns True if the file was removed, False on OSError."""
+    try:
         path.unlink()
+    except OSError:
+        return False
+    return True
 
 
 def _read_entry(path: Path, *, max_age_seconds: float | None = None) -> dict[str, Any] | None:
@@ -266,6 +268,44 @@ def invalidate(namespace: str, entity: str, identifier: str) -> None:
     _unlink_quietly(_neg_path(namespace, entity, identifier))
 
 
+async def coalesce_cached(
+    *,
+    single_flight: singleflight.SingleFlight,
+    namespace: str,
+    entity: str,
+    canonical: str,
+    short_circuit: Callable[[], dict[str, Any] | None],
+    fetch: Callable[[], Awaitable[dict[str, Any]]],
+    force_refresh: bool = False,
+    sf_key: Hashable | None = None,
+    recheck_on_refresh: bool = True,
+    count_miss: bool = False,
+) -> dict[str, Any]:
+    """Run the shared cache-check → single-flight → re-check → fetch protocol.
+
+    Backs :func:`cached_lookup`, :func:`negative_cached_lookup`, and
+    ``download.protocol.cached_download``. Always returns an independent deep copy.
+    """
+    if force_refresh:
+        invalidate(namespace, entity, canonical)
+    else:
+        early = short_circuit()
+        if early is not None:
+            return copy.deepcopy(early)
+
+    async def _runner() -> dict[str, Any]:
+        if recheck_on_refresh or not force_refresh:
+            hit = short_circuit()
+            if hit is not None:
+                return hit
+        if count_miss:
+            stats.incr(namespace, "cache_misses")
+        return await fetch()
+
+    result = await single_flight.do(sf_key if sf_key is not None else canonical, _runner)
+    return copy.deepcopy(result)
+
+
 async def cached_lookup(
     *,
     single_flight: singleflight.SingleFlight,
@@ -279,26 +319,11 @@ async def cached_lookup(
 ) -> dict[str, Any]:
     """Run the shared cached-getter protocol around a provider's ``fetch``.
 
-    Every provider getter shares this shape; it lives here once so the ordering
-    can't drift:
-
+    Every provider getter shares this shape:
       1. ``force_refresh`` -> ``invalidate`` both halves, then always fetch.
       2. Otherwise short-circuit on a positive (TTL-aware) or negative hit.
       3. Coalesce concurrent callers for ``sf_key`` (default ``canonical``) via
          single-flight, re-checking **inside** the slot.
-
-    Only whoever runs the factory sees that re-check — plain followers await the
-    leader's future — so it pays off when a caller is promoted to leader after
-    the previous one was cancelled mid-write, and when concurrent forced
-    refreshes share a single fetch.
-
-    ``fetch`` is called only on a genuine miss and owns its own caching: ``put``,
-    ``put_negative`` with whatever TTL, or nothing at all for a transient error.
-    Provider quirks (bioRxiv's medRxiv fallback, arxiv's three not-found shapes)
-    live in that closure.
-
-    Each caller gets an independent deep copy — single-flight followers share the
-    leader's object, and the in-slot re-check hands the same dict to each.
     """
 
     def short_circuit() -> dict[str, Any] | None:
@@ -307,56 +332,108 @@ async def cached_lookup(
             return cached
         return get_negative(namespace, entity, canonical)
 
-    if force_refresh:
-        invalidate(namespace, entity, canonical)
-    else:
-        early = short_circuit()
-        if early is not None:
-            return early
+    return await coalesce_cached(
+        single_flight=single_flight,
+        namespace=namespace,
+        entity=entity,
+        canonical=canonical,
+        short_circuit=short_circuit,
+        fetch=fetch,
+        force_refresh=force_refresh,
+        sf_key=sf_key,
+        recheck_on_refresh=True,
+        count_miss=True,
+    )
 
-    async def _runner() -> dict[str, Any]:
-        hit = short_circuit()
-        if hit is not None:
-            return hit
-        stats.incr(namespace, "cache_misses")
-        return await fetch()
 
-    result = await single_flight.do(sf_key if sf_key is not None else canonical, _runner)
-    return copy.deepcopy(result)
+async def negative_cached_lookup(
+    *,
+    single_flight: singleflight.SingleFlight,
+    namespace: str,
+    entity: str,
+    canonical: str,
+    fetch: Callable[[], Awaitable[dict[str, Any]]],
+    force_refresh: bool = False,
+    sf_key: Hashable | None = None,
+) -> dict[str, Any]:
+    """Run the negative-only single-flight protocol for uncached positive payloads.
+
+    Used by markup getters (JATS, arXiv HTML) and collection fetches whose
+    positive result is not stored under ``(namespace, entity, canonical)``.
+    """
+    return await coalesce_cached(
+        single_flight=single_flight,
+        namespace=namespace,
+        entity=entity,
+        canonical=canonical,
+        short_circuit=lambda: get_negative(namespace, entity, canonical),
+        fetch=fetch,
+        force_refresh=force_refresh,
+        sf_key=sf_key,
+        recheck_on_refresh=False,
+        count_miss=False,
+    )
+
+
+def partition_batch(
+    namespace: str,
+    entity: str,
+    canonicals: Iterable[str],
+    *,
+    positive_ttl: float,
+    force_refresh: bool = False,
+    validate: Callable[[dict[str, Any]], bool] | None = None,
+) -> tuple[dict[str, dict[str, Any]], list[str]]:
+    """Split ``canonicals`` into cached hits (positive or negative) and misses.
+
+    Under ``force_refresh``, every key is invalidated and returned as a miss.
+    When ``validate`` is supplied, a positive entry failing it is treated as a miss.
+    """
+    resolved: dict[str, dict[str, Any]] = {}
+    misses: list[str] = []
+    for key in canonicals:
+        if force_refresh:
+            invalidate(namespace, entity, key)
+            misses.append(key)
+            continue
+        cached = get(namespace, entity, key, max_age_seconds=positive_ttl)
+        if cached is not None and (validate is None or validate(cached)):
+            resolved[key] = cached
+            continue
+        neg = get_negative(namespace, entity, key)
+        if neg is not None:
+            resolved[key] = neg
+            continue
+        misses.append(key)
+    return resolved, misses
+
+
+def _sweep_by_mtime(paths: Iterable[Path], cutoff: float, *, inclusive: bool) -> int:
+    """Unlink files in ``paths`` whose ``st_mtime`` is past ``cutoff``."""
+    removed = 0
+    for path in paths:
+        try:
+            mtime = path.stat().st_mtime
+            if (mtime > cutoff) if inclusive else (mtime >= cutoff):
+                continue
+            path.unlink()
+            removed += 1
+        except OSError:
+            continue
+    return removed
 
 
 def gc_orphan_tmp_files(*, max_age_seconds: float = _ORPHAN_TMP_AGE_SECONDS) -> int:
     """Sweep ``.cache/`` for stale ``*.tmp`` files left behind by killed writers.
 
-    Covers all three writers that land under the cache root — ``atomic.write_text``,
-    ``atomic.copy``, and ``streaming.stream_to_file``, whose orphans are whole
-    PDFs. A stranded temp is harmless (no read path looks at one) but nothing else
-    removes it, so the FastMCP lifespan calls this and each restart clears the
-    previous run's.
-
     Returns the number unlinked; idempotent. Skips files newer than
     ``max_age_seconds``, so a live writer is never raced; exactly that age is swept.
     """
-    cutoff = time.time() - max_age_seconds
-    removed = 0
-    for path in CACHE_ROOT.rglob("*.tmp"):
-        try:
-            if path.stat().st_mtime > cutoff:
-                continue
-            path.unlink()
-            removed += 1
-        except OSError:
-            # Concurrent unlink, permissions, a racing writer — all benign; the next sweep retries.
-            continue
-    return removed
+    return _sweep_by_mtime(CACHE_ROOT.rglob("*.tmp"), time.time() - max_age_seconds, inclusive=True)
 
 
 def gc_expired_negatives() -> int:
     """Sweep ``.cache/*/*/_neg/*.json`` and unlink expired or corrupt negative entries.
-
-    A negative entry expires by its stamped ``_expires_at`` instant; without a
-    startup sweep, a mistyped or once-404'd identifier that is never queried a
-    second time leaves its ``_neg/*.json`` file on disk indefinitely.
 
     Returns the number unlinked; idempotent.
     """
@@ -368,42 +445,24 @@ def gc_expired_negatives() -> int:
             if not path.exists():
                 removed += 1
             continue
-        if _is_expired_negative(entry, now):
-            _unlink_quietly(path)
-            if not path.exists():
-                removed += 1
+        if _is_expired_negative(entry, now) and _unlink_quietly(path):
+            removed += 1
     return removed
 
 
 def gc_expired_positives(*, max_age_seconds: float = _DEFAULT_POS_SWEEP_MAX_AGE_SECONDS) -> int:
     """Sweep ``.cache/*/*/*.json`` and unlink positive entries older than ``max_age_seconds``.
 
-    Positive entries expire by ``st_mtime`` on read, so a record that is fetched
-    once (or warmed by a search or collection parse) and never read again would
-    otherwise stay on disk forever. Checks ``st_mtime`` without parsing JSON so
-    startup stays fast across large caches, and skips unbounded entities
-    (``sections``, ``doi_index``).
-
+    Skips unbounded entities (``sections``, ``doi_index``) and private namespaces.
     Returns the number unlinked; idempotent. Matches :func:`get`'s boundary:
     an entry aged *strictly* more than ``max_age_seconds`` is swept; one at the
     exact age is kept.
     """
-    now = time.time()
-    removed = 0
-    for path in CACHE_ROOT.glob("*/*/*.json"):
-        entity = path.parent.name
-        namespace = path.parent.parent.name
-        if (
-            entity in _UNBOUNDED_JSON_ENTITIES
-            or entity == _NEG_SUBDIR
-            or namespace.startswith("__")
-        ):
-            continue
-        try:
-            if now - path.stat().st_mtime <= max_age_seconds:
-                continue
-            path.unlink()
-            removed += 1
-        except OSError:
-            continue
-    return removed
+    candidates = (
+        path
+        for path in CACHE_ROOT.glob("*/*/*.json")
+        if path.parent.name not in _UNBOUNDED_JSON_ENTITIES
+        and path.parent.name != _NEG_SUBDIR
+        and not path.parent.parent.name.startswith("__")
+    )
+    return _sweep_by_mtime(candidates, time.time() - max_age_seconds, inclusive=False)
