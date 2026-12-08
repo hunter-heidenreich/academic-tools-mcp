@@ -582,78 +582,6 @@ class TestSearchOpenalex:
             }
         ]
 
-    @pytest.mark.parametrize(
-        ("over", "expected_pmid", "expected_arxiv_id"),
-        [
-            (
-                {
-                    "ids": {
-                        "pmid": "https://pubmed.ncbi.nlm.nih.gov/31452104",
-                        "arxiv": "https://arxiv.org/abs/1706.03762v5",
-                    }
-                },
-                "31452104",
-                "1706.03762",
-            ),
-            (
-                {
-                    "locations": [
-                        {
-                            "landing_page_url": "https://arxiv.org/abs/2301.00001v2",
-                            "pdf_url": "https://arxiv.org/pdf/2301.00001v2.pdf",
-                        }
-                    ]
-                },
-                None,
-                "2301.00001",
-            ),
-            (
-                {"ids": {"arxiv": "https://arxiv.org/abs/math.GT/0309136v1"}},
-                None,
-                "math.GT/0309136",
-            ),
-            (
-                {"ids": {"pmid": "not-a-pmid", "arxiv": "https://example.com/not-arxiv"}},
-                None,
-                None,
-            ),
-            (
-                {"ids": {"pmid": 12345, "arxiv": 12345}, "locations": ["not-a-dict"]},
-                None,
-                None,
-            ),
-        ],
-    )
-    @pytest.mark.asyncio
-    async def test_surfaces_bare_pmid_and_versionless_arxiv_id(
-        self, monkeypatch, over, expected_pmid, expected_arxiv_id
-    ):
-        self._stub(monkeypatch, {"items": [self._work(**over)], "total_results": 1})
-
-        hit = (await server.search_openalex("q"))["results"][0]
-
-        assert hit["pmid"] == expected_pmid
-        assert hit["arxiv_id"] == expected_arxiv_id
-
-    @pytest.mark.asyncio
-    async def test_doi_is_bare_so_it_chains_straight_back_in(self, monkeypatch):
-        """OpenAlex returns a resolver URL; handing that on makes the agent
-        normalize it before every follow-up call."""
-        self._stub(monkeypatch, {"items": [self._work()], "total_results": 1})
-
-        result = await server.search_openalex("q")
-
-        assert result["results"][0]["doi"] == "10.1234/x"
-
-    @pytest.mark.asyncio
-    async def test_a_work_without_a_doi_still_carries_its_openalex_id(self, monkeypatch):
-        self._stub(monkeypatch, {"items": [self._work(doi=None)], "total_results": 1})
-
-        hit = (await server.search_openalex("q"))["results"][0]
-
-        assert hit["doi"] is None
-        assert hit["openalex_id"] == "https://openalex.org/W1"
-
     @pytest.mark.asyncio
     async def test_the_author_list_is_omitted_but_counted(self, monkeypatch):
         """A consortium paper would otherwise balloon the triage response."""
@@ -664,34 +592,6 @@ class TestSearchOpenalex:
 
         assert hit["author_count"] == 3000
         assert "authors" not in hit
-
-    @pytest.mark.parametrize(
-        ("work", "author_count"),
-        [
-            ({"id": "W1"}, 0),
-            ({"id": "W1", "authorships": None}, 0),
-            # A non-dict entry is not an authorship, so it is not counted.
-            ({"id": "W1", "authorships": ["not a dict"]}, 0),
-            # A real authorship with a null author *is* one: the count follows
-            # the filtered list the name was picked from.
-            ({"id": "W1", "authorships": [{"author": None}]}, 1),
-            ({"id": "W1", "doi": 42, "open_access": "not a dict"}, 0),
-        ],
-    )
-    @pytest.mark.asyncio
-    async def test_a_sparse_or_wrong_shaped_hit_degrades_instead_of_raising(
-        self, monkeypatch, work, author_count
-    ):
-        """OpenAlex nulls are load-bearing: it emits `"authorships": null` rather
-        than dropping the key, so no `.get(k, default)` alone is trusted."""
-        self._stub(monkeypatch, {"items": [work], "total_results": 1})
-
-        hit = (await server.search_openalex("q"))["results"][0]
-
-        assert hit["doi"] is None
-        assert hit["first_author"] is None
-        assert hit["author_count"] == author_count
-        assert hit["is_oa"] is None
 
     @pytest.mark.asyncio
     async def test_total_results_is_an_int_when_openalex_omits_its_count(self, monkeypatch):

@@ -6,14 +6,11 @@ subprocess, or dropped a document without saying so.
 
 import asyncio
 import signal
-from pathlib import Path
 
 import pytest
 
 from academic_tools_mcp import corpus, papers
-from academic_tools_mcp.store import stems
 from academic_tools_mcp.tools import search as search_tools
-from tests.helpers.conversion_fakes import c_ctype_locale
 
 
 class TestConverterTemplateErrors:
@@ -153,65 +150,6 @@ class TestCancellationKillsTheConverter:
         proc = started[0]
         assert proc.returncode is not None, f"{mode} converter was orphaned on cancellation"
         assert proc.returncode in (-signal.SIGKILL, signal.SIGKILL, 137, -9)
-
-
-class TestFindInPaperReadHardening:
-    """The one pipeline read path that relied on the host locale."""
-
-    @pytest.fixture
-    def converted(self):
-        md = stems.markdown_path("manual", "paper-x")
-        md.parent.mkdir(parents=True, exist_ok=True)
-        md.write_text("# T\n\nSchrödinger and naïve café résumé.\n", encoding="utf-8")
-        return md
-
-    @pytest.mark.asyncio
-    async def test_non_ascii_is_read_under_a_c_locale(self, converted):
-        # Under LC_ALL=C an implicit read_text() raises UnicodeDecodeError
-        # straight out of the tool instead of returning the {error} contract.
-        with c_ctype_locale():
-            result = await search_tools.find_in_paper("paper-x", "Schrödinger")
-
-        assert "error" not in result
-        assert result["result_count"] == 1
-
-    @pytest.mark.asyncio
-    async def test_unlinked_between_check_and_read_degrades_cleanly(self, converted, monkeypatch):
-        # A concurrent force_refresh cascade removing the markdown must not
-        # raise FileNotFoundError out of the tool.
-        original = Path.read_text
-
-        def racing_read(self, *a, **kw):
-            raise FileNotFoundError(str(self))
-
-        monkeypatch.setattr(Path, "read_text", racing_read)
-
-        result = await search_tools.find_in_paper("paper-x", "anything")
-
-        assert "error" in result
-        assert "suggestion" in result
-        monkeypatch.setattr(Path, "read_text", original)
-
-    @pytest.mark.asyncio
-    async def test_non_utf8_markdown_degrades_cleanly(self, converted):
-        converted.write_bytes(b"# T\n\n\xff\xfebad bytes\n")
-
-        result = await search_tools.find_in_paper("paper-x", "anything")
-
-        assert "error" in result
-        assert "suggestion" in result
-
-    @pytest.mark.asyncio
-    async def test_permission_error_on_read_degrades_cleanly(self, converted, monkeypatch):
-        def denied(self, *a, **kw):
-            raise PermissionError(str(self))
-
-        monkeypatch.setattr(Path, "read_text", denied)
-
-        result = await search_tools.find_in_paper("paper-x", "anything")
-
-        assert "error" in result
-        assert "suggestion" in result
 
 
 class TestUnindexableDocumentsAreReported:

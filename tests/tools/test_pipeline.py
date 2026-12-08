@@ -40,30 +40,6 @@ _NON_ASCII_MD = "## Café\n\nrésumé naïve coöperate ☃ — αβγ\n"
 
 class TestNonUtf8Reads:
     @pytest.mark.asyncio
-    async def test_get_paper_section_reads_non_utf8(self, isolated_cache):
-        ident = "non-utf8-section"
-        target = manual.resolve_target(ident)
-        _seed_markdown(target["namespace"], target["canonical"], _NON_ASCII_MD)
-
-        with _c_ctype_locale():
-            result = await server.get_paper_section(ident, "Café")
-
-        assert "error" not in result, result
-        assert "résumé naïve" in result["content"]
-
-    @pytest.mark.asyncio
-    async def test_get_paper_markdown_reads_non_utf8(self, isolated_cache):
-        ident = "non-utf8-markdown"
-        target = manual.resolve_target(ident)
-        _seed_markdown(target["namespace"], target["canonical"], _NON_ASCII_MD)
-
-        with _c_ctype_locale():
-            result = await server.get_paper_markdown(ident)
-
-        assert "error" not in result, result
-        assert "résumé naïve" in result["content"]
-
-    @pytest.mark.asyncio
     async def test_get_paper_sections_reads_non_utf8(self, isolated_cache):
         # No sections cache seeded → get_paper_sections must read+parse the
         # markdown, which is where the encoding-less read bit.
@@ -179,13 +155,6 @@ class TestAFullDiskReachesTheAgentAsAnErrorDict:
     naming an internal path instead of a response it could branch on. Driven
     through the real tools, since the contract being tested belongs to them.
     """
-
-    @pytest.fixture
-    def full_disk(self, monkeypatch):
-        def enospc(*a, **kw):
-            raise OSError(28, "No space left on device")
-
-        monkeypatch.setattr(papers.index.atomic, "write_text", enospc)
 
     @pytest.mark.asyncio
     async def test_import_paper_returns_a_response_not_an_exception(

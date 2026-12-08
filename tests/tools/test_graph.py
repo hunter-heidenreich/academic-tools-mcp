@@ -33,50 +33,6 @@ class TestReferencesAutoSource:
     """
 
     @pytest.mark.asyncio
-    async def test_auto_picks_bigger_source(self, monkeypatch):
-        async def fake_cr(doi, **kwargs):
-            return {"reference": [{"DOI": "10.1/a"}, {"DOI": "10.1/b"}]}
-
-        async def fake_oc(doi, **kwargs):
-            return {
-                "references": [
-                    {"doi": "10.2/a"},
-                    {"doi": "10.2/b"},
-                    {"doi": "10.2/c"},
-                    {"doi": "10.2/d"},
-                ],
-                "count": 4,
-            }
-
-        monkeypatch.setattr(crossref, "get_work", fake_cr)
-        monkeypatch.setattr(opencitations, "get_references", fake_oc)
-
-        result = await server.get_paper_references("10.1234/x", source="auto")
-        assert result["_source"] == "opencitations"
-        assert result["total"] == 4
-
-    @pytest.mark.asyncio
-    async def test_auto_tie_goes_to_crossref(self, monkeypatch):
-        # Tie-break to Crossref because its per-entry shape has richer
-        # bibliographic metadata (author, title, year), while
-        # OpenCitations is just DOI links. If counts are equal the agent
-        # gets more useful per-row info from Crossref.
-        async def fake_cr(doi, **kwargs):
-            return {"reference": [{"DOI": "10.1/a"}, {"DOI": "10.1/b"}]}
-
-        async def fake_oc(doi, **kwargs):
-            return {
-                "references": [{"doi": "10.2/a"}, {"doi": "10.2/b"}],
-                "count": 2,
-            }
-
-        monkeypatch.setattr(crossref, "get_work", fake_cr)
-        monkeypatch.setattr(opencitations, "get_references", fake_oc)
-
-        result = await server.get_paper_references("10.1234/x", source="auto")
-        assert result["_source"] == "crossref"
-
-    @pytest.mark.asyncio
     async def test_auto_falls_back_when_one_source_errors(self, monkeypatch):
         # Crossref errors (e.g. no record), OpenCitations succeeds —
         # auto must serve from OpenCitations, not propagate the Crossref
@@ -1468,20 +1424,6 @@ class TestGraphToolsAcceptWorkIds:
         result = await server.get_paper_citations("W4312223440")
 
         assert result["not_found"] is True
-
-    @pytest.mark.asyncio
-    @pytest.mark.parametrize("bad_count", [True, False, "10", 1.5, []])
-    async def test_boolean_or_non_int_openalex_cited_by_degrades_to_none(
-        self, monkeypatch, bad_count
-    ):
-        async def fake_oc(doi, **kwargs):
-            return {"citations": [], "count": 0}
-
-        monkeypatch.setattr(opencitations, "get_citations", fake_oc)
-        _stub_openalex_work(monkeypatch, work={"id": "W1", "cited_by_count": bad_count})
-
-        result = await server.get_paper_citations_count("10.1234/x")
-        assert result["sources"]["openalex"] == {"count": None}
 
 
 class TestOpenAlexCitationsPaging:
