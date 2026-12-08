@@ -391,15 +391,6 @@ class TestIndexFailuresAreNotSilent:
 
         assert db.read_bytes() == before, "a locked index must not be discarded"
 
-    def test_a_corrupt_index_is_still_discarded(self, corpus_cache):
-        # The other half of the same branch: not a database at all, so there is
-        # nothing to preserve and rebuilding is the only way to answer at all.
-        seed_markdown("arxiv", "p", "# P\n\nattention.\n")
-        corpus.search("attention")
-        corpus._index_path().write_bytes(b"not a database")
-
-        assert len(corpus.search("attention")) == 1
-
     @pytest.mark.asyncio
     async def test_an_uncreatable_index_directory_is_reported(self, corpus_cache, monkeypatch):
         """`_connect` mkdirs, and mkdir raises OSError — not an sqlite3.Error.

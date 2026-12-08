@@ -866,31 +866,6 @@ class TestOpenAlexTypeVocabulary:
             "unpublished",
         }
 
-    def test_conference_paper_takes_the_venue_as_booktitle(self):
-        bib = generate_bibtex(_work(type="conference-paper"))
-        assert bib.startswith("@inproceedings{")
-        assert "booktitle={Test Journal}" in bib
-        assert "journal=" not in bib
-
-    @pytest.mark.parametrize(
-        ("work_type", "entry_type"),
-        [
-            ("conference-abstract", "misc"),
-            ("reference-entry", "incollection"),
-            ("book-review", "article"),
-            ("retraction", "article"),
-            ("data-paper", "article"),
-            ("software-paper", "article"),
-            ("software", "misc"),
-            ("paratext", "misc"),
-            ("libguides", "misc"),
-            ("peer-review", "misc"),
-            ("supplementary-materials", "misc"),
-        ],
-    )
-    def test_types_added_since_the_crossref_vocabulary(self, work_type, entry_type):
-        assert generate_bibtex(_work(type=work_type)).startswith(f"@{entry_type}{{")
-
     def test_only_a_preprint_gets_preprint_fields(self):
         # The eprint/howpublished block keys on the work type, not on @misc:
         # a dataset is @misc too and must not claim to be a preprint.

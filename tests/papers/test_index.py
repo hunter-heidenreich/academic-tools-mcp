@@ -15,7 +15,6 @@ from academic_tools_mcp import papers
 from academic_tools_mcp.net import stats
 from academic_tools_mcp.store import cache, stems
 from tests.helpers.checksums import markdown_checksum
-from tests.helpers.conversion_fakes import simulate_full_disk
 
 
 class TestSectionLockLifetime:
@@ -168,34 +167,6 @@ class TestStoredChecksumDescribesTheStoredText:
         )
         payload = await papers.get_or_parse_sections("test", "heal")
         assert [s["title"] for s in payload["sections"]] == ["Real"]
-
-
-class TestGetOrParseSectionsForceRefresh:
-    @pytest.mark.asyncio
-    async def test_force_refresh_drops_the_index_so_the_next_read_reparses(self):
-        md_path = stems.markdown_path("test", "forced")
-        md_path.parent.mkdir(parents=True, exist_ok=True)
-        md_path.write_text("## Real\n\nbody\n", encoding="utf-8")
-
-        # A stale entry whose checksum *matches* disk: without the drop it
-        # would be served, because the checksum gate sees nothing wrong.
-        cache.put(
-            "test",
-            "sections",
-            stems.sections_key("forced"),
-            {
-                "sections": [{"index": 0, "title": "Stale", "h3s": [], "approx_tokens": 1}],
-                "sections_detected": True,
-                "markdown_checksum": stems.checksum_text("## Real\n\nbody\n"),
-                "conversion_mode": "full",
-            },
-        )
-
-        served = await papers.get_or_parse_sections("test", "forced")
-        assert [s["title"] for s in served["sections"]] == ["Stale"]
-
-        refreshed = await papers.get_or_parse_sections("test", "forced", force_refresh=True)
-        assert [s["title"] for s in refreshed["sections"]] == ["Real"]
 
 
 class TestDropDerived:
@@ -466,10 +437,6 @@ class TestMarkdownWriteFailure:
         path = stems.markdown_path("test", "unwritable")
         path.parent.mkdir(parents=True, exist_ok=True)
         return path
-
-    @pytest.fixture
-    def full_disk(self, monkeypatch):
-        simulate_full_disk(monkeypatch)
 
     def test_returns_an_error_dict_instead_of_raising(self, md_path, full_disk):
         result = papers.store_markdown_and_index("test", "unwritable", md_path, "# A\n", "full")

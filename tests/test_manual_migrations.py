@@ -11,18 +11,6 @@ from academic_tools_mcp.providers import openalex
 from academic_tools_mcp.store import atomic, cache, stems
 
 
-def _refile_pmid(raw_identifier: str, doi: str) -> int:
-    return manual.refile_traded_stems(
-        raw_identifier, doi, normalize=openalex.normalize_pmid, prefix="pmid:"
-    )
-
-
-def _refile_work_id(raw_identifier: str, doi: str) -> int:
-    return manual.refile_traded_stems(
-        raw_identifier, doi, normalize=openalex.normalize_work_id, prefix="openalex:"
-    )
-
-
 @pytest.fixture
 def orphans(tmp_path):
     """Empty ``manual/{pdfs,markdown}`` directories inside the isolated cache."""
@@ -275,66 +263,110 @@ class TestMigrateMisroutedArxiv:
         assert papers.recorded_conversion_mode("arxiv", canonical) == "imported"
 
 
-class TestRefilePmidStems:
-    """An import filed under a PMID spelling is re-filed onto the DOI stem.
+_TRADED_SPECS = [
+    pytest.param(
+        openalex.normalize_pmid,
+        "pmid:",
+        "pmid:20079334",
+        "20079334",
+        "https://pubmed.ncbi.nlm.nih.gov/20079334/",
+        id="pmid",
+    ),
+    pytest.param(
+        openalex.normalize_work_id,
+        "openalex:",
+        "openalex:W4312223440",
+        "W4312223440",
+        "https://openalex.org/W4312223440",
+        id="work_id",
+    ),
+    pytest.param(
+        openalex.normalize_pmcid,
+        "pmc:",
+        "pmc:PMC1762313",
+        "PMC1762313",
+        "https://pmc.ncbi.nlm.nih.gov/articles/PMC1762313/",
+        id="pmcid",
+    ),
+]
 
-    Lazy rather than a startup sweep: a PMID stem's destination is the paper's
-    DOI, which only a network lookup knows, so ``resolve_paper_identifier`` is
-    the one place that can name it. Moved for a spelling nothing but a PMID
-    writes, linked for a bare digit run a freeform label could have written.
-    """
+
+class TestRefileTradedStems:
+    """An import filed under a traded ID (PMID/PMCID/work ID) is re-filed onto the DOI stem."""
 
     DOI = "10.1234/example"
 
-    def test_a_prefixed_stem_is_moved_onto_the_doi_stem(self, orphans):
-        """``pmid:`` is a marker nothing but a PMID writes, so the move is safe."""
-        _seed_pair("manual", "pmid:20079334")
+    @pytest.mark.parametrize(("normalize", "prefix", "prefixed", "_bare", "_url"), _TRADED_SPECS)
+    def test_a_prefixed_stem_is_moved_onto_the_doi_stem(
+        self, orphans, normalize, prefix, prefixed, _bare, _url
+    ):
+        _seed_pair("manual", prefixed.lower())
 
-        assert _refile_pmid("pmid:20079334", self.DOI) == 2
-
+        assert (
+            manual.refile_traded_stems(prefixed, self.DOI, normalize=normalize, prefix=prefix) == 2
+        )
         assert stems.markdown_path("manual", self.DOI).read_text() == "orphan"
-        assert not stems.markdown_path("manual", "pmid:20079334").exists()
+        assert not stems.markdown_path("manual", prefixed.lower()).exists()
 
-    def test_a_bare_digit_stem_is_linked_so_a_label_reading_survives(self, orphans):
-        """A bare run could equally be a freeform label, so the original stays."""
-        _seed_pair("manual", "20079334")
+    @pytest.mark.parametrize(("normalize", "prefix", "_prefixed", "bare", "_url"), _TRADED_SPECS)
+    def test_a_bare_stem_is_re_filed(self, orphans, normalize, prefix, _prefixed, bare, _url):
+        _seed_pair("manual", bare.lower())
 
-        assert _refile_pmid("20079334", self.DOI) == 2
+        assert manual.refile_traded_stems(bare, self.DOI, normalize=normalize, prefix=prefix) == 2
 
-        source = stems.markdown_path("manual", "20079334")
+        source = stems.markdown_path("manual", bare.lower())
         target = stems.markdown_path("manual", self.DOI)
-        assert source.exists()
-        assert source.stat().st_ino == target.stat().st_ino
+        assert target.read_text() == "orphan"
+        if normalize(bare.lower()) == bare.lower():
+            # Ambiguous bare label (PMID / work ID): linked so a label reading survives.
+            assert source.exists()
+            assert source.stat().st_ino == target.stat().st_ino
+        else:
+            # Unambiguous PMCID: moved cleanly.
+            assert not source.exists()
 
-    def test_the_callers_own_url_spelling_is_re_filed(self, orphans):
-        """The URL forms are unbounded, so only the caller's spelling reaches one."""
-        url = "https://pubmed.ncbi.nlm.nih.gov/20079334/"
+    @pytest.mark.parametrize(("normalize", "prefix", "_prefixed", "_bare", "url"), _TRADED_SPECS)
+    def test_the_callers_own_url_spelling_is_re_filed(
+        self, orphans, normalize, prefix, _prefixed, _bare, url
+    ):
         _seed_pair("manual", url.lower())
 
-        assert _refile_pmid(url, self.DOI) == 2
+        assert manual.refile_traded_stems(url, self.DOI, normalize=normalize, prefix=prefix) == 2
         assert stems.markdown_path("manual", self.DOI).read_text() == "orphan"
 
-    def test_a_moved_markdown_carries_its_index_rather_than_re_deriving_it(self, orphans):
-        """``conversion_mode`` survives the re-key.
+    @pytest.mark.parametrize(("normalize", "prefix", "prefixed", "_bare", "_url"), _TRADED_SPECS)
+    def test_is_idempotent_and_routes_destination(
+        self, orphans, normalize, prefix, prefixed, _bare, _url
+    ):
+        _seed_pair("manual", prefixed.lower())
 
-        Re-deriving would reset it to null, and with it the ``"imported"``
-        marker that keeps an operator's own markdown out of the download
-        cascade.
-        """
+        assert (
+            manual.refile_traded_stems(
+                prefixed, "10.1101/2024.01.01.573000", normalize=normalize, prefix=prefix
+            )
+            == 2
+        )
+        assert (
+            manual.refile_traded_stems(
+                prefixed, "10.1101/2024.01.01.573000", normalize=normalize, prefix=prefix
+            )
+            == 0
+        )
+        assert stems.markdown_path("biorxiv", "10.1101/2024.01.01.573000").exists()
+
+    def test_a_moved_markdown_carries_its_index_rather_than_re_deriving_it(self, orphans):
         _seed_pair("manual", "pmid:20079334", text="# Intro\n\nbody\n")
-        cache.put(
+        papers.store_markdown_and_index(
             "manual",
-            "sections",
-            stems.sections_key("pmid:20079334"),
-            {
-                "sections": [],
-                "sections_detected": True,
-                "markdown_checksum": stems.checksum_text("# Intro\n\nbody\n"),
-                "conversion_mode": "imported",
-            },
+            "pmid:20079334",
+            stems.markdown_path("manual", "pmid:20079334"),
+            "# Intro\n\nbody\n",
+            "imported",
         )
 
-        _refile_pmid("pmid:20079334", self.DOI)
+        manual.refile_traded_stems(
+            "pmid:20079334", self.DOI, normalize=openalex.normalize_pmid, prefix="pmid:"
+        )
 
         moved = cache.get("manual", "sections", stems.sections_key(self.DOI))
         assert moved is not None
@@ -342,30 +374,15 @@ class TestRefilePmidStems:
         assert cache.get("manual", "sections", stems.sections_key("pmid:20079334")) is None
 
     def test_an_existing_doi_stem_is_never_overwritten(self, orphans):
-        """The destination is what every reader resolves to; the orphan is not."""
         _seed_pair("manual", "pmid:20079334")
         atomic.write_text(stems.markdown_path("manual", self.DOI), "live")
 
-        _refile_pmid("pmid:20079334", self.DOI)
-
+        manual.refile_traded_stems(
+            "pmid:20079334", self.DOI, normalize=openalex.normalize_pmid, prefix="pmid:"
+        )
         assert stems.markdown_path("manual", self.DOI).read_text() == "live"
 
-    def test_is_idempotent(self, orphans):
-        """A second resolve of the same PMID re-files nothing."""
-        _seed_pair("manual", "pmid:20079334")
-
-        assert _refile_pmid("pmid:20079334", self.DOI) == 2
-        assert _refile_pmid("pmid:20079334", self.DOI) == 0
-
-    def test_a_biorxiv_doi_re_files_into_the_biorxiv_namespace(self, orphans):
-        """The destination asks the router too — not every DOI lands in ``manual``."""
-        _seed_pair("manual", "pmid:20079334")
-
-        assert _refile_pmid("pmid:20079334", "10.1101/2024.01.01.573000") == 2
-        assert stems.markdown_path("biorxiv", "10.1101/2024.01.01.573000").exists()
-
     def test_a_failed_move_leaves_the_file_for_the_next_run(self, orphans, monkeypatch):
-        """A re-file that raises is a skip, never an exception out of a resolve."""
         _seed_pair("manual", "pmid:20079334")
 
         def boom(self, target):
@@ -373,7 +390,12 @@ class TestRefilePmidStems:
 
         monkeypatch.setattr("pathlib.Path.rename", boom)
 
-        assert _refile_pmid("pmid:20079334", self.DOI) == 0
+        assert (
+            manual.refile_traded_stems(
+                "pmid:20079334", self.DOI, normalize=openalex.normalize_pmid, prefix="pmid:"
+            )
+            == 0
+        )
         assert stems.markdown_path("manual", "pmid:20079334").exists()
 
 
@@ -455,53 +477,3 @@ class TestRefileHostedDoiStems:
 
     def test_nothing_to_move_is_a_no_op(self):
         assert manual.refile_hosted_doi_stems("10.1162/tacl.a.63", "2026.tacl-1.1") == 0
-
-
-class TestRefileWorkIdStems:
-    """A bare ``W…`` was a valid freeform import label before it resolved, so an
-    import under one would orphan the day the trade started. Same two tiers as the
-    PMID re-file: an explicit marker moves, a bare id links.
-    """
-
-    DOI = "10.1234/example"
-
-    def test_a_prefixed_stem_is_moved_onto_the_doi_stem(self, orphans):
-        _seed_pair("manual", "openalex:w4312223440")
-
-        assert _refile_work_id("openalex:W4312223440", self.DOI) == 2
-
-        assert stems.markdown_path("manual", self.DOI).read_text() == "orphan"
-        assert not stems.markdown_path("manual", "openalex:w4312223440").exists()
-
-    def test_a_bare_id_stem_is_linked_so_a_label_reading_survives(self, orphans):
-        _seed_pair("manual", "w4312223440")
-
-        assert _refile_work_id("W4312223440", self.DOI) == 2
-
-        source = stems.markdown_path("manual", "w4312223440")
-        target = stems.markdown_path("manual", self.DOI)
-        assert source.exists()
-        assert source.stat().st_ino == target.stat().st_ino
-
-    def test_the_callers_own_url_spelling_is_re_filed(self, orphans):
-        """The URL forms are unbounded, so only the caller's spelling reaches one."""
-        url = "https://openalex.org/W4312223440"
-        _seed_pair("manual", url.lower())
-
-        assert _refile_work_id(url, self.DOI) == 2
-        assert stems.markdown_path("manual", self.DOI).read_text() == "orphan"
-
-    def test_nothing_to_re_file_is_zero_not_an_error(self, orphans):
-        assert _refile_work_id("W4312223440", self.DOI) == 0
-
-    def test_it_is_idempotent(self, orphans):
-        _seed_pair("manual", "openalex:w4312223440")
-
-        assert _refile_work_id("openalex:W4312223440", self.DOI) == 2
-        assert _refile_work_id("openalex:W4312223440", self.DOI) == 0
-
-    def test_the_destination_asks_the_router_too(self, orphans):
-        """A bioRxiv DOI is bioRxiv's stem, not another ``manual`` one."""
-        _seed_pair("manual", "openalex:w4312223440")
-
-        assert _refile_work_id("openalex:W4312223440", "10.1101/2024.01.01.573000") == 2
