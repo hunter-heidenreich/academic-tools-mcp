@@ -724,6 +724,70 @@ def _store_doi_work(work: dict[str, Any], chunk_set: set[str]) -> tuple[str, dic
     return work_canonical, work
 
 
+async def _run_filter_batch(
+    identifiers: list[str],
+    *,
+    entity: str,
+    filter_key: str,
+    canonicalize: Callable[[str], str],
+    not_found_label: str,
+    store_work_item: Callable[[dict[str, Any], set[str]], tuple[str, dict[str, Any]] | None],
+    shape_re: re.Pattern[str] | None = None,
+    fallback_predicate: Callable[[str], bool] | None = None,
+    fallback_fetch: Callable[[str], Awaitable[dict[str, Any]]] | None = None,
+    force_refresh: bool = False,
+) -> dict[str, dict[str, Any]]:
+    """Shared batch orchestration: dedupe, partition cache, chunk, gather, and restore order."""
+    canonicals_in_order = list(dict.fromkeys(canonicalize(i) for i in identifiers))
+    out, misses = _partition_batch_cache(
+        entity,
+        canonicals_in_order,
+        force_refresh=force_refresh,
+        shape_re=shape_re,
+        not_found_label=not_found_label,
+    )
+
+    fallback_misses: list[str] = []
+    batch_misses: list[str] = []
+    if fallback_predicate is not None and fallback_fetch is not None:
+        for canonical in misses:
+            (fallback_misses if fallback_predicate(canonical) else batch_misses).append(canonical)
+    else:
+        batch_misses = misses
+
+    chunks = [
+        batch_misses[start : start + _BATCH_CHUNK_SIZE]
+        for start in range(0, len(batch_misses), _BATCH_CHUNK_SIZE)
+    ]
+
+    # The ``Throttle``, not this gather, bounds the real parallelism.
+    # ``return_exceptions=False`` is safe: every task converts its own failures already.
+    fallback_coros = (
+        [fallback_fetch(c) for c in fallback_misses] if fallback_fetch is not None else []
+    )
+    results = await asyncio.gather(
+        *fallback_coros,
+        *(
+            _fetch_filter_chunk(
+                chunk,
+                entity=entity,
+                filter_key=filter_key,
+                not_found_label=not_found_label,
+                store_work_item=store_work_item,
+                force_refresh=force_refresh,
+            )
+            for chunk in chunks
+        ),
+    )
+    for canonical, result in zip(fallback_misses, results[: len(fallback_misses)], strict=True):
+        out[canonical] = result
+    for chunk_out in results[len(fallback_misses) :]:
+        out.update(chunk_out)
+
+    # Input order, not resolution order; total by construction.
+    return {c: out[c] for c in canonicals_in_order}
+
+
 async def get_works_batch(
     dois: list[str],
     *,
@@ -738,54 +802,20 @@ async def get_works_batch(
     resolved work is written to the singleton cache, so a later ``get_work`` is
     a free hit. ``force_refresh=True`` drops cached entries first.
 
-    **Batching buys wall clock, not credits**: a `filter=` list costs 1 where the
-    singletons it replaces cost 0, but those singletons are paced ``_MIN_REQUEST_GAP``
-    apart, so a full chunk of them takes seconds where the one list call does not.
-
-    A transient failure contaminates its whole chunk: one HTTP failure doesn't
-    say which DOI the upstream meant to error on.
+    A DOI holding a filter metacharacter (``|`` or ``,``) falls back to
+    ``get_work``'s percent-encoded path endpoint.
     """
-    canonicals_in_order = list(dict.fromkeys(canonical_doi(d) for d in dois))
-    out, misses = _partition_batch_cache("works", canonicals_in_order, force_refresh=force_refresh)
-
-    # A DOI holding a filter metacharacter (``|`` = OR, ``,`` = AND) would corrupt the
-    # OR-joined query and silently shift which records resolve, so it goes through
-    # ``get_work``'s percent-encoded path endpoint instead.
-    safe_misses: list[str] = []
-    unsafe_misses: list[str] = []
-    for canonical in misses:
-        target = unsafe_misses if "|" in canonical or "," in canonical else safe_misses
-        target.append(canonical)
-
-    chunks = [
-        safe_misses[start : start + _BATCH_CHUNK_SIZE]
-        for start in range(0, len(safe_misses), _BATCH_CHUNK_SIZE)
-    ]
-
-    # The ``Throttle``, not this gather, bounds the real parallelism.
-    # ``return_exceptions=False`` is safe: every task converts its own failures already.
-    results = await asyncio.gather(
-        *(get_work(c, force_refresh=force_refresh) for c in unsafe_misses),
-        *(
-            _fetch_filter_chunk(
-                chunk,
-                entity="works",
-                filter_key="doi",
-                not_found_label="DOI",
-                store_work_item=_store_doi_work,
-                force_refresh=force_refresh,
-            )
-            for chunk in chunks
-        ),
+    return await _run_filter_batch(
+        dois,
+        entity="works",
+        filter_key="doi",
+        canonicalize=canonical_doi,
+        not_found_label="DOI",
+        store_work_item=_store_doi_work,
+        fallback_predicate=lambda c: "|" in c or "," in c,
+        fallback_fetch=lambda c: get_work(c, force_refresh=force_refresh),
+        force_refresh=force_refresh,
     )
-    for canonical, result in zip(unsafe_misses, results[: len(unsafe_misses)], strict=True):
-        out[canonical] = result
-    for chunk_out in results[len(unsafe_misses) :]:
-        out.update(chunk_out)
-
-    # Input order, not resolution order; total by construction — every canonical is a
-    # cache hit or lands in one fan-out branch.
-    return {c: out[c] for c in canonicals_in_order}
 
 
 async def _resolve_ids_batch(
@@ -800,19 +830,6 @@ async def _resolve_ids_batch(
     force_refresh: bool = False,
 ) -> dict[str, dict[str, Any]]:
     """Shared batch resolver for PMIDs, PMCIDs, and OpenAlex work IDs."""
-    canonicals_in_order = list(dict.fromkeys(canonicalize(i) for i in identifiers))
-    out, misses = _partition_batch_cache(
-        entity,
-        canonicals_in_order,
-        force_refresh=force_refresh,
-        shape_re=shape_re,
-        not_found_label=not_found_label,
-    )
-
-    chunks = [
-        misses[start : start + _BATCH_CHUNK_SIZE]
-        for start in range(0, len(misses), _BATCH_CHUNK_SIZE)
-    ]
 
     def _store_id_work(
         work: dict[str, Any], chunk_set: set[str]
@@ -832,23 +849,16 @@ async def _resolve_ids_batch(
         cache.put(NAMESPACE, entity, key, mapping)
         return key, mapping
 
-    results = await asyncio.gather(
-        *(
-            _fetch_filter_chunk(
-                chunk,
-                entity=entity,
-                filter_key=filter_key,
-                not_found_label=not_found_label,
-                store_work_item=_store_id_work,
-                force_refresh=force_refresh,
-            )
-            for chunk in chunks
-        )
+    return await _run_filter_batch(
+        identifiers,
+        entity=entity,
+        filter_key=filter_key,
+        canonicalize=canonicalize,
+        not_found_label=not_found_label,
+        store_work_item=_store_id_work,
+        shape_re=shape_re,
+        force_refresh=force_refresh,
     )
-    for chunk_out in results:
-        out.update(chunk_out)
-
-    return {c: out[c] for c in canonicals_in_order}
 
 
 async def resolve_pmids_batch(

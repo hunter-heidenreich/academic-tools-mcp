@@ -237,97 +237,49 @@ async def search(query: str, limit: int = 5) -> dict[str, Any]:
 # ---------------------------------------------------------------------------
 
 
-def _desktop_page_url(content_urls: Any) -> str:
-    """The desktop page URL from a summary's ``content_urls``, or ``""``.
-
-    ``Any``: a non-dict at either level degrades to ``""`` rather than raising
-    the ``AttributeError`` neither ``_PARSE_ERRORS`` nor ``HTTPX_ERRORS`` catches.
-    """
-    return as_str(as_dict(as_dict(content_urls).get("desktop")).get("page"))
-
-
-def _canonical_of(titles: Any) -> str:
-    """The redirect-resolved title from a summary's ``titles``, or ``""``.
-
-    ``Any``: ``_desktop_page_url``'s argument again — a non-dict degrades rather than
-    raising the ``AttributeError`` neither error tuple catches.
-    """
-    return as_str(as_dict(titles).get("canonical"))
-
-
 def _revision_of(data: Any) -> int | None:
     """A summary's ``revision`` as a number, or ``None``.
 
-    **The REST summary sends it as a string** — `"1366944922"`, beside a `pageid` that
-    is a real int — so an `isinstance(..., int)` test rejects every live response and
-    silently costs every permalink. `arxiv._total_results` reads its count the same way.
+    The REST summary sends it as a string (``"1366944922"``), beside an integer ``pageid``.
     """
     if not isinstance(data, dict):
         return None
-    revision = data.get("revision")
-    if isinstance(revision, bool):
-        return None
-    if isinstance(revision, int):
-        return revision
-    return int(revision) if isinstance(revision, str) and revision.isdecimal() else None
+    raw = data.get("revision")
+    if (num := as_int(raw)) is not None:
+        return num
+    return int(raw) if isinstance(raw, str) and raw.isdecimal() else None
 
 
 def _permalink(canonical: str, revision: int | None) -> str:
-    """The ``oldid`` URL naming the revision read, or ``""`` when either half is missing.
-
-    ``url`` tracks the live page, so it is not what a note can cite: the reader sees
-    whatever the article became, which for a contested topic is not what was read.
-    This is the only URL here that names a fixed text.
-    """
+    """The ``oldid`` URL naming the revision read, or ``""`` when either half is missing."""
     if not canonical or revision is None:
         return ""
     return f"{_INDEX_URL}?title={quote(canonical, safe='')}&oldid={revision}"
 
 
 def _summary_of(data: Any) -> dict[str, Any] | None:
-    """The slice of a REST summary ``get_summary`` returns, or ``None`` for a wrong shape.
-
-    ``Any``: a scalar body raises ``AttributeError``, caught by nothing — the call sits
-    outside ``_fetch``'s ``try``. ``title`` and ``type`` are required so an empty or
-    error-envelope 200 cannot positive-cache for the 30-day TTL.
-    """
+    """The slice of a REST summary ``get_summary`` returns, or ``None`` for a wrong shape."""
     if not isinstance(data, dict):
         return None
     title = data.get("title")
     page_type = data.get("type")
-    if (
-        not isinstance(title, str)
-        or not title.strip()
-        or not isinstance(page_type, str)
-        or not page_type.strip()
-    ):
+    if stripped_str(title) is None or stripped_str(page_type) is None:
         return None
-    canonical = _canonical_of(data.get("titles"))
+    canonical = as_str(as_dict(data.get("titles")).get("canonical"))
     revision = _revision_of(data)
-    description = data.get("description")
-    extract = data.get("extract")
-    timestamp = data.get("timestamp")
-    pageid = data.get("pageid")
-    wikibase_item = data.get("wikibase_item")
     return {
         "title": title,
-        # What the request resolved *to*: a redirect answers under the target's title.
         "canonical_title": canonical,
-        "description": str_or_none(description),
-        # A disambiguation page's extract is one candidate meaning in prose, and reads
-        # exactly like a real summary — "A transformer is a device that transfers
-        # electrical energy" for `Transformer`. Cited as the article's, it is wrong.
-        "extract": as_str(extract) if page_type == "standard" else "",
-        "url": _desktop_page_url(data.get("content_urls")),
+        "description": str_or_none(data.get("description")),
+        # A disambiguation page's extract is one candidate meaning in prose; don't cite it.
+        "extract": as_str(data.get("extract")) if page_type == "standard" else "",
+        "url": as_str(as_dict(as_dict(data.get("content_urls")).get("desktop")).get("page")),
         "permalink": _permalink(canonical, revision),
         "revision": revision,
-        "timestamp": str_or_none(timestamp),
+        "timestamp": str_or_none(data.get("timestamp")),
         "type": page_type,
-        "pageid": as_int(pageid),
-        # The Wikidata QID, and the reason this provider earns a place in a paper
-        # server: it is the join from an article to the ORCID and ROR that
-        # `get_author` and `get_institution` already take.
-        "wikibase_item": str_or_none(wikibase_item),
+        "pageid": as_int(data.get("pageid")),
+        "wikibase_item": str_or_none(data.get("wikibase_item")),
     }
 
 

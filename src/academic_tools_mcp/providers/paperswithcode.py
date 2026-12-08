@@ -140,9 +140,7 @@ def _is_scalar_metric(value: Any) -> bool:
         return True
     if isinstance(value, bool):
         return False
-    if isinstance(value, int):
-        return True
-    return isinstance(value, float) and math.isfinite(value)
+    return isinstance(value, int) or (isinstance(value, float) and math.isfinite(value))
 
 
 def _scalar_metrics(value: Any) -> dict[str, Any]:
@@ -309,13 +307,19 @@ def _page_of(data: Any) -> tuple[list[dict[str, Any]], int | None, int | None] |
     return rows, _int(data.get("count")), _int(data.get("next_page"))
 
 
-def _task_of(data: Any) -> dict[str, Any] | None:
+def _id_and_name(data: Any) -> tuple[dict[str, Any], str, str] | None:
     if not isinstance(data, dict):
         return None
-    task_id = _id(data.get("id"))
+    item_id = _id(data.get("id"))
     name = _str(data.get("name"))
-    if task_id is None or name is None:
+    return (data, item_id, name) if item_id is not None and name is not None else None
+
+
+def _task_of(data: Any) -> dict[str, Any] | None:
+    parsed = _id_and_name(data)
+    if parsed is None:
         return None
+    data, task_id, name = parsed
     trends = data.get("research_trends")
     return {
         "task_id": task_id,
@@ -339,12 +343,10 @@ def _task_of(data: Any) -> dict[str, Any] | None:
 
 
 def _dataset_of(data: Any) -> dict[str, Any] | None:
-    if not isinstance(data, dict):
+    parsed = _id_and_name(data)
+    if parsed is None:
         return None
-    dataset_id = _id(data.get("id"))
-    name = _str(data.get("name"))
-    if dataset_id is None or name is None:
-        return None
+    data, dataset_id, name = parsed
     introducing = _dict(data.get("introducing_paper"))
     return {
         "benchmark_id": dataset_id,
