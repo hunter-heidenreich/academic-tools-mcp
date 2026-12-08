@@ -73,15 +73,15 @@ def _normalize_author_id(author_id: str) -> str:
     return author_id
 
 
-def _author_path_id(bare_id: str) -> str:
-    """The encoded path segment OpenAlex resolves; a bare ORCID 404s, so it takes ``orcid:``.
+def _prefixed_path_id(bare_id: str, *, predicate: Callable[[str], bool], prefix: str) -> str:
+    """Encode ``bare_id`` as an OpenAlex path segment, adding ``prefix`` when ``predicate`` matches."""
+    encoded = quote(bare_id, safe="")
+    return f"{prefix}:{encoded}" if predicate(bare_id) else encoded
 
-    Takes the already-normalized id rather than re-deriving it, so the value its caller
-    shape-checks is the value that reaches the URL.
-    """
-    if orcidnorm.looks_like_orcid(bare_id):
-        return f"orcid:{quote(bare_id, safe='')}"
-    return quote(bare_id, safe="")
+
+def _author_path_id(bare_id: str) -> str:
+    """The encoded path segment OpenAlex resolves; a bare ORCID 404s, so it takes ``orcid:``."""
+    return _prefixed_path_id(bare_id, predicate=orcidnorm.looks_like_orcid, prefix="orcid")
 
 
 # A ROR is `0`, six crockford-base32 characters, then two check digits. The alphabet
@@ -120,13 +120,8 @@ def _normalize_institution_id(institution_id: str) -> str:
 
 
 def _institution_path_id(bare_id: str) -> str:
-    """The encoded path segment OpenAlex resolves; a bare ROR takes ``ror:``, as an ORCID does.
-
-    Takes the already-normalized id, as ``_author_path_id`` does.
-    """
-    if _looks_like_ror(bare_id):
-        return f"ror:{quote(bare_id, safe='')}"
-    return quote(bare_id, safe="")
+    """The encoded path segment OpenAlex resolves; a bare ROR takes ``ror:``, as an ORCID does."""
+    return _prefixed_path_id(bare_id, predicate=_looks_like_ror, prefix="ror")
 
 
 def canonical_institution_id(institution_id: str) -> str:
@@ -308,31 +303,28 @@ def _meta_count(data: dict[str, Any]) -> int | None:
     return _non_neg_int(as_dict(data.get("meta")).get("count"))
 
 
+def _extract_id(raw: Any, normalize: Callable[[str], str], pattern: re.Pattern[str]) -> str | None:
+    """Extract, normalize, and shape-validate an ID value, or return None."""
+    text = non_empty_str(raw)
+    if text is None:
+        return None
+    normalized = normalize(text)
+    return normalized if pattern.match(normalized) else None
+
+
 def _extract_batch_pmid(work: dict[str, Any]) -> str | None:
     """The normalized bare PMID from an OpenAlex work's ``ids.pmid``, or None."""
-    raw_pmid = non_empty_str(as_dict(work.get("ids")).get("pmid"))
-    if raw_pmid is None:
-        return None
-    normalized = normalize_pmid(raw_pmid)
-    return normalized if _PMID_RE.match(normalized) else None
+    return _extract_id(as_dict(work.get("ids")).get("pmid"), normalize_pmid, _PMID_RE)
 
 
 def _extract_batch_work_id(work: dict[str, Any]) -> str | None:
     """The canonical bare work ID from an OpenAlex work's ``id``, or None."""
-    raw_id = non_empty_str(work.get("id"))
-    if raw_id is None:
-        return None
-    canonical = canonical_work_id(raw_id)
-    return canonical if _WORK_ID_RE.match(canonical) else None
+    return _extract_id(work.get("id"), canonical_work_id, _WORK_ID_RE)
 
 
 def _extract_batch_pmcid(work: dict[str, Any]) -> str | None:
     """The canonical bare PMCID from an OpenAlex work's ``ids.pmcid``, or None."""
-    raw_pmcid = non_empty_str(as_dict(work.get("ids")).get("pmcid"))
-    if raw_pmcid is None:
-        return None
-    canonical = canonical_pmcid(raw_pmcid)
-    return canonical if _PMCID_RE.match(canonical) else None
+    return _extract_id(as_dict(work.get("ids")).get("pmcid"), canonical_pmcid, _PMCID_RE)
 
 
 def reconstruct_abstract(inverted_index: Any) -> str:

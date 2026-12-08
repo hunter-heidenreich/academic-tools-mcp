@@ -184,35 +184,6 @@ async def _fetch_kind(
     )
 
 
-async def _fetch_edges(
-    doi: str, *, kind: str, id_field: str, force_refresh: bool
-) -> dict[str, Any]:
-    """One citation direction: ``{kind: [...], count: N}``, or an error dict.
-
-    ``id_field`` names the link's far end — ``cited`` for references, ``citing`` for
-    citations.
-    """
-    return await _fetch_kind(
-        doi,
-        kind=kind,
-        noun=kind,
-        parse=partial(_edges_of, kind=kind, id_field=id_field),
-        force_refresh=force_refresh,
-    )
-
-
-async def _fetch_count(doi: str, *, kind: str, force_refresh: bool) -> dict[str, Any]:
-    """One direction's tally: ``{"count": N}``, or an error dict."""
-    return await _fetch_kind(
-        doi,
-        kind=kind,
-        # "No citation-count found for DOI" reads as a broken message, not a miss.
-        noun=kind.replace("-", " "),
-        parse=_count_of,
-        force_refresh=force_refresh,
-    )
-
-
 # ---------------------------------------------------------------------------
 # Public API
 # ---------------------------------------------------------------------------
@@ -224,7 +195,13 @@ async def get_references(doi: str, *, force_refresh: bool = False) -> dict[str, 
     Each record carries whatever IDs OpenCitations lists for the cited work (doi,
     omid, openalex, pmid), the ``creation`` date and the two self-citation flags.
     """
-    return await _fetch_edges(doi, kind="references", id_field="cited", force_refresh=force_refresh)
+    return await _fetch_kind(
+        doi,
+        kind="references",
+        noun="references",
+        parse=partial(_edges_of, kind="references", id_field="cited"),
+        force_refresh=force_refresh,
+    )
 
 
 async def get_citations(doi: str, *, force_refresh: bool = False) -> dict[str, Any]:
@@ -232,22 +209,32 @@ async def get_citations(doi: str, *, force_refresh: bool = False) -> dict[str, A
 
     Same record shape as :func:`get_references`, for the works citing this DOI.
     """
-    return await _fetch_edges(doi, kind="citations", id_field="citing", force_refresh=force_refresh)
+    return await _fetch_kind(
+        doi,
+        kind="citations",
+        noun="citations",
+        parse=partial(_edges_of, kind="citations", id_field="citing"),
+        force_refresh=force_refresh,
+    )
 
 
 async def get_reference_count(doi: str, *, force_refresh: bool = False) -> dict[str, Any]:
-    """Fetch the outgoing-reference tally for a DOI: ``{"count": N}``.
-
-    The tally only, on its own entity and TTL clock — a ``0`` carries
-    :func:`get_references`' ambiguity unchanged.
-    """
-    return await _fetch_count(doi, kind="reference-count", force_refresh=force_refresh)
+    """Fetch the outgoing-reference tally for a DOI: ``{"count": N}``."""
+    return await _fetch_kind(
+        doi,
+        kind="reference-count",
+        noun="reference count",
+        parse=_count_of,
+        force_refresh=force_refresh,
+    )
 
 
 async def get_citation_count(doi: str, *, force_refresh: bool = False) -> dict[str, Any]:
-    """Fetch the incoming-citation tally for a DOI: ``{"count": N}``.
-
-    Bytes instead of megabytes, for a work whose citation list is too large to fetch.
-    A fallback, not a faster path: :func:`get_citations` stays the primary.
-    """
-    return await _fetch_count(doi, kind="citation-count", force_refresh=force_refresh)
+    """Fetch the incoming-citation tally for a DOI: ``{"count": N}``."""
+    return await _fetch_kind(
+        doi,
+        kind="citation-count",
+        noun="citation count",
+        parse=_count_of,
+        force_refresh=force_refresh,
+    )
