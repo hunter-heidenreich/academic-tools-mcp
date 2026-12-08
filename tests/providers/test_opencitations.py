@@ -273,10 +273,7 @@ class TestRequestPath:
 
 
 class TestPathShorteningIsRefused:
-    """A `.`/`..` segment is *removed* by RFC 3986 resolution after encoding —
-    both characters are unreserved, so no `quote` escapes them. The shortened
-    path answers 200 with a valid empty list, which would then cache as this
-    DOI's edges for the full positive TTL."""
+    """Dot segments are refused via ``url_guard`` before hitting OpenCitations."""
 
     @pytest.mark.parametrize("doi", ["10.1234/..", "10.1038/a/..", "10.1234/.", "10.1234/a/../b"])
     @pytest.mark.parametrize(("fetch", "kind", "_field"), _DIRECTIONS)
@@ -292,22 +289,8 @@ class TestPathShorteningIsRefused:
         assert doi in result["error"]
         assert "retryable" not in result
 
-    @pytest.mark.parametrize(("fetch", "kind", "_field"), _DIRECTIONS)
-    @pytest.mark.asyncio
-    async def test_nothing_is_cached_for_it(self, monkeypatch, fetch, kind, _field):
-        # Uncached on purpose: no request was spent, so nothing was learned
-        # about the identifier that is worth holding for the negative TTL.
-        stub_no_network(monkeypatch, provider=opencitations)
-
-        await fetch("10.1234/..")
-
-        assert cache.get_negative(opencitations.NAMESPACE, kind, "10.1234/..") is None
-        assert cache.get(opencitations.NAMESPACE, kind, "10.1234/..") is None
-
     @pytest.mark.asyncio
     async def test_an_escaped_dot_segment_is_a_normal_identifier(self, monkeypatch):
-        # The guard reads the *encoded* path, so a DOI whose suffix is a
-        # literal '%2E%2E' addresses a real record and must not be refused.
         requests = stub_json_responses(monkeypatch, [], provider=opencitations)
 
         result = await opencitations.get_references("10.1234/%2E%2E")

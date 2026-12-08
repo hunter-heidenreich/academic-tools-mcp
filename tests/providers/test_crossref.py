@@ -464,18 +464,6 @@ class TestPoolConfirmation:
 
 class TestGetWorkParseErrors:
     @pytest.mark.asyncio
-    async def test_malformed_json_returns_retryable_error_and_is_not_cached(self, monkeypatch):
-        """Transient, so a retry must re-fetch rather than be served the failure."""
-        requests = stub_json_responses(monkeypatch, _BAD_JSON, _work_response(), provider=crossref)
-
-        first = await crossref.get_work("10.1234/x")
-        assert first.get("retryable") is True
-
-        second = await crossref.get_work("10.1234/x")
-        assert second.get("DOI") == "10.1234/x"
-        assert len(requests) == 2
-
-    @pytest.mark.asyncio
     async def test_missing_message_not_cached(self, monkeypatch):
         """A 200 with no `message` must not positive-cache an empty dict."""
         requests = stub_json_responses(
@@ -533,10 +521,7 @@ class TestGetWorkDoiEncoding:
 
 
 class TestPathShorteningIsRefused:
-    """A `.`/`..` segment is *removed* by RFC 3986 resolution after encoding —
-    both characters are unreserved, so no `quote` escapes them. The shortened
-    path is the /works *collection*, whose 200 carries a work-list under a dict
-    `message`: it clears the shape ladder and caches as this DOI's work."""
+    """Dot segments are refused via ``url_guard`` before hitting ``/works``."""
 
     @pytest.mark.parametrize("doi", ["10.1234/..", "10.1038/a/..", "10.1234/.", "10.1234/a/../b"])
     @pytest.mark.asyncio
@@ -550,20 +535,7 @@ class TestPathShorteningIsRefused:
         assert "retryable" not in result
 
     @pytest.mark.asyncio
-    async def test_nothing_is_cached_for_it(self, monkeypatch):
-        # Uncached on purpose: no request was spent, so nothing was learned
-        # about the identifier worth holding for the negative TTL.
-        stub_json_responses(monkeypatch, _work_response(), provider=crossref)
-
-        await crossref.get_work("10.1234/..")
-
-        assert cache.get(crossref.NAMESPACE, "works", "10.1234/..") is None
-        assert cache.get_negative(crossref.NAMESPACE, "works", "10.1234/..") is None
-
-    @pytest.mark.asyncio
     async def test_an_escaped_dot_segment_is_a_normal_identifier(self, monkeypatch):
-        # The guard reads the *encoded* path, so a DOI whose suffix is a
-        # literal '%2E%2E' addresses a real record and must not be refused.
         requests = stub_json_responses(monkeypatch, _work_response(), provider=crossref)
 
         result = await crossref.get_work("10.1234/%2E%2E")

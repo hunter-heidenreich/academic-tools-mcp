@@ -1376,7 +1376,30 @@ class TestResolveIdsBatch:
         assert row["negative_hits"] == 1
 
     @pytest.mark.asyncio
-    async def test_resolve_pmids_batch_fetches_and_warms_works_and_work_ids(self, monkeypatch):
+    @pytest.mark.parametrize(
+        ("batch_fn", "inputs", "expected_filter", "expected_keys", "cross_fn", "cross_id"),
+        [
+            (
+                openalex.resolve_pmids_batch,
+                ["pmid:20079334", "https://pubmed.ncbi.nlm.nih.gov/12345678", "20079334"],
+                "pmid:20079334|12345678",
+                ["20079334", "12345678"],
+                openalex.resolve_work_id,
+                "W4312223440",
+            ),
+            (
+                openalex.resolve_work_ids_batch,
+                ["W4312223440", "openalex:w4312223441", "https://openalex.org/W4312223440"],
+                "openalex:w4312223440|w4312223441",
+                ["w4312223440", "w4312223441"],
+                openalex.resolve_pmid,
+                "20079334",
+            ),
+        ],
+    )
+    async def test_resolve_ids_batch_fetches_and_cross_warms(
+        self, monkeypatch, batch_fn, inputs, expected_filter, expected_keys, cross_fn, cross_id
+    ):
         requests = stub_json_responses(
             monkeypatch,
             {
@@ -1399,71 +1422,24 @@ class TestResolveIdsBatch:
             provider=openalex,
         )
 
-        out = await openalex.resolve_pmids_batch(
-            ["pmid:20079334", "https://pubmed.ncbi.nlm.nih.gov/12345678", "20079334"]
-        )
+        out = await batch_fn(inputs)
 
         assert len(requests) == 1
         params = parse_qs(requests[0].url.query.decode())
-        assert params["filter"] == ["pmid:20079334|12345678"]
+        assert params["filter"] == [expected_filter]
         assert params["per-page"] == ["2"]
-        assert list(out) == ["20079334", "12345678"]
-        assert out["20079334"] == {
+        assert list(out) == expected_keys
+        assert out[expected_keys[0]] == {
             "doi": "10.1234/a",
             "openalex_id": "https://openalex.org/W4312223440",
         }
-        assert out["12345678"] == {
+        assert out[expected_keys[1]] == {
             "doi": None,
             "openalex_id": "https://openalex.org/W4312223441",
         }
         assert (await openalex.get_work("10.1234/a"))["title"] == "Work A"
         assert (await openalex.get_work("W4312223441"))["title"] == "DOI-less Work B"
-        assert (await openalex.resolve_work_id("W4312223440"))["doi"] == "10.1234/a"
-        assert len(requests) == 1
-
-    @pytest.mark.asyncio
-    async def test_resolve_work_ids_batch_fetches_and_warms_works_and_pmids(self, monkeypatch):
-        requests = stub_json_responses(
-            monkeypatch,
-            {
-                "meta": {"count": 2},
-                "results": [
-                    {
-                        "id": "https://openalex.org/W4312223440",
-                        "doi": "https://doi.org/10.1234/a",
-                        "title": "Work A",
-                        "ids": {"pmid": "https://pubmed.ncbi.nlm.nih.gov/20079334"},
-                    },
-                    {
-                        "id": "https://openalex.org/W4312223441",
-                        "doi": None,
-                        "title": "DOI-less Work B",
-                    },
-                ],
-            },
-            provider=openalex,
-        )
-
-        out = await openalex.resolve_work_ids_batch(
-            ["W4312223440", "openalex:w4312223441", "https://openalex.org/W4312223440"]
-        )
-
-        assert len(requests) == 1
-        params = parse_qs(requests[0].url.query.decode())
-        assert params["filter"] == ["openalex:w4312223440|w4312223441"]
-        assert params["per-page"] == ["2"]
-        assert list(out) == ["w4312223440", "w4312223441"]
-        assert out["w4312223440"] == {
-            "doi": "10.1234/a",
-            "openalex_id": "https://openalex.org/W4312223440",
-        }
-        assert out["w4312223441"] == {
-            "doi": None,
-            "openalex_id": "https://openalex.org/W4312223441",
-        }
-        assert (await openalex.get_work("10.1234/a"))["title"] == "Work A"
-        assert (await openalex.get_work("W4312223441"))["title"] == "DOI-less Work B"
-        assert (await openalex.resolve_pmid("20079334"))["doi"] == "10.1234/a"
+        assert (await cross_fn(cross_id))["doi"] == "10.1234/a"
         assert len(requests) == 1
 
     @pytest.mark.asyncio

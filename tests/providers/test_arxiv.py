@@ -924,90 +924,54 @@ class TestGetPapersBatch:
         assert cache.get_negative(arxiv.NAMESPACE, "papers", "2301.99999") is None
 
     @pytest.mark.asyncio
-    async def test_a_rejected_chunk_falls_back_to_singletons(self, monkeypatch):
-        """One id arXiv won't accept fails the whole id_list; only that id is not-found."""
+    @pytest.mark.parametrize(
+        ("bad_id", "bad_resp", "expect_not_found"),
+        [
+            ("2301.00002", (400, _feed(_ERROR_ENTRY)), True),
+            ("2301.99999", (406, ""), False),
+            ("hep-th/9901001v1", (500, _feed(_ERROR_ENTRY)), False),
+        ],
+    )
+    async def test_a_rejected_chunk_falls_back_to_singletons(
+        self, monkeypatch, bad_id, bad_resp, expect_not_found
+    ):
+        """One bad id fails the whole id_list; fallback isolates it without poisoning good ids."""
         requests = stub_text_responses(
             monkeypatch,
-            (400, _feed(_ERROR_ENTRY)),
+            bad_resp,
             (200, _feed(_search_entry("2301.00001v1"), total="1")),
-            (400, _feed(_ERROR_ENTRY)),
+            bad_resp,
             provider=arxiv,
         )
 
-        out = await arxiv.get_papers_batch(["2301.00001", "2301.00002"])
+        out = await arxiv.get_papers_batch(["2301.00001", bad_id])
 
         assert [r.url.params.get("id_list") for r in requests] == [
-            "2301.00001,2301.00002",
+            f"2301.00001,{bad_id}",
             "2301.00001",
-            "2301.00002",
+            bad_id,
         ]
         assert arxiv.id_from_entry(out["2301.00001"]) == "2301.00001v1"
-        assert out["2301.00002"]["not_found"] is True
+        if expect_not_found:
+            assert out[bad_id]["not_found"] is True
+        else:
+            assert out[bad_id]["retryable"] is True
+            assert "not_found" not in out[bad_id]
+            assert cache.get_negative(arxiv.NAMESPACE, "papers", bad_id) is None
 
     @pytest.mark.asyncio
-    async def test_an_edge_rejected_chunk_falls_back_to_singletons(self, monkeypatch):
-        """One id the edge won't resolve refuses the whole ``id_list``."""
-        requests = stub_text_responses(
-            monkeypatch,
-            (406, ""),
-            (200, _feed(_search_entry("2301.00001v1"), total="1")),
-            (406, ""),
-            provider=arxiv,
-        )
-
-        out = await arxiv.get_papers_batch(["2301.00001", "2301.99999"])
-
-        assert [r.url.params.get("id_list") for r in requests] == [
-            "2301.00001,2301.99999",
-            "2301.00001",
-            "2301.99999",
-        ]
-        assert arxiv.id_from_entry(out["2301.00001"]) == "2301.00001v1"
-        assert out["2301.99999"]["retryable"] is True
-        assert "not_found" not in out["2301.99999"]
-        assert cache.get_negative(arxiv.NAMESPACE, "papers", "2301.99999") is None
-
-    @pytest.mark.asyncio
-    async def test_a_single_id_edge_rejection_is_not_refetched(self, monkeypatch):
+    @pytest.mark.parametrize(
+        ("bad_id", "bad_resp"),
+        [("2301.99999", (406, "")), ("hep-th/9901001v1", (500, _feed(_ERROR_ENTRY)))],
+    )
+    async def test_a_single_id_rejection_is_not_refetched(self, monkeypatch, bad_id, bad_resp):
         """Falling back for a lone id would repeat the request that was just refused."""
-        requests = stub_text_responses(monkeypatch, (406, ""), provider=arxiv)
+        requests = stub_text_responses(monkeypatch, bad_resp, provider=arxiv)
 
-        out = await arxiv.get_papers_batch(["2301.99999"])
+        out = await arxiv.get_papers_batch([bad_id])
 
-        assert [r.url.params.get("id_list") for r in requests] == ["2301.99999"]
-        assert out["2301.99999"]["retryable"] is True
-
-    @pytest.mark.asyncio
-    async def test_a_500_carrying_the_error_entry_falls_back_to_singletons(self, monkeypatch):
-        """Regression: one record that always 500s (hep-th/9901001v1) failed its whole chunk."""
-        requests = stub_text_responses(
-            monkeypatch,
-            (500, _feed(_ERROR_ENTRY)),
-            (500, _feed(_ERROR_ENTRY)),
-            (200, _feed(_search_entry("2301.00001v1"), total="1")),
-            provider=arxiv,
-        )
-
-        out = await arxiv.get_papers_batch(["hep-th/9901001v1", "2301.00001"])
-
-        assert [r.url.params.get("id_list") for r in requests] == [
-            "hep-th/9901001v1,2301.00001",
-            "hep-th/9901001v1",
-            "2301.00001",
-        ]
-        assert arxiv.id_from_entry(out["2301.00001"]) == "2301.00001v1"
-        assert out["hep-th/9901001v1"]["retryable"] is True
-        assert cache.get_negative(arxiv.NAMESPACE, "papers", "hep-th/9901001v1") is None
-
-    @pytest.mark.asyncio
-    async def test_a_single_id_500_is_not_refetched(self, monkeypatch):
-        """Falling back for a lone id would repeat the same request."""
-        requests = stub_text_responses(monkeypatch, (500, _feed(_ERROR_ENTRY)), provider=arxiv)
-
-        out = await arxiv.get_papers_batch(["hep-th/9901001v1"])
-
-        assert len(requests) == 1
-        assert out["hep-th/9901001v1"]["retryable"] is True
+        assert [r.url.params.get("id_list") for r in requests] == [bad_id]
+        assert out[bad_id]["retryable"] is True
 
     @pytest.mark.asyncio
     async def test_a_transient_failure_contaminates_the_chunk_uncached(self, monkeypatch):

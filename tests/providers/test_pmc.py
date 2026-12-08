@@ -5,6 +5,7 @@ import pytest
 from academic_tools_mcp.providers import openalex, pmc
 from academic_tools_mcp.store import cache
 from tests.helpers.json_transport import Resp, stub_text_responses
+from tests.helpers.provider_fakes import stub_async
 
 _JATS_XML = (
     "<article><front><article-meta><title-group><article-title>Sample</article-title>"
@@ -39,10 +40,12 @@ class TestPmcidNormalization:
 class TestGetJats:
     @pytest.mark.asyncio
     async def test_fetches_jats_xml_for_doi_with_pmcid(self, monkeypatch):
-        async def fake_work(identifier, *, force_refresh=False):
-            return {"ids": {"pmcid": "https://www.ncbi.nlm.nih.gov/pmc/articles/PMC1234567"}}
-
-        monkeypatch.setattr(openalex, "get_work", fake_work)
+        stub_async(
+            monkeypatch,
+            openalex,
+            "get_work",
+            {"ids": {"pmcid": "https://www.ncbi.nlm.nih.gov/pmc/articles/PMC1234567"}},
+        )
         requests = stub_text_responses(monkeypatch, _JATS_XML, provider=pmc)
 
         result = await pmc.get_jats("10.1371/journal.pone.0000001")
@@ -54,29 +57,24 @@ class TestGetJats:
 
     @pytest.mark.asyncio
     async def test_no_pmcid_negative_caches_and_skips_second_lookup(self, monkeypatch):
-        calls = 0
-
-        async def fake_work(identifier, *, force_refresh=False):
-            nonlocal calls
-            calls += 1
-            return {"ids": {"doi": "https://doi.org/10.1234/no-pmc"}}
-
-        monkeypatch.setattr(openalex, "get_work", fake_work)
+        calls = stub_async(
+            monkeypatch,
+            openalex,
+            "get_work",
+            {"ids": {"doi": "https://doi.org/10.1234/no-pmc"}},
+        )
 
         first = await pmc.get_jats("10.1234/no-pmc")
         second = await pmc.get_jats("10.1234/no-pmc")
 
         assert first["not_found"] is True
         assert second["not_found"] is True
-        assert calls == 1
+        assert len(calls) == 1
         assert cache.get_negative(pmc.NAMESPACE, "jats", "10.1234/no-pmc") is not None
 
     @pytest.mark.asyncio
     async def test_openalex_not_found_negative_caches(self, monkeypatch):
-        async def fake_work(identifier, *, force_refresh=False):
-            return {"error": "No work found", "not_found": True}
-
-        monkeypatch.setattr(openalex, "get_work", fake_work)
+        stub_async(monkeypatch, openalex, "get_work", {"error": "No work found", "not_found": True})
 
         result = await pmc.get_jats("10.1234/missing")
         assert result["not_found"] is True
@@ -84,10 +82,7 @@ class TestGetJats:
 
     @pytest.mark.asyncio
     async def test_openalex_transient_error_not_negative_cached(self, monkeypatch):
-        async def fake_work(identifier, *, force_refresh=False):
-            return {"error": "OpenAlex 503", "retryable": True}
-
-        monkeypatch.setattr(openalex, "get_work", fake_work)
+        stub_async(monkeypatch, openalex, "get_work", {"error": "OpenAlex 503", "retryable": True})
 
         result = await pmc.get_jats("10.1234/transient")
         assert result["retryable"] is True
@@ -95,10 +90,7 @@ class TestGetJats:
 
     @pytest.mark.asyncio
     async def test_europe_pmc_404_negative_caches_and_force_refresh_bypasses(self, monkeypatch):
-        async def fake_work(identifier, *, force_refresh=False):
-            return {"ids": {"pmcid": "PMC9999999"}}
-
-        monkeypatch.setattr(openalex, "get_work", fake_work)
+        stub_async(monkeypatch, openalex, "get_work", {"ids": {"pmcid": "PMC9999999"}})
         requests = stub_text_responses(monkeypatch, Resp(404), _JATS_XML, provider=pmc)
 
         miss = await pmc.get_jats("10.1234/closed-pmc")
@@ -115,10 +107,7 @@ class TestGetJats:
 
     @pytest.mark.asyncio
     async def test_europe_pmc_503_returns_retryable_without_negative_cache(self, monkeypatch):
-        async def fake_work(identifier, *, force_refresh=False):
-            return {"ids": {"pmcid": "PMC1111111"}}
-
-        monkeypatch.setattr(openalex, "get_work", fake_work)
+        stub_async(monkeypatch, openalex, "get_work", {"ids": {"pmcid": "PMC1111111"}})
         stub_text_responses(monkeypatch, Resp(503), provider=pmc)
 
         result = await pmc.get_jats("10.1234/outage")
@@ -127,10 +116,7 @@ class TestGetJats:
 
     @pytest.mark.asyncio
     async def test_non_jats_body_returns_parse_error(self, monkeypatch):
-        async def fake_work(identifier, *, force_refresh=False):
-            return {"ids": {"pmcid": "PMC2222222"}}
-
-        monkeypatch.setattr(openalex, "get_work", fake_work)
+        stub_async(monkeypatch, openalex, "get_work", {"ids": {"pmcid": "PMC2222222"}})
         stub_text_responses(monkeypatch, "<html>not xml</html>", provider=pmc)
 
         result = await pmc.get_jats("10.1234/bad-xml")
@@ -139,12 +125,9 @@ class TestGetJats:
 
     @pytest.mark.asyncio
     async def test_accepts_openalex_work_id(self, monkeypatch):
-        async def fake_work(identifier, *, force_refresh=False):
-            assert identifier == "W4312223440"
-            return {"ids": {"pmcid": "PMC3333333"}}
-
-        monkeypatch.setattr(openalex, "get_work", fake_work)
+        calls = stub_async(monkeypatch, openalex, "get_work", {"ids": {"pmcid": "PMC3333333"}})
         stub_text_responses(monkeypatch, _JATS_XML, provider=pmc)
 
         result = await pmc.get_jats("W4312223440")
         assert result == {"markup": _JATS_XML}
+        assert calls[0][0] == ("W4312223440",)

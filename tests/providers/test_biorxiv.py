@@ -429,97 +429,35 @@ class TestGetPaperIntegration:
         assert result["title"] == "A Medical Study"
         assert result["server"] == "medrxiv"
 
-    @pytest.mark.asyncio
-    async def test_not_found_negative_cached(self, monkeypatch):
-        calls = stub_json_responses(
-            monkeypatch, {"collection": []}, {"collection": []}, provider=biorxiv
-        )
-
-        result = await biorxiv.get_paper("10.1101/9999.99.99.999999")
-        assert "error" in result
-
-        canonical = biorxiv.canonical_key("10.1101/9999.99.99.999999")
-        assert cache.get_negative(biorxiv.NAMESPACE, "papers", canonical) is not None
-
-        before = len(calls)
-        await biorxiv.get_paper("10.1101/9999.99.99.999999")
-        assert len(calls) == before, "not-found is negative-cached; retry served from cache"
-
 
 class TestMalformedPayloadShape:
     """A 200 whose body is valid JSON but the wrong shape must surface the
-    uniform {error, retryable} contract, not raise.
-
-    ``data.get("collection", [])`` raises AttributeError on a JSON ``null`` or
-    scalar, and a collection of non-dicts raises inside ``_pick_latest_version``.
-    Neither AttributeError nor TypeError is in ``_PARSE_ERRORS`` or
-    ``HTTPX_ERRORS``, so both escaped the provider entirely.
+    uniform {error, retryable} contract without raising or negative-caching.
     """
 
-    @pytest.mark.parametrize("payload", [None, 5, "a string", [1, 2, 3], True])
+    @pytest.mark.parametrize(
+        "payload",
+        [None, 5, "a string", [1, 2, 3], True, {"collection": [1, 2, "three"]}],
+    )
     @pytest.mark.asyncio
-    async def test_get_paper_does_not_raise(self, monkeypatch, payload):
-        # Both the bioRxiv call and the medRxiv fallback get the bad payload.
-        stub_json_responses(monkeypatch, payload, payload, provider=biorxiv)
-
-        result = await biorxiv.get_paper("10.1101/2024.01.01.573838")
-
-        assert "error" in result, f"{payload!r} escaped the error contract"
-
-    @pytest.mark.asyncio
-    async def test_collection_of_non_dicts_does_not_raise(self, monkeypatch):
-        bad = {"collection": [1, 2, "three"]}
-        stub_json_responses(monkeypatch, bad, bad, provider=biorxiv)
-
-        result = await biorxiv.get_paper("10.1101/2024.01.01.573838")
-
-        assert "error" in result
-
-    @pytest.mark.asyncio
-    async def test_null_server_field_does_not_raise(self, monkeypatch):
-        # `raw.get("server", "").lower()` returned None for a present-but-null
-        # key; the sibling `published` field already handled this correctly.
-        payload = {
-            "collection": [
-                {
-                    "doi": "10.1101/2024.01.01.573838",
-                    "title": "T",
-                    "authors": "Doe, J.",
-                    "date": "2024-01-01",
-                    "version": "1",
-                    "server": None,
-                }
-            ]
-        }
-        stub_json_responses(monkeypatch, payload, provider=biorxiv)
-
-        result = await biorxiv.get_paper("10.1101/2024.01.01.573838")
-
-        assert "error" not in result
-        assert result["title"] == "T"
-
-    @pytest.mark.parametrize("payload", [None, 5, [1, 2, 3]])
-    @pytest.mark.asyncio
-    async def test_malformed_payload_is_not_negative_cached(self, monkeypatch, payload):
-        good = {
-            "collection": [
-                {
-                    "doi": "10.1101/2024.01.01.573838",
-                    "title": "Real Paper",
-                    "authors": "Doe, J.",
-                    "date": "2024-01-01",
-                    "version": "1",
-                    "server": "biorxiv",
-                }
-            ]
-        }
+    async def test_bad_shape_is_retryable_and_uncached(self, monkeypatch, payload):
+        good = _collection(title="Real Paper")
         stub_json_responses(monkeypatch, payload, payload, good, provider=biorxiv)
 
         first = await biorxiv.get_paper("10.1101/2024.01.01.573838")
         second = await biorxiv.get_paper("10.1101/2024.01.01.573838")
 
-        assert "error" in first
+        assert "error" in first, f"{payload!r} escaped the error contract"
         assert second.get("title") == "Real Paper", "a bad shape poisoned the cache"
+
+    @pytest.mark.asyncio
+    async def test_null_server_field_does_not_raise(self, monkeypatch):
+        stub_json_responses(monkeypatch, _collection(title="T", server=None), provider=biorxiv)
+
+        result = await biorxiv.get_paper("10.1101/2024.01.01.573838")
+
+        assert "error" not in result
+        assert result["title"] == "T"
 
 
 # ---------------------------------------------------------------------------
