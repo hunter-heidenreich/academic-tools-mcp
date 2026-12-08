@@ -13,7 +13,7 @@ import unicodedata
 # ASCII is NFKD-identity, non-combining and one-to-one under lower(), so such a
 # run maps to itself index-for-index and skips the loop — ~4x on a whole paper.
 _SEGMENT_RE = re.compile(r"[\x00-\x7f]+|[^\x00-\x7f]+")
-_MARKUP_TAG_RE = re.compile(r"<[^>]+>")
+_MARKUP_TAG_RE = re.compile(r"<[^>]*>")
 
 
 def strip_markup(raw: str) -> str:

@@ -4,11 +4,10 @@ Extracted from ``providers/crossref.py`` so pure JATS/author/update/relation/env
 parsing stays separate from HTTP client lifecycle, pool promotion, and cache I/O.
 """
 
-import html
 import re
 from typing import Any
 
-from ..util import doinorm
+from ..util import doinorm, textnorm
 from ..util.jsonshape import (
     as_dict,
     as_str,
@@ -55,8 +54,6 @@ def institution_name(institution: Any) -> str:
     return as_str(as_dict(institution).get("name"))
 
 
-# Crossref deposits an abstract as a JATS fragment, so it is markup, not text.
-_JATS_TAG_RE = re.compile(r"<[^>]*>")
 # A structured abstract's section titles are content ("Background", "Methods"),
 # but a lone leading "Abstract" title is the label of the field itself.
 _JATS_LABEL_RE = re.compile(r"^\s*abstract[\s:]+", re.IGNORECASE)
@@ -75,7 +72,7 @@ def abstract_text(work: dict[str, Any]) -> str | None:
     raw = work.get("abstract")
     if not isinstance(raw, str) or not raw:
         return None
-    text = " ".join(html.unescape(_JATS_TAG_RE.sub(" ", raw)).split())
+    text = textnorm.strip_markup(raw)
     text = _JATS_LABEL_RE.sub("", text, count=1)
     return text or None
 

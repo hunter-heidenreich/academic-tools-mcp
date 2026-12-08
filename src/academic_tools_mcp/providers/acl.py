@@ -123,11 +123,6 @@ def _strip_acl_prefix(bare: str) -> str | None:
     return None
 
 
-def is_acl_doi(doi: str) -> bool:
-    """Check if a DOI carries an Anthology ID as its suffix."""
-    return _strip_acl_prefix(doinorm.normalize(doi)) is not None
-
-
 def normalize_anthology_id(identifier: str) -> str:
     """The Anthology ID an ID, URL or ID-bearing DOI spells; anything else ``doinorm``-normalized.
 
@@ -305,12 +300,7 @@ async def _fetch_collection(collection_id: str, *, force_refresh: bool) -> dict[
     """
     url = _COLLECTION_URL.format(quote(collection_id, safe=""))
 
-    async def _runner() -> dict[str, Any]:
-        if force_refresh:
-            cache.invalidate(NAMESPACE, "collections", collection_id)
-        elif (negative := cache.get_negative(NAMESPACE, "collections", collection_id)) is not None:
-            return negative
-
+    async def _fetch() -> dict[str, Any]:
         if not http.addresses_a_record(url):
             return http.not_found(f"No ACL Anthology collection: {collection_id}")
 
@@ -333,7 +323,15 @@ async def _fetch_collection(collection_id: str, *, force_refresh: bool) -> dict[
             return _parse_error_dict()
         return {"records": records}
 
-    return await _single_flight.do(("collection", collection_id), _runner)
+    return await cache.negative_cached_lookup(
+        single_flight=_single_flight,
+        namespace=NAMESPACE,
+        entity="collections",
+        canonical=collection_id,
+        fetch=_fetch,
+        force_refresh=force_refresh,
+        sf_key=("collection", collection_id),
+    )
 
 
 def _parse_and_store(body: bytes, collection_id: str) -> dict[str, dict[str, Any]] | None:
