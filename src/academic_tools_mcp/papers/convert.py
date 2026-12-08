@@ -142,22 +142,24 @@ def _setup_error(detail: object) -> str:
     )
 
 
+def _build_template_command(
+    env_var: str, default: str, builtins: dict[str, str], **values: str
+) -> str:
+    """Resolve a converter env var (built-in name or custom template) and quote ``values``."""
+    converter = config.get(env_var) or default
+    template = builtins.get(converter, converter)
+    return _format_template(template, env_var, **{k: shlex.quote(v) for k, v in values.items()})
+
+
 def _build_converter_command(pdf_path: Path, output_dir: Path) -> str:
-    """Build the shell command for PDF-to-markdown conversion.
-
-    ``PDF_CONVERTER`` is a named backend (``_CONVERTERS``) or a custom template;
-    ``PDF_CONVERTER_VENV`` optionally names a virtualenv to activate first. ``{python}``
-    is this server's interpreter, so a converter installed beside it needs no venv.
-    """
-    converter = config.get("PDF_CONVERTER") or "mineru"
-
-    template = _CONVERTERS.get(converter, converter)
-    cmd = _format_template(
-        template,
+    """Build the shell command for PDF-to-markdown conversion."""
+    cmd = _build_template_command(
         "PDF_CONVERTER",
-        input=shlex.quote(str(pdf_path)),
-        output_dir=shlex.quote(str(output_dir)),
-        python=shlex.quote(sys.executable),
+        "mineru",
+        _CONVERTERS,
+        input=str(pdf_path),
+        output_dir=str(output_dir),
+        python=sys.executable,
     )
 
     venv = config.get("PDF_CONVERTER_VENV")
@@ -169,19 +171,13 @@ def _build_converter_command(pdf_path: Path, output_dir: Path) -> str:
 
 
 def _build_fast_converter_command(pdf_path: Path) -> str:
-    """Build the shell command for lightweight ("fast") text extraction.
-
-    ``PDF_FAST_CONVERTER`` is a named backend (``_FAST_CONVERTERS``, default
-    ``pdftotext``) or a custom template. Either **must** emit the document to
-    stdout, diagnostics to stderr, and exit non-zero on failure.
-    """
-    converter = config.get("PDF_FAST_CONVERTER") or "pdftotext"
-    template = _FAST_CONVERTERS.get(converter, converter)
-    return _format_template(
-        template,
+    """Build the shell command for lightweight ("fast") text extraction."""
+    return _build_template_command(
         "PDF_FAST_CONVERTER",
-        input=shlex.quote(str(pdf_path)),
-        python=shlex.quote(sys.executable),
+        "pdftotext",
+        _FAST_CONVERTERS,
+        input=str(pdf_path),
+        python=sys.executable,
     )
 
 
@@ -457,6 +453,31 @@ def _timeout_error(
     }
 
 
+def _check_run_outcome(
+    outcome: _RunOutcome,
+    *,
+    failed: dict[str, Any],
+    pdf_size_mb: float,
+    label: str,
+    timeout_env: str,
+    spawn_error: Callable[[OSError], str],
+    combine_output: bool,
+) -> dict[str, Any] | None:
+    """Return an error dict if ``outcome`` failed (spawn/timeout/non-zero), else None."""
+    if isinstance(outcome, _SpawnFailed):
+        return {"error": spawn_error(outcome.error), **failed}
+    if isinstance(outcome, _TimedOut):
+        return _timeout_error(label, timeout_env, outcome.timeout, pdf_size_mb, failed)
+    if outcome.returncode != 0:
+        output = (
+            _decode(outcome.stdout) + _decode(outcome.stderr)
+            if combine_output
+            else (_decode(outcome.stderr) or _decode(outcome.stdout))
+        )
+        return {"error": f"{label} failed (exit {outcome.returncode}): {output[-500:]}", **failed}
+    return None
+
+
 async def _convert_fast(
     pdf_path: Path,
     namespace: str,
@@ -488,35 +509,22 @@ async def _convert_fast(
             return {"error": str(e), **failed}
         outcome = await _run_command(cmd, _resolve_fast_convert_timeout())
 
-        if isinstance(outcome, _SpawnFailed):
-            return {
-                "error": (
-                    f"Could not start fast PDF extractor subprocess: {outcome.error}. "
-                    "Check that the PDF_FAST_CONVERTER command is installed "
-                    "(default 'pdftotext' needs poppler-utils; 'pymupdf' needs "
-                    "`pip install academic-tools-mcp[fast]`)."
-                ),
-                **failed,
-            }
-
-        if isinstance(outcome, _TimedOut):
-            return _timeout_error(
-                "Fast PDF extraction",
-                "PDF_FAST_CONVERT_TIMEOUT",
-                outcome.timeout,
-                pdf_size_mb,
-                failed,
-            )
-
-        if outcome.returncode != 0:
-            # stderr has the diagnostics; stdout is the document channel, empty on failure.
-            output = _decode(outcome.stderr) or _decode(outcome.stdout)
-            return {
-                "error": (
-                    f"Fast PDF extraction failed (exit {outcome.returncode}): {output[-500:]}"
-                ),
-                **failed,
-            }
+        err = _check_run_outcome(
+            outcome,
+            failed=failed,
+            pdf_size_mb=pdf_size_mb,
+            label="Fast PDF extraction",
+            timeout_env="PDF_FAST_CONVERT_TIMEOUT",
+            spawn_error=lambda e: (
+                f"Could not start fast PDF extractor subprocess: {e}. "
+                "Check that the PDF_FAST_CONVERTER command is installed "
+                "(default 'pdftotext' needs poppler-utils; 'pymupdf' needs "
+                "`pip install academic-tools-mcp[fast]`)."
+            ),
+            combine_output=False,
+        )
+        if err is not None or not isinstance(outcome, _Completed):
+            return err or {"error": "Fast PDF extraction failed.", **failed}
 
         markdown = _decode(outcome.stdout)
         # Form feed is pdftotext's page break; a no-op for a backend that emits none.
@@ -570,22 +578,17 @@ async def _convert_full(
 
             outcome = await _run_command(converter_cmd, _resolve_convert_timeout())
 
-            if isinstance(outcome, _SpawnFailed):
-                return {"error": _setup_error(outcome.error), **failed}
-
-            if isinstance(outcome, _TimedOut):
-                return _timeout_error(
-                    "PDF conversion", "PDF_CONVERT_TIMEOUT", outcome.timeout, pdf_size_mb, failed
-                )
-
-            if outcome.returncode != 0:
-                # Invariant: stderr last, so a chatty stdout can't push the real
-                # error out of the truncated tail.
-                output = _decode(outcome.stdout) + _decode(outcome.stderr)
-                return {
-                    "error": f"PDF conversion failed (exit {outcome.returncode}): {output[-500:]}",
-                    **failed,
-                }
+            err = _check_run_outcome(
+                outcome,
+                failed=failed,
+                pdf_size_mb=pdf_size_mb,
+                label="PDF conversion",
+                timeout_env="PDF_CONVERT_TIMEOUT",
+                spawn_error=_setup_error,
+                combine_output=True,
+            )
+            if err is not None:
+                return err
 
             # Prefer a file named after the PDF, else any .md.
             stem = pdf_path.stem

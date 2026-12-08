@@ -1,7 +1,7 @@
 """BibTeX rendering: citation keys, name formatting and LaTeX escaping."""
 
 import re
-from collections.abc import Callable, Iterable
+from collections.abc import Callable
 from typing import Any
 
 from .providers import arxiv, crossref
@@ -116,30 +116,17 @@ def _key_token(s: str) -> str:
     return _NON_KEY_RE.sub("", _fold_translit(s).lower())
 
 
-def _surname_is_cased(parts: list[str]) -> bool:
-    """Is the final name token capitalized? Gates the lowercase particle rule."""
-    return parts[-1][:1].isupper()
-
-
-def _is_particle(token: str, *, cased: bool) -> bool:
-    """Is ``token`` part of the surname's particle run (BibTeX's "von" part)?
-
-    The wordlist, plus BibTeX's lowercase-initial rule — gated on ``cased`` so an
-    all-lowercase display name doesn't collapse into one run.
-    """
-    return token.lower() in _PARTICLES or (cased and token[:1].islower())
-
-
 def _surname_start(parts: list[str]) -> int:
     """Index where the surname begins, particle run included.
 
     Single home, so the key and the ``author`` field can't disagree about one
     name. Callers handle ``len(parts) <= 1``, so ``parts[-1]`` is safe.
     """
-    cased = _surname_is_cased(parts)
+    cased = parts[-1][:1].isupper()
     start = len(parts) - 1
     for i in range(len(parts) - 2, -1, -1):
-        if not _is_particle(parts[i], cased=cased):
+        token = parts[i]
+        if token.lower() not in _PARTICLES and not (cased and token[:1].islower()):
             break
         start = i
     return start
@@ -200,26 +187,6 @@ def _build_key(first_author: str, year: str, title: str) -> str:
     return f"{last_name}{year}{_first_key_word(title)}"
 
 
-def _generate_key(work: dict[str, Any]) -> str:
-    """Generate a BibTeX citation key like 'vantilborg2022exposing'."""
-    authorships = work.get("authorships")
-    first_author = (
-        _author_display_name(authorships[0])
-        if isinstance(authorships, list) and authorships
-        else ""
-    )
-    return _build_key(
-        first_author, _key_year(work.get("publication_year")), _str(work.get("title"))
-    )
-
-
-def _flat_key(paper: dict[str, Any], date_field: str) -> str:
-    """Citation key for a provider with a flat author list (arXiv, bioRxiv)."""
-    authors = paper.get("authors")
-    first_author = _flat_author_name(authors[0]) if isinstance(authors, list) and authors else ""
-    return _build_key(first_author, _year_from_date(paper, date_field), _str(paper.get("title")))
-
-
 def _format_one_name(display_name: str) -> str:
     """Format one display name as 'Last, First'; brace-wrap an organisation."""
     # Escape before the split: it rewrites punctuation, never word boundaries.
@@ -236,24 +203,32 @@ def _format_one_name(display_name: str) -> str:
     return f"{last}, {first}" if first else last
 
 
-def _format_names(items: Iterable[Any], name_of: Callable[[Any], str]) -> str:
-    """Join names with ' and ', skipping blanks."""
+def _format_names(items: Any, name_of: Callable[[Any], str]) -> str:
+    """Join names with ' and ', skipping blanks; non-lists yield ``""``."""
+    if not isinstance(items, list):
+        return ""
     names = (_format_one_name(name_of(item) or "") for item in items)
     return " and ".join(name for name in names if name)
 
 
-def _format_authors_bibtex(authorships: Any) -> str:
-    """Format OpenAlex authorships: 'Last, First and Last, First'."""
-    if not isinstance(authorships, list):
-        return ""
-    return _format_names(authorships, _author_display_name)
-
-
-def _format_flat_authors_bibtex(authors: Any) -> str:
-    """Format arXiv/bioRxiv authors, stored flat as ``{"name": "First Last"}``."""
-    if not isinstance(authors, list):
-        return ""
-    return _format_names(authors, _flat_author_name)
+def _init_entry(
+    title: str,
+    authors: Any,
+    year: str,
+    name_of: Callable[[Any], str],
+    *,
+    key_people: Any = None,
+) -> tuple[str, list[tuple[str, str]], list[Any]]:
+    """Build citation key, initial ``(title, author)`` fields, and validated author list."""
+    author_list = authors if isinstance(authors, list) else []
+    people = (
+        author_list if key_people is None else (key_people if isinstance(key_people, list) else [])
+    )
+    first = name_of(people[0]) if people else ""
+    key = _build_key(first, year, title)
+    fields: list[tuple[str, str]] = [_title_field(title)]
+    _add_braced(fields, "author", _format_names(author_list, name_of))
+    return key, fields, author_list
 
 
 # One `str.translate` pass: chained replaces would eat the braces
@@ -386,12 +361,10 @@ def generate_bibtex(work: dict[str, Any]) -> str:
     """Generate a BibTeX entry from an OpenAlex work object."""
     work_type = _str(work.get("type"))
     entry_type = _TYPE_MAP.get(work_type, "misc")
-
-    authorships_raw = work.get("authorships")
-    authorships = authorships_raw if isinstance(authorships_raw, list) else []
-    title = _str(work.get("title"))
     year = _key_year(work.get("publication_year"))
-    key = _build_key(_author_display_name(authorships[0]) if authorships else "", year, title)
+    key, fields, authorships = _init_entry(
+        _str(work.get("title")), work.get("authorships"), year, _author_display_name
+    )
     # OpenAlex's DOI is a resolver URL, http or https — a local prefix strip
     # would emit `doi={http://doi.org/...}`.
     doi = doinorm.normalize(_str(work.get("doi")))
@@ -400,9 +373,6 @@ def generate_bibtex(work: dict[str, Any]) -> str:
     source = _dict(_dict(work.get("primary_location")).get("source"))
     venue_name = _str(source.get("display_name"))
     publisher = _str(source.get("host_organization_name"))
-
-    fields: list[tuple[str, str]] = [_title_field(title)]
-    _add_braced(fields, "author", _format_authors_bibtex(authorships))
 
     # Shape-guarded at both levels: OpenAlex's tree carries a null or wrong-shaped element.
     school = (
@@ -446,11 +416,10 @@ def generate_bibtex(work: dict[str, Any]) -> str:
 
 def generate_arxiv_bibtex(paper: dict[str, Any]) -> str:
     """Generate a BibTeX entry from a parsed arXiv paper dict."""
-    authors_raw = paper.get("authors")
-    authors = authors_raw if isinstance(authors_raw, list) else []
-    title = _str(paper.get("title"))
     year = _year_from_date(paper, "published")
-    key = _build_key(_flat_author_name(authors[0]) if authors else "", year, title)
+    key, fields, _ = _init_entry(
+        _str(paper.get("title")), paper.get("authors"), year, _flat_author_name
+    )
     journal_ref = _str(paper.get("journal_ref"))
     doi = doinorm.normalize(_str(paper.get("doi")))
 
@@ -458,8 +427,6 @@ def generate_arxiv_bibtex(paper: dict[str, Any]) -> str:
     # The id may be a URL or already bare; case survives for old-style ids.
     eprint_id = arxiv.strip_version(arxiv.id_from_entry(paper))
 
-    fields: list[tuple[str, str]] = [_title_field(title)]
-    _add_braced(fields, "author", _format_flat_authors_bibtex(authors))
     _add_escaped(fields, "journal", journal_ref)
     _add_braced(fields, "year", year)
     _add_arxiv_eprint(fields, eprint_id)
@@ -480,16 +447,12 @@ def generate_biorxiv_bibtex(paper: dict[str, Any]) -> str:
     published_doi = doinorm.normalize(_str(paper.get("published_doi")))
     server = _str(paper.get("server")) or "biorxiv"
 
-    authors_raw = paper.get("authors")
-    authors = authors_raw if isinstance(authors_raw, list) else []
-    title = _str(paper.get("title"))
     entry_type = "article" if published_doi else "misc"
     date_field = "published_date" if published_doi and _str(paper.get("published_date")) else "date"
     year = _year_from_date(paper, date_field)
-    key = _build_key(_flat_author_name(authors[0]) if authors else "", year, title)
-
-    fields: list[tuple[str, str]] = [_title_field(title)]
-    _add_braced(fields, "author", _format_flat_authors_bibtex(authors))
+    key, fields, _ = _init_entry(
+        _str(paper.get("title")), paper.get("authors"), year, _flat_author_name
+    )
     if published_doi:
         _add_escaped(fields, "journal", _str(paper.get("published_journal")))
         _add_doi(fields, "doi", published_doi)
@@ -569,20 +532,15 @@ def generate_crossref_bibtex(work: dict[str, Any], *, year: Any = None) -> str:
     work_type = _str(work.get("type"))
     entry_type = _CROSSREF_TYPE_MAP.get(work_type, "misc")
 
-    authors_raw = work.get("author")
-    authors_list = authors_raw if isinstance(authors_raw, list) else []
-    title = _crossref_first(work.get("title"))
-    first_name = crossref.author_name(authors_list[0]) if authors_list else ""
     year_token = _key_year(year)
-    key = _build_key(first_name, year_token, title)
+    key, fields, _ = _init_entry(
+        _crossref_first(work.get("title")), work.get("author"), year_token, crossref.author_name
+    )
 
     doi = doinorm.normalize(_str(work.get("DOI")))
     venue = _crossref_first(work.get("container-title"))
     # Guarded once: it feeds two fields, and `_escape_bibtex` raises on a non-string.
     publisher = _str(work.get("publisher"))
-
-    fields: list[tuple[str, str]] = [_title_field(title)]
-    _add_braced(fields, "author", _format_names(authors_list, crossref.author_name))
 
     school = crossref.institution_name(work.get("institution")) if entry_type == "phdthesis" else ""
     _add_venue(fields, entry_type, venue, school=school, institution=venue or publisher)
@@ -642,20 +600,20 @@ def generate_acl_bibtex(paper: dict[str, Any]) -> str:
     ``@article`` for a journal volume, else ``@inproceedings``. Front matter keys on
     its editors; a paper without a DOI gets its Anthology ``url``.
     """
-    authors_raw = paper.get("authors")
-    authors = authors_raw if isinstance(authors_raw, list) else []
-    editors_raw = paper.get("editors")
-    editors = editors_raw if isinstance(editors_raw, list) else []
-    title = _str(paper.get("title"))
+    authors = paper.get("authors")
+    editors = paper.get("editors")
     year = _year_from_date(paper, "year")
-    key_people = authors or editors
-    key = _build_key(_flat_author_name(key_people[0]) if key_people else "", year, title)
+    key_people = (
+        authors
+        if isinstance(authors, list) and authors
+        else (editors if isinstance(editors, list) else [])
+    )
+    key, fields, _ = _init_entry(
+        _str(paper.get("title")), authors, year, _flat_author_name, key_people=key_people
+    )
     doi = doinorm.normalize(_str(paper.get("doi")))
     booktitle = _str(paper.get("booktitle"))
     is_journal = paper.get("volume_type") == "journal"
-
-    fields: list[tuple[str, str]] = [_title_field(title)]
-    _add_braced(fields, "author", _format_flat_authors_bibtex(authors))
 
     if is_journal:
         m = _JOURNAL_FROM_BOOKTITLE_RE.match(booktitle)
@@ -663,7 +621,7 @@ def generate_acl_bibtex(paper: dict[str, Any]) -> str:
         _add_escaped(fields, "volume", _biblio_scalar(paper.get("journal_volume")))
         _add_escaped(fields, "number", _biblio_scalar(paper.get("journal_issue")))
     else:
-        _add_braced(fields, "editor", _format_flat_authors_bibtex(editors))
+        _add_braced(fields, "editor", _format_names(editors, _flat_author_name))
         _add_escaped(fields, "booktitle", booktitle)
 
     if month := _month_field(paper.get("month")):

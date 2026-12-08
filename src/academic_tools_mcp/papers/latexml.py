@@ -12,7 +12,16 @@ Images are dropped and captions kept, as for converter output.
 
 from html.parser import HTMLParser
 
-from .blocks import DEEPEST_LEVEL, collapse, escape_headings, pipe_table, span
+from .blocks import (
+    DEEPEST_LEVEL,
+    collapse,
+    descendants,
+    escape_headings,
+    heading,
+    join_blocks,
+    pipe_table,
+    span,
+)
 
 # HTML elements that never take an end tag.
 _VOID = frozenset(
@@ -175,14 +184,11 @@ def _table(node: _Node) -> str:
 
 def _descendants(node: _Node, tag: str) -> list[_Node]:
     """Every ``tag`` element under ``node``, not descending into a match."""
-    found: list[_Node] = []
-    for child in node.children:
-        if isinstance(child, _Node):
-            if child.tag == tag:
-                found.append(child)
-            else:
-                found.extend(_descendants(child, tag))
-    return found
+    return descendants(
+        node,
+        lambda n: (c for c in n.children if isinstance(c, _Node)),
+        lambda n: n.tag == tag,
+    )
 
 
 class _Renderer:
@@ -203,7 +209,8 @@ class _Renderer:
 
     def heading(self, level: int, text: str) -> None:
         self.flush()
-        self.blocks.append(f"{'#' * level} {text}")
+        if line := heading(level, text):
+            self.blocks.append(line)
 
     def walk(self, node: _Node) -> None:
         for child in node.children:
@@ -264,4 +271,4 @@ def to_markdown(html: str) -> str:
     renderer = _Renderer()
     renderer.walk(_document(builder.root))
     renderer.flush()
-    return "\n\n".join(renderer.blocks) + "\n" if renderer.blocks else ""
+    return join_blocks(renderer.blocks)

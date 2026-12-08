@@ -9,6 +9,7 @@ import asyncio
 import contextlib
 from collections.abc import AsyncGenerator, Callable
 from contextlib import asynccontextmanager
+from functools import partial
 from typing import Annotated, Any, Literal, NamedTuple, TypeVar
 
 from fastmcp import FastMCP
@@ -286,7 +287,7 @@ _NON_DOI_TRADES: tuple[_NonDoiTrade, ...] = (
     _NonDoiTrade(
         openalex.is_pmid,
         "resolve_pmid",
-        manual.refile_pmid_stems,
+        partial(manual.refile_traded_stems, normalize=openalex.normalize_pmid, prefix="pmid:"),
         "Check the PMID on pubmed.ncbi.nlm.nih.gov, or pass the paper's DOI "
         "directly. Only papers OpenAlex has indexed resolve by PMID.",
         lambda identifier, raw_id: f"PMID {openalex.normalize_pmid(identifier)} ({raw_id})",
@@ -294,7 +295,7 @@ _NON_DOI_TRADES: tuple[_NonDoiTrade, ...] = (
     _NonDoiTrade(
         openalex.is_pmcid,
         "resolve_pmcid",
-        manual.refile_pmcid_stems,
+        partial(manual.refile_traded_stems, normalize=openalex.normalize_pmcid, prefix="pmc:"),
         "Check the PMCID on pmc.ncbi.nlm.nih.gov, or pass the paper's DOI "
         "or PMID directly. Only papers OpenAlex has indexed resolve by PMCID.",
         lambda identifier, raw_id: f"{openalex.normalize_pmcid(identifier)} ({raw_id})",
@@ -302,7 +303,9 @@ _NON_DOI_TRADES: tuple[_NonDoiTrade, ...] = (
     _NonDoiTrade(
         openalex.is_work_id,
         "resolve_work_id",
-        manual.refile_work_id_stems,
+        partial(
+            manual.refile_traded_stems, normalize=openalex.normalize_work_id, prefix="openalex:"
+        ),
         "Check the ID on openalex.org, or pass the paper's DOI directly. Only "
         "works OpenAlex still indexes under that ID resolve.",
         lambda identifier, _raw_id: openalex.normalize_work_id(identifier),
