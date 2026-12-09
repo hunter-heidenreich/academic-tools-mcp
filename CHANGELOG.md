@@ -13,6 +13,29 @@ from git history** up to that first tag — the project carried no tags before
 then, so each earlier date marks the day that batch of work landed on `main`,
 grouped by milestone rather than per commit.
 
+## [Unreleased]
+
+### Changed
+
+- **Tighter MCP tool docstrings and parameter schemas.** Further trimmed agent-facing
+  tool descriptions and schema metadata to keep the serialized MCP wire footprint lean
+  while preserving all behavioral guarantees ([#228]).
+
+- **Leaner batch, cache-hit, and corpus-indexing hot paths.** Eliminated redundant
+  double identifier resolution for singleton items in `get_papers_metadata`, removed a
+  redundant `stat()` on cached PDF hits, and avoided unnecessary section-token summation
+  when recovering canonical IDs during corpus indexing ([#240], [#243], [#245]).
+
+- **Leaner dev dependencies.** Dropped the unused `mcp[cli]` development dependency
+  from `pyproject.toml` ([#223]).
+
+- **Internal maintainability and module-layering cleanup.** Consolidated shared
+  provider fetch/cache protocols, content/BibTeX helpers, and module boundaries across
+  the codebase (`routing`/`imports`, `openaccess`, `tools/paperswithcode`,
+  `tools/wikipedia`) and streamlined the test suite — no breaking changes to the MCP
+  tool surface or on-disk cache layout ([#219]–[#222], [#223]–[#228], [#230]–[#233],
+  [#235]–[#238], [#240]–[#245]).
+
 ## [2026.12.06] — 2026-12-06
 
 ### Added
@@ -2610,3 +2633,14 @@ say which.
 [#215]: https://github.com/hunter-heidenreich/academic-tools-mcp/pull/215
 [#216]: https://github.com/hunter-heidenreich/academic-tools-mcp/pull/216
 [#217]: https://github.com/hunter-heidenreich/academic-tools-mcp/pull/217
+[#219]: https://github.com/hunter-heidenreich/academic-tools-mcp/pull/219
+[#222]: https://github.com/hunter-heidenreich/academic-tools-mcp/pull/222
+[#223]: https://github.com/hunter-heidenreich/academic-tools-mcp/pull/223
+[#228]: https://github.com/hunter-heidenreich/academic-tools-mcp/pull/228
+[#230]: https://github.com/hunter-heidenreich/academic-tools-mcp/pull/230
+[#233]: https://github.com/hunter-heidenreich/academic-tools-mcp/pull/233
+[#235]: https://github.com/hunter-heidenreich/academic-tools-mcp/pull/235
+[#238]: https://github.com/hunter-heidenreich/academic-tools-mcp/pull/238
+[#240]: https://github.com/hunter-heidenreich/academic-tools-mcp/pull/240
+[#243]: https://github.com/hunter-heidenreich/academic-tools-mcp/pull/243
+[#245]: https://github.com/hunter-heidenreich/academic-tools-mcp/pull/245
