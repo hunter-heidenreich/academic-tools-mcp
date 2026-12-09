@@ -283,8 +283,8 @@ async def coalesce_cached(
 ) -> dict[str, Any]:
     """Run the shared cache-check → single-flight → re-check → fetch protocol.
 
-    Backs :func:`cached_lookup`, :func:`negative_cached_lookup`, and
-    ``download.protocol.cached_download``. Always returns an independent deep copy.
+    Backs :func:`cached_lookup` and ``download.protocol.cached_download``.
+    Always returns an independent deep copy.
     """
     if force_refresh:
         invalidate(namespace, entity, canonical)
@@ -312,26 +312,27 @@ async def cached_lookup(
     namespace: str,
     entity: str,
     canonical: str,
-    positive_ttl: float,
     fetch: Callable[[], Awaitable[dict[str, Any]]],
+    positive_ttl: float | None = None,
     force_refresh: bool = False,
     sf_key: Hashable | None = None,
 ) -> dict[str, Any]:
     """Run the shared cached-getter protocol around a provider's ``fetch``.
 
-    Every provider getter shares this shape:
-      1. ``force_refresh`` -> ``invalidate`` both halves, then always fetch.
-      2. Otherwise short-circuit on a positive (TTL-aware) or negative hit.
-      3. Coalesce concurrent callers for ``sf_key`` (default ``canonical``) via
-         single-flight, re-checking **inside** the slot.
+    When ``positive_ttl`` is given, checks both the positive (TTL-aware) and
+    negative caches, re-checks on refresh, and counts cache misses. When
+    ``positive_ttl`` is ``None``, runs in negative-only mode for uncached
+    positive payloads (markup getters, collection fetches).
     """
 
     def short_circuit() -> dict[str, Any] | None:
-        cached = get(namespace, entity, canonical, max_age_seconds=positive_ttl)
-        if cached is not None:
-            return cached
+        if positive_ttl is not None:
+            cached = get(namespace, entity, canonical, max_age_seconds=positive_ttl)
+            if cached is not None:
+                return cached
         return get_negative(namespace, entity, canonical)
 
+    has_positive = positive_ttl is not None
     return await coalesce_cached(
         single_flight=single_flight,
         namespace=namespace,
@@ -341,37 +342,8 @@ async def cached_lookup(
         fetch=fetch,
         force_refresh=force_refresh,
         sf_key=sf_key,
-        recheck_on_refresh=True,
-        count_miss=True,
-    )
-
-
-async def negative_cached_lookup(
-    *,
-    single_flight: singleflight.SingleFlight,
-    namespace: str,
-    entity: str,
-    canonical: str,
-    fetch: Callable[[], Awaitable[dict[str, Any]]],
-    force_refresh: bool = False,
-    sf_key: Hashable | None = None,
-) -> dict[str, Any]:
-    """Run the negative-only single-flight protocol for uncached positive payloads.
-
-    Used by markup getters (JATS, arXiv HTML) and collection fetches whose
-    positive result is not stored under ``(namespace, entity, canonical)``.
-    """
-    return await coalesce_cached(
-        single_flight=single_flight,
-        namespace=namespace,
-        entity=entity,
-        canonical=canonical,
-        short_circuit=lambda: get_negative(namespace, entity, canonical),
-        fetch=fetch,
-        force_refresh=force_refresh,
-        sf_key=sf_key,
-        recheck_on_refresh=False,
-        count_miss=False,
+        recheck_on_refresh=has_positive,
+        count_miss=has_positive,
     )
 
 

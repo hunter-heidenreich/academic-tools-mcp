@@ -1125,10 +1125,10 @@ class TestCoalesceNegativeAndBatch:
             cache.put_negative("pmc", "jats", "k1", err, ttl_seconds=60.0)
             return err
 
-        first = await cache.negative_cached_lookup(
+        first = await cache.cached_lookup(
             single_flight=sf, namespace="pmc", entity="jats", canonical="k1", fetch=fetch
         )
-        second = await cache.negative_cached_lookup(
+        second = await cache.cached_lookup(
             single_flight=sf, namespace="pmc", entity="jats", canonical="k1", fetch=fetch
         )
         assert first == second == {"error": "missing", "not_found": True}
@@ -1136,7 +1136,7 @@ class TestCoalesceNegativeAndBatch:
         assert calls == 1
         assert stats.snapshot()["providers"].get("pmc", {}).get("cache_misses", 0) == 0
 
-        third = await cache.negative_cached_lookup(
+        third = await cache.cached_lookup(
             single_flight=sf,
             namespace="pmc",
             entity="jats",

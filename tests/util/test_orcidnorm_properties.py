@@ -1,7 +1,7 @@
 """Property tests for ``util/orcidnorm.py``.
 
 The invariant stronger than any example: every spelling of one ORCID collapses to
-one cache key, and ``canonical`` is idempotent.
+one bare form, and ``normalize`` is idempotent.
 """
 
 from hypothesis import given, strategies as st
@@ -17,8 +17,8 @@ orcids = st.builds(
 
 
 @given(orcids)
-def test_every_accepted_spelling_yields_one_key(orcid: str) -> None:
-    key = orcidnorm.canonical(orcid)
+def test_every_accepted_spelling_yields_one_bare_form(orcid: str) -> None:
+    bare = orcidnorm.normalize(orcid)
     for spelling in (
         f"  {orcid}  ",
         f"orcid:{orcid}",
@@ -29,14 +29,7 @@ def test_every_accepted_spelling_yields_one_key(orcid: str) -> None:
         f"orcid.org/{orcid}",
         f"https://orcid.org/{orcid}/",
     ):
-        assert orcidnorm.canonical(spelling) == key
-
-
-@given(orcids)
-def test_canonical_is_idempotent_and_lowercase(orcid: str) -> None:
-    key = orcidnorm.canonical(orcid)
-    assert key == key.lower()
-    assert orcidnorm.canonical(key) == key
+        assert orcidnorm.normalize(spelling) == bare
 
 
 @given(st.text(max_size=60))
@@ -49,8 +42,3 @@ def test_normalize_is_idempotent_for_any_input(text: str) -> None:
 def test_the_shape_test_survives_every_spelling(orcid: str) -> None:
     for spelling in (orcid, f"orcid:{orcid}", f"https://orcid.org/{orcid}"):
         assert orcidnorm.looks_like_orcid(spelling)
-
-
-@given(orcids)
-def test_canonical_matches_normalize_lowercased(orcid: str) -> None:
-    assert orcidnorm.canonical(orcid) == orcidnorm.normalize(orcid).lower()

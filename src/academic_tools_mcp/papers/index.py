@@ -21,7 +21,7 @@ from weakref import WeakValueDictionary
 
 from ..net import stats
 from ..store import atomic, cache
-from ..store.stems import checksum_text, markdown_path, sections_key, sections_key_for_stem
+from ..store.stems import checksum_text, markdown_path, sections_key
 from .sections import parse_sections_and_detect
 
 # The four-key invariant above, as a value: a partial entry carried onto a new
@@ -63,16 +63,16 @@ def recorded_conversion_mode(namespace: str, canonical: str) -> str | None:
 def read_sections_entry(namespace: str, stem: str) -> dict[str, Any] | None:
     """Read a paper's sections index entry by on-disk *stem*, or ``None``.
 
-    Looked up via :func:`sections_key_for_stem` without counting a cache hit.
+    Looked up directly by *stem* without counting a cache hit.
     """
-    entry = cache.get(namespace, "sections", sections_key_for_stem(stem), count=False)
+    entry = cache.get(namespace, "sections", stem, count=False)
     return entry if isinstance(entry, dict) else None
 
 
 def recorded_canonical_id(namespace: str, stem: str) -> str | None:
     """Return the exact ``canonical_id`` recorded in a paper's sections index, or ``None``.
 
-    Looked up by *stem* (via :func:`sections_key_for_stem`) so callers that only
+    Looked up directly by *stem* so callers that only
     have an on-disk filename can recover the pre-sanitized identifier without
     ambiguity when a DOI or manual label contains both ``/`` and ``_``.
     """

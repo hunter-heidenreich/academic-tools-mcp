@@ -44,24 +44,17 @@ class TestCachedHit:
         hit = artifact.cached_hit(p)
         assert hit == {"path": str(p), "size_bytes": 12, "cached": True}
 
-    def test_an_unlink_between_the_check_and_the_stat_is_a_miss(self, tmp_path, monkeypatch):
-        """The race cached_hit exists to absorb: a concurrent unlink after
-        ``is_usable_pdf`` says yes but before the size read. Callers must get
-        a miss they can re-download, not an OSError out of an MCP tool."""
+    def test_an_oserror_on_stat_or_open_is_a_miss(self, tmp_path, monkeypatch):
+        """A file that vanishes between stat and open must return None, not OSError."""
         p = tmp_path / "real.pdf"
         p.write_bytes(b"%PDF-1.4\nxyz")
 
-        real_stat = Path.stat
-        seen = {"n": 0}
-
-        def vanishing_stat(self, *args, **kwargs):
-            seen["n"] += 1
-            # Let is_usable_pdf's stat through; fail the size read after it.
-            if seen["n"] > 1 and self == p:
+        def vanishing_open(self, *args, **kwargs):
+            if self == p:
                 raise OSError("file vanished")
-            return real_stat(self, *args, **kwargs)
+            raise AssertionError(f"unexpected open of {self}")
 
-        monkeypatch.setattr(Path, "stat", vanishing_stat)
+        monkeypatch.setattr(Path, "open", vanishing_open)
         assert artifact.cached_hit(p) is None
 
 

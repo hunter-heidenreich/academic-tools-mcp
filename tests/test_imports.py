@@ -417,14 +417,13 @@ class TestImportAtomicityAndEncoding:
         seen = {"n": 0}
 
         def vanishing_stat(self, *args, **kwargs):
-            # Let is_usable_pdf's stat through; fail the size read after it.
+            # Fail cached_hit's stat after exists() passes.
             if self == dest:
                 seen["n"] += 1
-                # Stats on dest, in order: exists(), is_usable_pdf's, then
-                # cached_hit's size read. Fail only the third — the one that
-                # used to sit outside any try. The copy re-creates the file,
-                # so later stats succeed.
-                if seen["n"] == 3:
+                # Stats on dest, in order: exists(), then cached_hit's single
+                # stat. Fail the second so cached_hit returns None and the copy
+                # re-creates the file, letting later stats succeed.
+                if seen["n"] == 2:
                     raise OSError("file vanished")
             return real_stat(self, *args, **kwargs)
 
