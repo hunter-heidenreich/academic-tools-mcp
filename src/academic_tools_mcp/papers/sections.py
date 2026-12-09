@@ -92,15 +92,6 @@ def section_boundaries(markdown: str) -> list[Section]:
     return _scan(markdown)[1]
 
 
-def has_detected_sections(markdown: str) -> bool:
-    """Whether any real H1/H2 heading was found.
-
-    A document with none collapses to one synthetic "Preamble", indistinguishable
-    from a paper that genuinely has one section unless the caller is told.
-    """
-    return first_section_heading(markdown) is not None
-
-
 def first_section_heading(markdown: str) -> str | None:
     """The document's first H1/H2 heading text, or ``None`` if it has none.
 

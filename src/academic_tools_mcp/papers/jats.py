@@ -77,18 +77,9 @@ def _inline(element: Element) -> str:
     name = _local(element)
     if name in _SKIP_TAGS:
         return ""
-    if name == "inline-formula":
+    if name in ("inline-formula", "disp-formula", "math", "tex-math"):
         tex = _formula(element)
-        return f"${tex}$" if tex else ""
-    if name == "disp-formula":
-        tex = _formula(element)
-        return f" $${tex}$$ " if tex else ""
-    if name == "math":
-        alt = collapse(_attr(element, "alttext") or "")
-        return f"${alt}$" if alt else ""
-    if name == "tex-math":
-        tex = _tex(element)
-        return f"${tex}$" if tex else ""
+        return (f" $${tex}$$ " if name == "disp-formula" else f"${tex}$") if tex else ""
     if name == "break":
         return " "
     parts = [element.text or ""]
@@ -139,12 +130,15 @@ class _Renderer:
             if table := _table(node):
                 self.blocks.append(table)
 
+    def bullet(self, text: str) -> None:
+        if text := collapse(text):
+            self.blocks.append(f"- {escape_headings(text)}")
+
     def references(self, element: Element) -> None:
         self.heading(2, _child(element, "title"), "References")
         for ref in element:
             if _local(ref) == "ref":
-                if text := collapse(" ".join(_inline(child) for child in ref)):
-                    self.blocks.append(f"- {escape_headings(text)}")
+                self.bullet(" ".join(_inline(child) for child in ref))
             elif _local(ref) == "ref-list":
                 self.references(ref)
 
@@ -170,8 +164,7 @@ class _Renderer:
                     self.blocks.append(f"$${tex}$$")
             elif name in ("list", "def-list"):
                 for item in child:
-                    if text := collapse(_inline(item)):
-                        self.blocks.append(f"- {escape_headings(text)}")
+                    self.bullet(_inline(item))
             elif name in _CONTAINER_TAGS:
                 self.walk(child, level)
             else:

@@ -41,49 +41,37 @@ def drop_derived(namespace: str, canonical: str) -> None:
     cache.invalidate(namespace, "sections", sections_key(canonical))
 
 
+def _read_sections_entry(namespace: str, stem: str) -> dict[str, Any] | None:
+    """Read a paper's sections index entry by on-disk *stem*, or ``None``."""
+    entry = cache.get(namespace, "sections", stem, count=False)
+    return entry if isinstance(entry, dict) else None
+
+
 def recorded_conversion_mode(namespace: str, canonical: str) -> str | None:
     """Provenance of this paper's cached markdown, or ``None`` if unrecorded.
 
     ``"full"`` / ``"fast"`` for converter output, ``"html"`` / ``"jats"`` for a
-    provider's own markup, ``"imported"`` for a file an
-    operator handed to ``import_paper``, ``None`` for an entry predating the
-    field or no entry at all — including an index deleted by hand: nothing
-    recorded, nothing to protect. The named read for callers deciding whether
-    they may replace the markdown — ``tools/pipeline``'s download cascade is
-    the one, and it must not reach into the sections cache itself. Caller holds
-    :func:`sections_lock`, as :func:`drop_derived` requires.
+    provider's own markup, ``"imported"`` for a file an operator handed to
+    ``import_paper``, ``None`` for an entry predating the field or no entry at all.
+    Caller holds :func:`sections_lock`, as :func:`drop_derived` requires.
     """
-    entry = cache.get(namespace, "sections", sections_key(canonical), count=False)
+    entry = _read_sections_entry(namespace, sections_key(canonical))
     if entry is None:
         return None
     mode = entry.get("conversion_mode")
     return mode if isinstance(mode, str) else None
 
 
-def read_sections_entry(namespace: str, stem: str) -> dict[str, Any] | None:
-    """Read a paper's sections index entry by on-disk *stem*, or ``None``.
-
-    Looked up directly by *stem* without counting a cache hit.
-    """
-    entry = cache.get(namespace, "sections", stem, count=False)
-    return entry if isinstance(entry, dict) else None
-
-
 def recorded_canonical_id(namespace: str, stem: str) -> str | None:
-    """Return the exact ``canonical_id`` recorded in a paper's sections index, or ``None``.
-
-    Looked up directly by *stem* so callers that only
-    have an on-disk filename can recover the pre-sanitized identifier without
-    ambiguity when a DOI or manual label contains both ``/`` and ``_``.
-    """
-    return sections_summary(namespace, stem)[0]
+    """Return the exact ``canonical_id`` recorded in a paper's sections index, or ``None``."""
+    return sections_summary(namespace, stem, include_markdown_stats=False)[0]
 
 
 def sections_summary(
     namespace: str, stem: str, *, include_markdown_stats: bool = True
 ) -> tuple[str | None, str | None, int | None]:
     """Return ``(canonical_id, conversion_mode, total_approx_tokens)`` from the sections index."""
-    entry = read_sections_entry(namespace, stem)
+    entry = _read_sections_entry(namespace, stem)
     if entry is None:
         return None, None, None
     raw_cid = entry.get("canonical_id")
@@ -114,7 +102,7 @@ def rekey_sections(
     destination. Keyed by the source *stem*, which is what the caller found on
     disk. Caller holds the destination's :func:`sections_lock`.
     """
-    entry = read_sections_entry(src_namespace, src_stem)
+    entry = _read_sections_entry(src_namespace, src_stem)
     if entry is None or not entry.keys() >= _ENTRY_KEYS:
         return False
 
@@ -291,10 +279,22 @@ def store_markdown_and_index(
         checksum=checksum_text(markdown),
         mode=mode,
     )
+    return conversion_response(md_path, sections, detected, mode, cached=False)
+
+
+def conversion_response(
+    md_path: Path,
+    sections: list[dict[str, Any]],
+    sections_detected: bool,
+    conversion_mode: str | None,
+    *,
+    cached: bool,
+) -> dict[str, Any]:
+    """Build the uniform conversion response shared by fresh and cached paths."""
     return {
         "markdown_path": str(md_path),
         "sections": sections,
-        "sections_detected": detected,
-        "cached": False,
-        "conversion_mode": mode,
+        "sections_detected": sections_detected,
+        "cached": cached,
+        "conversion_mode": conversion_mode,
     }

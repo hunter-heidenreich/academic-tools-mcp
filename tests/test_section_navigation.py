@@ -131,11 +131,11 @@ class TestHeadinglessDocumentsAreFlagged:
         assert "sections_note" not in result
 
     def test_detection_helper_directly(self):
-        assert papers.sections.has_detected_sections("## A\n\nbody\n") is True
-        assert papers.sections.has_detected_sections("# A\n\nbody\n") is True
+        assert papers.sections.parse_sections_and_detect("## A\n\nbody\n")[1] is True
+        assert papers.sections.parse_sections_and_detect("# A\n\nbody\n")[1] is True
         # H3 alone does not open a section, so it is not detection.
-        assert papers.sections.has_detected_sections("### Sub\n\nbody\n") is False
-        assert papers.sections.has_detected_sections("plain text only\n") is False
+        assert papers.sections.parse_sections_and_detect("### Sub\n\nbody\n")[1] is False
+        assert papers.sections.parse_sections_and_detect("plain text only\n")[1] is False
 
     @pytest.mark.asyncio
     async def test_older_cached_indices_are_recomputed_not_guessed(self, markdown_corpus):

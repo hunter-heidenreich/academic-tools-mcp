@@ -27,12 +27,13 @@ import tempfile
 import time
 from collections.abc import Awaitable, Callable
 from pathlib import Path
-from typing import Any, Literal, NamedTuple
+from typing import Any, Literal
 
 from ..store.stems import markdown_path, safe_stem
 from ..util import config
 from . import jats, latexml
 from .index import (
+    conversion_response,
     drop_derived,
     reparse_sections_locked,
     sections_lock,
@@ -196,38 +197,22 @@ async def _kill_process_group(proc: "asyncio.subprocess.Process") -> None:
         await asyncio.wait_for(proc.wait(), timeout=5.0)
 
 
-class _Completed(NamedTuple):
-    """A converter that ran to completion, however it exited."""
-
-    stdout: bytes
-    stderr: bytes
-    returncode: int
-
-
-class _SpawnFailed(NamedTuple):
-    """The subprocess never started: bash missing, fork EAGAIN, permissions."""
-
-    error: OSError
-
-
-class _TimedOut(NamedTuple):
-    """The converter overran its budget and its process group was killed."""
-
-    timeout: float
-
-
-_RunOutcome = _Completed | _SpawnFailed | _TimedOut
-
-
-async def _run_command(cmd: str, timeout_seconds: float | None) -> _RunOutcome:
-    """Run a converter under ``bash -c`` and capture both streams.
+async def _run_converter(
+    cmd: str,
+    timeout_seconds: float | None,
+    *,
+    failed: dict[str, Any],
+    pdf_size_mb: float,
+    label: str,
+    timeout_env: str,
+    spawn_error: Callable[[OSError], str],
+    combine_output: bool,
+) -> tuple[bytes, bytes] | dict[str, Any]:
+    """Run a converter under ``bash -c``; return ``(stdout, stderr)`` or an error dict.
 
     The one subprocess driver, so cancellation and timeout discipline cannot diverge
-    between the modes; each mode still words its own outcomes.
-    ``start_new_session=True`` so a kill reaches the whole tree, not just the wrapping
-    ``bash``. Separate pipes, never ``2>&1``: fast mode captures stdout as the document,
-    full mode appends stderr last. Cancellation kills the tree here and re-raises —
-    neither caller's ``finally`` signals the child.
+    between modes. ``start_new_session=True`` so a kill reaches the whole tree, not
+    just the wrapping ``bash``. Cancellation kills the tree and re-raises.
     """
     try:
         proc = await asyncio.create_subprocess_exec(
@@ -239,31 +224,39 @@ async def _run_command(cmd: str, timeout_seconds: float | None) -> _RunOutcome:
             start_new_session=True,
         )
     except OSError as e:
-        return _SpawnFailed(e)
+        return {"error": spawn_error(e), **failed}
 
     try:
         if timeout_seconds is None:
             stdout, stderr = await proc.communicate()
         else:
-            # Nested so the timeout stays a ``float`` in the handler that
-            # reports it — there is no TimeoutError without a wait_for.
             try:
                 stdout, stderr = await asyncio.wait_for(proc.communicate(), timeout=timeout_seconds)
             except TimeoutError:
                 await _kill_process_group(proc)
-                return _TimedOut(timeout_seconds)
+                return {
+                    "error": (
+                        f"{label} timed out after {timeout_seconds:.0f}s "
+                        f"(PDF: {pdf_size_mb:.1f} MB). "
+                        f"Increase {timeout_env} or set it to 'none' to disable."
+                    ),
+                    "timed_out": True,
+                    "timeout_seconds": timeout_seconds,
+                    **failed,
+                }
     except asyncio.CancelledError:
         await _kill_process_group(proc)
         raise
 
-    # ``returncode`` is ``int | None``; after communicate() it is set, and a
-    # default beats an assertion that could fire in production.
-    return _Completed(stdout or b"", stderr or b"", proc.returncode or 0)
-
-
-def _decode(raw: bytes) -> str:
-    """Decode converter output; a crashing converter can emit binary noise."""
-    return raw.decode("utf-8", errors="replace")
+    out = stdout or b""
+    err = stderr or b""
+    rc = proc.returncode or 0
+    if rc != 0:
+        out_s = out.decode("utf-8", errors="replace")
+        err_s = err.decode("utf-8", errors="replace")
+        output = out_s + err_s if combine_output else (err_s or out_s)
+        return {"error": f"{label} failed (exit {rc}): {output[-500:]}", **failed}
+    return out, err
 
 
 def _shallowest_first(extract_dir: Path, pattern: str) -> list[Path]:
@@ -296,19 +289,14 @@ _IMAGE_LINK_RE = re.compile(r"!\[((?:[^\[\]]|\[[^\[\]]*\])*)\]\((?:[^()]|\([^()]
 
 
 def _cached_response(md_path: Path, payload: dict[str, Any]) -> dict[str, Any]:
-    """Shape a ``reparse_sections_locked`` payload as a conversion response.
-
-    Invariant: the same keys :func:`store_markdown_and_index` returns, so an agent never
-    feature-detects between a cached and a fresh conversion. ``conversion_mode`` is
-    ``.get``: an entry predating the field answers ``null``, and nobody may guess for it.
-    """
-    return {
-        "markdown_path": str(md_path),
-        "sections": payload["sections"],
-        "sections_detected": payload["sections_detected"],
-        "cached": True,
-        "conversion_mode": payload.get("conversion_mode"),
-    }
+    """Shape a ``reparse_sections_locked`` payload as a conversion response."""
+    return conversion_response(
+        md_path,
+        payload["sections"],
+        payload["sections_detected"],
+        payload.get("conversion_mode"),
+        cached=True,
+    )
 
 
 def _finalize_markdown(
@@ -433,51 +421,6 @@ def _failed_meta(mode: ConversionMode, pdf_size_mb: float) -> dict[str, Any]:
     }
 
 
-def _timeout_error(
-    label: str,
-    env_var: str,
-    timeout: float,
-    pdf_size_mb: float,
-    failed: dict[str, Any],
-) -> dict[str, Any]:
-    """Build a structured timeout error dict preserving the caller's mode wording."""
-    return {
-        "error": (
-            f"{label} timed out after {timeout:.0f}s "
-            f"(PDF: {pdf_size_mb:.1f} MB). "
-            f"Increase {env_var} or set it to 'none' to disable."
-        ),
-        "timed_out": True,
-        "timeout_seconds": timeout,
-        **failed,
-    }
-
-
-def _check_run_outcome(
-    outcome: _RunOutcome,
-    *,
-    failed: dict[str, Any],
-    pdf_size_mb: float,
-    label: str,
-    timeout_env: str,
-    spawn_error: Callable[[OSError], str],
-    combine_output: bool,
-) -> dict[str, Any] | None:
-    """Return an error dict if ``outcome`` failed (spawn/timeout/non-zero), else None."""
-    if isinstance(outcome, _SpawnFailed):
-        return {"error": spawn_error(outcome.error), **failed}
-    if isinstance(outcome, _TimedOut):
-        return _timeout_error(label, timeout_env, outcome.timeout, pdf_size_mb, failed)
-    if outcome.returncode != 0:
-        output = (
-            _decode(outcome.stdout) + _decode(outcome.stderr)
-            if combine_output
-            else (_decode(outcome.stderr) or _decode(outcome.stdout))
-        )
-        return {"error": f"{label} failed (exit {outcome.returncode}): {output[-500:]}", **failed}
-    return None
-
-
 async def _convert_fast(
     pdf_path: Path,
     namespace: str,
@@ -507,10 +450,10 @@ async def _convert_fast(
             # Invariant: the builder stays inside this try — a malformed
             # PDF_FAST_CONVERTER is {error, retryable: False}, never a raise.
             return {"error": str(e), **failed}
-        outcome = await _run_command(cmd, _resolve_fast_convert_timeout())
 
-        err = _check_run_outcome(
-            outcome,
+        result = await _run_converter(
+            cmd,
+            _resolve_fast_convert_timeout(),
             failed=failed,
             pdf_size_mb=pdf_size_mb,
             label="Fast PDF extraction",
@@ -523,10 +466,11 @@ async def _convert_fast(
             ),
             combine_output=False,
         )
-        if err is not None or not isinstance(outcome, _Completed):
-            return err or {"error": "Fast PDF extraction failed.", **failed}
+        if isinstance(result, dict):
+            return result
 
-        markdown = _decode(outcome.stdout)
+        stdout, _ = result
+        markdown = stdout.decode("utf-8", errors="replace")
         # Form feed is pdftotext's page break; a no-op for a backend that emits none.
         markdown = markdown.replace("\f", "\n")
         if not markdown.strip():
@@ -576,10 +520,9 @@ async def _convert_full(
                 # A bad template or an unwritable temp dir — not a converter that failed.
                 return {"error": _setup_error(e), **failed}
 
-            outcome = await _run_command(converter_cmd, _resolve_convert_timeout())
-
-            err = _check_run_outcome(
-                outcome,
+            result = await _run_converter(
+                converter_cmd,
+                _resolve_convert_timeout(),
                 failed=failed,
                 pdf_size_mb=pdf_size_mb,
                 label="PDF conversion",
@@ -587,8 +530,8 @@ async def _convert_full(
                 spawn_error=_setup_error,
                 combine_output=True,
             )
-            if err is not None:
-                return err
+            if isinstance(result, dict):
+                return result
 
             # Prefer a file named after the PDF, else any .md.
             stem = pdf_path.stem
