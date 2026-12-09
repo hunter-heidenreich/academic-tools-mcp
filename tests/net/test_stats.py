@@ -73,6 +73,15 @@ class TestCounters:
         assert snap["cache_hits"] == 1
         assert snap.get("cache_misses", 0) == 0
 
+    def test_count_false_suppresses_the_hit_counter(self):
+        """A warming probe reads to decide whether to overwrite; it is not a
+        lookup being served, so it must not show up as one."""
+        cache.put("probe", "things", "present", {"a": 1})
+        cache.get("probe", "things", "present", count=False)
+        cache.get("probe", "things", "absent", count=False)
+
+        assert stats.snapshot()["providers"].get("probe", {}) == {}
+
     @pytest.mark.asyncio
     async def test_a_miss_is_counted_where_the_fetch_happens(self):
         """``cache_misses`` means "went upstream", so it is booked by the one

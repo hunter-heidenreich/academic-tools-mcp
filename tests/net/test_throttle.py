@@ -538,14 +538,8 @@ class TestQuotaGate:
 
     @staticmethod
     def _throttle(**overrides) -> Throttle:
-        return Throttle(
-            **{
-                "namespace": "openalex",
-                "label": "OpenAlex",
-                "max_concurrent": 4,
-                "min_gap_seconds": 0,
-                **overrides,
-            }
+        return _make(
+            **{"namespace": "openalex", "label": "OpenAlex", "max_concurrent": 4, **overrides}
         )
 
     @pytest.mark.asyncio

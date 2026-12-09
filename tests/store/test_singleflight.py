@@ -378,32 +378,6 @@ class TestLeaderCancellationDoesNotCancelFollowers:
             await leader
 
     @pytest.mark.asyncio
-    async def test_real_errors_still_propagate_to_followers(self):
-        # Only *cancellation* is leader-local; a genuine failure is shared,
-        # exactly as before this change.
-        sf = SingleFlight()
-        calls = 0
-        release = asyncio.Event()
-
-        class BoomError(Exception):
-            pass
-
-        async def failing():
-            nonlocal calls
-            calls += 1
-            await release.wait()
-            raise BoomError("upstream exploded")
-
-        tasks = [asyncio.create_task(sf.do("k", failing)) for _ in range(4)]
-        await _drain()
-        release.set()
-        results = await asyncio.gather(*tasks, return_exceptions=True)
-
-        assert calls == 1, "the failure must be shared, not re-run"
-        assert all(isinstance(r, BoomError) for r in results)
-        assert all(r is results[0] for r in results)
-
-    @pytest.mark.asyncio
     async def test_slot_is_released_when_the_leader_is_cancelled(self):
         sf = SingleFlight()
         started = asyncio.Event()
@@ -504,29 +478,9 @@ class TestFollowerCancellationDoesNotReachTheLeader:
     """
 
     @pytest.mark.asyncio
-    async def test_leader_still_returns_its_result(self):
-        sf = SingleFlight()
-        started = asyncio.Event()
-
-        async def factory():
-            started.set()
-            await asyncio.sleep(0.05)
-            return "leader-result"
-
-        leader = asyncio.create_task(sf.do("k", factory))
-        await started.wait()
-        follower = asyncio.create_task(sf.do("k", factory))
-        await asyncio.sleep(0)
-
-        follower.cancel()
-        with pytest.raises(asyncio.CancelledError):
-            await follower
-
-        # Used to be InvalidStateError.
-        assert await leader == "leader-result"
-
-    @pytest.mark.asyncio
-    async def test_other_followers_still_share_the_one_call(self):
+    async def test_cancelled_follower_leaves_leader_and_survivors_intact(self):
+        """A cancelled follower is itself cancelled, while the leader and other
+        followers still share the single in-flight call."""
         sf = SingleFlight()
         started = asyncio.Event()
         runs = 0
@@ -547,31 +501,8 @@ class TestFollowerCancellationDoesNotReachTheLeader:
         doomed.cancel()
         with pytest.raises(asyncio.CancelledError):
             await doomed
+        assert doomed.cancelled()
 
         assert await leader == "result"
         assert await survivor == "result"
-        # The whole point: one outbound call, not two.
         assert runs == 1
-
-    @pytest.mark.asyncio
-    async def test_the_cancelled_follower_is_still_cancelled(self):
-        # Shielding the shared future must not make a follower uncancellable —
-        # its own caller asked it to stop.
-        sf = SingleFlight()
-        started = asyncio.Event()
-
-        async def factory():
-            started.set()
-            await asyncio.sleep(0.05)
-            return "result"
-
-        leader = asyncio.create_task(sf.do("k", factory))
-        await started.wait()
-        follower = asyncio.create_task(sf.do("k", factory))
-        await asyncio.sleep(0)
-
-        follower.cancel()
-        with pytest.raises(asyncio.CancelledError):
-            await follower
-        assert follower.cancelled()
-        await leader

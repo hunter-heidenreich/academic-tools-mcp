@@ -20,32 +20,18 @@ def test_write_text_roundtrips_utf8(tmp_path):
     assert path.read_text(encoding="utf-8") == payload
 
 
-def test_write_text_no_torn_file_on_failure(tmp_path, monkeypatch):
-    """If the rename fails, the canonical path is never created and the
-    sibling temp is cleaned up — a reader can't see a half-written file."""
+@pytest.mark.parametrize("exc", [OSError("disk full"), KeyboardInterrupt()])
+def test_write_text_cleans_up_temp_on_failure(tmp_path, monkeypatch, exc):
+    """If the rename fails (including BaseException/Ctrl-C), the canonical path is
+    never created and the sibling temp is cleaned up."""
     path = tmp_path / "note.md"
 
     def boom(*_a, **_kw):
-        raise OSError("disk full")
+        raise exc
 
     monkeypatch.setattr(atomic.os, "replace", boom)
 
-    with pytest.raises(OSError):
-        atomic.write_text(path, "some content")
-
-    assert not path.exists()
-    assert list(tmp_path.glob("*.tmp")) == []
-
-
-def test_write_text_cleans_up_on_keyboard_interrupt(tmp_path):
-    """The cleanup catches BaseException, not Exception: a Ctrl-C landing
-    between the write and the rename must still take the temp file with it."""
-    path = tmp_path / "note.md"
-
-    def boom(*_a, **_kw):
-        raise KeyboardInterrupt
-
-    with mock.patch.object(atomic.os, "replace", boom), pytest.raises(KeyboardInterrupt):
+    with pytest.raises(type(exc)):
         atomic.write_text(path, "some content")
 
     assert not path.exists()

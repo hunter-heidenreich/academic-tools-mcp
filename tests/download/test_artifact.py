@@ -4,29 +4,31 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import pytest
+
 from academic_tools_mcp.download import artifact
 
 
 class TestIsUsablePdf:
-    def test_missing_file(self, tmp_path):
+    @pytest.mark.parametrize(
+        ("content", "expected"),
+        [
+            (b"", False),
+            (b"<!DOCTYPE html><html>Paywall</html>", False),
+            (b"<html><head><title>Paywall</title></head></html>", False),
+            (b"x" * 4096 + b"%PDF-1.7", False),
+            (b"%PDF-1.4\n...", True),
+            # `%PDF-` is scanned in a prefix, not demanded at byte 0.
+            (b"\xef\xbb\xbf\n  %PDF-1.7\nbody", True),
+        ],
+    )
+    def test_content_sniffing(self, tmp_path, content, expected):
+        p = tmp_path / "sample.pdf"
+        p.write_bytes(content)
+        assert artifact.is_usable_pdf(p) is expected
+
+    def test_missing_file_and_directory_are_not_usable(self, tmp_path):
         assert artifact.is_usable_pdf(tmp_path / "nope.pdf") is False
-
-    def test_zero_byte_file(self, tmp_path):
-        p = tmp_path / "empty.pdf"
-        p.write_bytes(b"")
-        assert artifact.is_usable_pdf(p) is False
-
-    def test_html_landing_page(self, tmp_path):
-        p = tmp_path / "landing.pdf"
-        p.write_bytes(b"<!DOCTYPE html><html>Paywall</html>")
-        assert artifact.is_usable_pdf(p) is False
-
-    def test_real_pdf_header(self, tmp_path):
-        p = tmp_path / "real.pdf"
-        p.write_bytes(b"%PDF-1.4\n...")
-        assert artifact.is_usable_pdf(p) is True
-
-    def test_directory_is_not_usable(self, tmp_path):
         d = tmp_path / "adir.pdf"
         d.mkdir()
         assert artifact.is_usable_pdf(d) is False
@@ -56,32 +58,3 @@ class TestCachedHit:
 
         monkeypatch.setattr(Path, "open", vanishing_open)
         assert artifact.cached_hit(p) is None
-
-
-# ---------------------------------------------------------------------------
-# is_definitive_failure / cached_download — the shared protocol
-# ---------------------------------------------------------------------------
-#
-# Verified once here rather than per provider, mirroring how test_throttle.py
-# covers the gating primitive.
-
-
-class TestPdfHeaderScan:
-    """`%PDF-` is looked for in a prefix, not demanded at byte 0."""
-
-    _LEADING = b"\xef\xbb\xbf\n  %PDF-1.7\nbody"
-
-    def test_is_usable_pdf_agrees(self, tmp_path):
-        p = tmp_path / "bom.pdf"
-        p.write_bytes(self._LEADING)
-        assert artifact.is_usable_pdf(p)
-
-    def test_a_landing_page_is_still_rejected(self, tmp_path):
-        p = tmp_path / "landing.pdf"
-        p.write_bytes(b"<html><head><title>Paywall</title></head></html>")
-        assert not artifact.is_usable_pdf(p)
-
-    def test_the_scan_does_not_run_past_its_window(self, tmp_path):
-        p = tmp_path / "late.pdf"
-        p.write_bytes(b"x" * 4096 + b"%PDF-1.7")
-        assert not artifact.is_usable_pdf(p)
