@@ -258,8 +258,15 @@ class TestBatchBackpressureAndSearchChaining:
         assert len(requests) == 20
 
     @pytest.mark.asyncio
-    async def test_search_openalex_chained_to_get_paper_metadata_by_openalex_id_is_one_request(
-        self, monkeypatch
+    @pytest.mark.parametrize(
+        ("doi", "title", "expected_canonical"),
+        [
+            ("https://doi.org/10.1234/chained", "Chained Paper", "10.1234/chained"),
+            (None, "DOI-less Conference Paper", "w4312223440"),
+        ],
+    )
+    async def test_search_openalex_chains_to_get_paper_metadata_in_one_request(
+        self, monkeypatch, doi, title, expected_canonical
     ):
         monkeypatch.setattr(openalex._throttle, "min_gap_seconds", 0.0)
         monkeypatch.setattr(openalex._search_gap, "min_gap_seconds", 0.0)
@@ -272,8 +279,8 @@ class TestBatchBackpressureAndSearchChaining:
                 "results": [
                     {
                         "id": "https://openalex.org/W4312223440",
-                        "doi": "https://doi.org/10.1234/chained",
-                        "title": "Chained Paper",
+                        "doi": doi,
+                        "title": title,
                         "publication_year": 2024,
                         "cited_by_count": 12,
                     }
@@ -288,55 +295,14 @@ class TestBatchBackpressureAndSearchChaining:
         client = httpx.AsyncClient(transport=httpx.MockTransport(respond))
         monkeypatch.setattr(clients, "get_client", lambda *a, **kw: client)
 
-        search_out = await server.search_openalex("chained paper")
+        search_out = await server.search_openalex(title)
         hit = search_out["results"][0]
         meta = await server.get_paper_metadata(hit["openalex_id"])
 
         assert meta["_source"] == "openalex"
-        assert meta["_canonical_id"] == "10.1234/chained"
-        assert meta["title"] == "Chained Paper"
-        assert len(requests) == 1
-
-    @pytest.mark.asyncio
-    async def test_search_openalex_doi_less_hit_chains_into_get_paper_metadata_in_one_request(
-        self, monkeypatch
-    ):
-        monkeypatch.setattr(openalex._throttle, "min_gap_seconds", 0.0)
-        monkeypatch.setattr(openalex._search_gap, "min_gap_seconds", 0.0)
-        requests: list[httpx.Request] = []
-
-        def respond(request: httpx.Request) -> httpx.Response:
-            requests.append(request)
-            payload = {
-                "meta": {"count": 1},
-                "results": [
-                    {
-                        "id": "https://openalex.org/W4312223440",
-                        "doi": None,
-                        "title": "DOI-less Conference Paper",
-                        "publication_year": 2024,
-                        "cited_by_count": 5,
-                    }
-                ],
-            }
-            return httpx.Response(
-                200,
-                headers={"content-type": "application/json"},
-                content=json.dumps(payload).encode(),
-            )
-
-        client = httpx.AsyncClient(transport=httpx.MockTransport(respond))
-        monkeypatch.setattr(clients, "get_client", lambda *a, **kw: client)
-
-        search_out = await server.search_openalex("doi-less paper")
-        hit = search_out["results"][0]
-        assert hit["doi"] is None
-        meta = await server.get_paper_metadata(hit["openalex_id"])
-
-        assert meta["_source"] == "openalex"
-        assert meta["_canonical_id"] == "w4312223440"
-        assert meta["doi"] is None
-        assert meta["title"] == "DOI-less Conference Paper"
+        assert meta["_canonical_id"] == expected_canonical
+        assert meta["doi"] == doi
+        assert meta["title"] == title
         assert len(requests) == 1
 
     @pytest.mark.asyncio

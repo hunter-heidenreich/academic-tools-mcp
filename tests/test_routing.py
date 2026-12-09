@@ -46,17 +46,27 @@ class TestPdfFilename:
 
 
 class TestResolveTarget:
-    def test_arxiv_new_style(self):
-        target = routing.resolve_target("2301.00001")
-        assert target["namespace"] == "arxiv"
-        assert target["canonical"] == "2301.00001"
-
-    def test_arxiv_with_version(self):
-        # The version is part of identity: an imported v2 must not land on
-        # top of a cached v1 (or be served in its place).
-        target = routing.resolve_target("2301.00001v2")
-        assert target["namespace"] == "arxiv"
-        assert target["canonical"] == "2301.00001v2"
+    @pytest.mark.parametrize(
+        ("identifier", "expected_namespace", "expected_canonical"),
+        [
+            ("2301.00001", "arxiv", "2301.00001"),
+            ("2301.00001v2", "arxiv", "2301.00001v2"),
+            ("hep-th/9901001", "arxiv", "hep-th/9901001"),
+            ("https://arxiv.org/abs/2301.00001v2", "arxiv", "2301.00001v2"),
+            ("10.1101/2024.01.01.573838", "biorxiv", "10.1101/2024.01.01.573838"),
+            ("https://doi.org/10.1101/2024.01.01.573838", "biorxiv", "10.1101/2024.01.01.573838"),
+            ("10.18653/v1/2023.acl-long.1", "acl_anthology", "2023.acl-long.1"),
+            ("https://doi.org/10.18653/v1/2023.acl-long.1", "acl_anthology", "2023.acl-long.1"),
+            ("10.1038/s41586-024-00001-1", "manual", "10.1038/s41586-024-00001-1"),
+            ("my-paper-2024", "manual", "my-paper-2024"),
+        ],
+    )
+    def test_routes_identifier_to_namespace_and_canonical(
+        self, identifier, expected_namespace, expected_canonical
+    ):
+        target = routing.resolve_target(identifier)
+        assert target["namespace"] == expected_namespace
+        assert target["canonical"] == expected_canonical
 
     def test_arxiv_versions_get_distinct_targets(self):
         v1 = routing.resolve_target("2301.00001v1")
@@ -64,88 +74,34 @@ class TestResolveTarget:
         assert v1["canonical"] != v2["canonical"]
         assert v1["pdf_path"] != v2["pdf_path"]
 
-    def test_arxiv_old_style(self):
-        target = routing.resolve_target("hep-th/9901001")
-        assert target["namespace"] == "arxiv"
-        assert target["canonical"] == "hep-th/9901001"
 
-    def test_arxiv_url(self):
-        target = routing.resolve_target("https://arxiv.org/abs/2301.00001v2")
-        assert target["namespace"] == "arxiv"
-        assert target["canonical"] == "2301.00001v2"
-
-    def test_biorxiv_doi(self):
-        target = routing.resolve_target("10.1101/2024.01.01.573838")
-        assert target["namespace"] == "biorxiv"
-        assert target["canonical"] == "10.1101/2024.01.01.573838"
-
-    def test_biorxiv_url(self):
-        target = routing.resolve_target("https://doi.org/10.1101/2024.01.01.573838")
-        assert target["namespace"] == "biorxiv"
-
-    def test_acl_doi(self):
-        target = routing.resolve_target("10.18653/v1/2023.acl-long.1")
-        assert target["namespace"] == "acl_anthology"
-
-    def test_acl_doi_url(self):
-        target = routing.resolve_target("https://doi.org/10.18653/v1/2023.acl-long.1")
-        assert target["namespace"] == "acl_anthology"
-
-    def test_generic_doi_falls_back_to_manual(self):
-        target = routing.resolve_target("10.1038/s41586-024-00001-1")
-        assert target["namespace"] == "manual"
-
-    def test_freeform_falls_back_to_manual(self):
-        target = routing.resolve_target("my-paper-2024")
-        assert target["namespace"] == "manual"
-
-
-class TestResolveMetadataSource:
-    def test_arxiv_new_style(self):
-        assert routing.resolve_metadata_source("2301.00001") == "arxiv"
-
-    def test_arxiv_with_version(self):
-        assert routing.resolve_metadata_source("2301.00001v2") == "arxiv"
-
-    def test_arxiv_old_style(self):
-        assert routing.resolve_metadata_source("hep-th/9901001") == "arxiv"
-
-    def test_arxiv_url(self):
-        assert routing.resolve_metadata_source("https://arxiv.org/abs/2301.00001") == "arxiv"
-
-    def test_biorxiv_doi(self):
-        assert routing.resolve_metadata_source("10.1101/2024.01.01.573838") == "biorxiv"
-
-    def test_biorxiv_url(self):
-        assert (
-            routing.resolve_metadata_source("https://doi.org/10.1101/2024.01.01.573838")
-            == "biorxiv"
-        )
-
+class TestResolveMetadata:
     @pytest.mark.parametrize(
-        "identifier",
-        ["10.18653/v1/2023.acl-long.1", "W04-1013", "https://aclanthology.org/P16-1160/"],
+        ("identifier", "expected_source", "expected_canonical"),
+        [
+            ("2301.00001", "arxiv", "2301.00001"),
+            ("2301.00001v2", "arxiv", "2301.00001v2"),
+            ("hep-th/9901001", "arxiv", "hep-th/9901001"),
+            ("https://arxiv.org/abs/2301.00001", "arxiv", "2301.00001"),
+            ("10.1101/2024.01.01.573838", "biorxiv", "10.1101/2024.01.01.573838"),
+            ("https://doi.org/10.1101/2024.01.01.573838", "biorxiv", "10.1101/2024.01.01.573838"),
+            ("10.18653/v1/2023.acl-long.1", "acl_anthology", "2023.acl-long.1"),
+            ("W04-1013", "acl_anthology", "W04-1013"),
+            ("https://aclanthology.org/P16-1160/", "acl_anthology", "P16-1160"),
+            ("10.18653/v1/W17-47", "openalex", "10.18653/v1/w17-47"),
+            ("10.1038/s41586-024-00001-1", "openalex", "10.1038/s41586-024-00001-1"),
+            (
+                "https://doi.org/10.1038/s41586-024-00001-1",
+                "openalex",
+                "10.1038/s41586-024-00001-1",
+            ),
+            ("doi:10.1038/s41586-024-00001-1", "openalex", "10.1038/s41586-024-00001-1"),
+            ("W4312223440", "openalex", "w4312223440"),
+            ("https://openalex.org/W4312223440", "openalex", "w4312223440"),
+            ("my-paper-2024", None, None),
+            ("", None, None),
+        ],
     )
-    def test_acl_identifiers_route_to_the_anthology(self, identifier):
-        assert routing.resolve_metadata_source(identifier) == "acl_anthology"
-
-    def test_an_acl_volume_doi_routes_to_openalex(self):
-        assert routing.resolve_metadata_source("10.18653/v1/W17-47") == "openalex"
-
-    def test_generic_publisher_doi_routes_to_openalex(self):
-        assert routing.resolve_metadata_source("10.1038/s41586-024-00001-1") == "openalex"
-
-    def test_doi_url_routes_to_openalex(self):
-        assert (
-            routing.resolve_metadata_source("https://doi.org/10.1038/s41586-024-00001-1")
-            == "openalex"
-        )
-
-    def test_doi_prefix_routes_to_openalex(self):
-        assert routing.resolve_metadata_source("doi:10.1038/s41586-024-00001-1") == "openalex"
-
-    def test_freeform_label_returns_none(self):
-        assert routing.resolve_metadata_source("my-paper-2024") is None
-
-    def test_empty_string_returns_none(self):
-        assert routing.resolve_metadata_source("") is None
+    def test_resolve_metadata_and_source(self, identifier, expected_source, expected_canonical):
+        assert routing.resolve_metadata(identifier) == (expected_source, expected_canonical)
+        assert routing.resolve_metadata_source(identifier) == expected_source

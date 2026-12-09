@@ -264,3 +264,27 @@ class TestInstitutionName:
     )
     def test_pulls_the_name_out_of_every_shape_crossref_deposits(self, value, expected):
         assert crossref_parse.institution_name(value) == expected
+
+
+class TestWorkDate:
+    """Unit coverage for ``crossref_parse.work_date``."""
+
+    @pytest.mark.parametrize(
+        ("work", "expected"),
+        [
+            ({"posted": {"date-parts": [[2025, 11, 3]]}}, (2025, "2025-11-03")),
+            (
+                {"issued": {"date-parts": [[2024]]}, "posted": {"date-parts": [[2023]]}},
+                (2024, "2024"),
+            ),
+            ({"issued": {"date-parts": None}}, (None, None)),
+            ({"issued": {"date-parts": []}}, (None, None)),
+            ({"issued": {"date-parts": [[None]]}}, (None, None)),
+            ({"issued": {"date-parts": [[True, False, True]]}}, (None, None)),
+            ({"issued": {"date-parts": [[2024, True, 3]]}}, (2024, "2024")),
+            ({"issued": {"date-parts": [[2024, 5, False]]}}, (2024, "2024-05")),
+            ({}, (None, None)),
+        ],
+    )
+    def test_work_date(self, work, expected) -> None:
+        assert crossref_parse.work_date(work) == expected

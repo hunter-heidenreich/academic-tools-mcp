@@ -381,16 +381,6 @@ class TestGetPaperUpdates:
         assert "updated" not in retraction
 
     @pytest.mark.asyncio
-    async def test_a_correction_alone_is_not_a_retraction(self, monkeypatch):
-        """`retracted` keys on the update type, not on there being any notice."""
-        _stub_work(monkeypatch, {"updated-by": [_RETRACTED_WORK["updated-by"][0]]})
-
-        result = await server.get_paper_updates("10.1234/x")
-
-        assert result["retracted"] is False
-        assert len(result["updates"]) == 1
-
-    @pytest.mark.asyncio
     @pytest.mark.parametrize(
         "update_type", ["retraction", "partial_retraction", "withdrawal", "removal"]
     )

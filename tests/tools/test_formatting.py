@@ -357,3 +357,58 @@ class TestCrossrefCitedByCount:
         """Nothing below a Crossref item is typed, so the value is guarded, not trusted."""
         work = {"title": ["X"], "is-referenced-by-count": value}
         assert formatting.format_crossref_metadata(work, "10.1/x")["cited_by_count"] is None
+
+
+class TestFormatOpenalexWorkTriage:
+    def test_extracts_full_triage_slice(self) -> None:
+        from tests.helpers.provider_fakes import make_openalex_work
+
+        work = make_openalex_work(
+            id="https://openalex.org/W42",
+            doi="https://doi.org/10.1038/Nature12373",
+            ids={
+                "pmid": "https://pubmed.ncbi.nlm.nih.gov/20079334",
+                "pmcid": "https://www.ncbi.nlm.nih.gov/pmc/articles/PMC1762313",
+                "arxiv": "https://arxiv.org/abs/1706.03762v2",
+            },
+            title="Triage Paper",
+            publication_year=2024,
+            cited_by_count=99,
+            open_access={"is_oa": True},
+            authorships=[
+                {"author": {"display_name": "Ada Lovelace"}},
+                {"author": {"display_name": "Charles Babbage"}},
+            ],
+        )
+
+        assert formatting.format_openalex_work_triage(work) == {
+            "doi": "10.1038/Nature12373",
+            "openalex_id": "https://openalex.org/W42",
+            "pmid": "20079334",
+            "pmcid": "PMC1762313",
+            "arxiv_id": "1706.03762",
+            "title": "Triage Paper",
+            "first_author": "Ada Lovelace",
+            "author_count": 2,
+            "publication_year": 2024,
+            "cited_by_count": 99,
+            "is_oa": True,
+        }
+
+    def test_guards_missing_and_malformed_nested_fields(self) -> None:
+        out = formatting.format_openalex_work_triage(
+            {"doi": 123, "authorships": None, "open_access": "bad", "ids": "bad"}
+        )
+
+        assert out["doi"] is None
+        assert out["first_author"] is None
+        assert out["author_count"] == 0
+        assert out["is_oa"] is None
+        assert out["pmid"] is None
+        assert out["pmcid"] is None
+        assert out["arxiv_id"] is None
+
+    @pytest.mark.parametrize("bad_authorships", [["not a dict"], [{"author": None}]])
+    def test_malformed_authorship_entries_degrade_cleanly(self, bad_authorships) -> None:
+        out = formatting.format_openalex_work_triage({"authorships": bad_authorships})
+        assert out["first_author"] is None
