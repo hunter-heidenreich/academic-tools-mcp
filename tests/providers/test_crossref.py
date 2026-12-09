@@ -151,44 +151,25 @@ class TestSearchWorksShapeGuards:
     of the provider, in neither `_PARSE_ERRORS` nor `HTTPX_ERRORS`.
     """
 
-    @pytest.mark.parametrize("message", ["not-an-object", 5, None, ["a", "list"], True])
-    @pytest.mark.asyncio
-    async def test_non_dict_message_is_a_parse_error(self, monkeypatch, message):
-        stub_json_responses(monkeypatch, {"message": message}, provider=crossref)
-
-        result = await crossref.search_works("some title")
-
-        assert "error" in result
-        assert result["retryable"] is True
-
     @pytest.mark.parametrize(
-        "items",
+        "payload",
         [
-            "abc",
-            5,
-            {"DOI": "10.1/a"},
-            True,
-            # Falsy, and so hidden behind an `or []` until it was removed: each of these
-            # answered "no papers match" on a body that never carried a result set.
-            "",
-            0,
-            {},
-            False,
+            {"message": "not-an-object"},
+            {"message": 5},
+            {"message": None},
+            {"message": ["a", "list"]},
+            {"message": True},
+            {"status": "ok"},
+            {"message": {"total-results": 0}},
+            *(
+                _search_response(bad)
+                for bad in ("abc", 5, {"DOI": "10.1/a"}, True, "", 0, {}, False)
+            ),
         ],
     )
     @pytest.mark.asyncio
-    async def test_non_list_items_is_a_parse_error(self, monkeypatch, items):
-        stub_json_responses(monkeypatch, _search_response(items), provider=crossref)
-
-        result = await crossref.search_works("some title")
-
-        assert "error" in result
-        assert result["retryable"] is True
-
-    @pytest.mark.asyncio
-    async def test_a_message_without_items_is_a_parse_error(self, monkeypatch):
-        """Crossref always sends the key; a response without it is not an empty page."""
-        stub_json_responses(monkeypatch, {"message": {"total-results": 0}}, provider=crossref)
+    async def test_bad_shape_is_a_parse_error(self, monkeypatch, payload):
+        stub_json_responses(monkeypatch, payload, provider=crossref)
 
         result = await crossref.search_works("some title")
 
@@ -203,15 +184,6 @@ class TestSearchWorksShapeGuards:
         result = await crossref.search_works("nothing matches this")
 
         assert result == {"items": [], "total_results": 0}
-
-    @pytest.mark.asyncio
-    async def test_missing_message_key_is_a_parse_error(self, monkeypatch):
-        stub_json_responses(monkeypatch, {"status": "ok"}, provider=crossref)
-
-        result = await crossref.search_works("some title")
-
-        assert "error" in result
-        assert result["retryable"] is True
 
     @pytest.mark.parametrize("doi", [True, 5, ["10.1/a"], {"v": "10.1/a"}])
     @pytest.mark.asyncio

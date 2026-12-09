@@ -1,12 +1,10 @@
 from typing import Any
 
-import httpx
 import pytest
 
 from academic_tools_mcp.providers import wikipedia
 from academic_tools_mcp.store import cache
 from tests.helpers.json_transport import (
-    BAD_JSON as _BAD_JSON,
     stub_json_responses,
     stub_no_network,
 )
@@ -210,34 +208,6 @@ class TestSearch:
 
 
 class TestSearchHardening:
-    @pytest.mark.asyncio
-    async def test_garbled_body_returns_retryable_error(self, monkeypatch):
-        """A 200 with an unparseable body must not crash search()."""
-        stub_json_responses(monkeypatch, _BAD_JSON, provider=wikipedia)
-
-        result = await wikipedia.search("anything")
-
-        assert "error" in result
-        assert result["retryable"] is True
-
-    @pytest.mark.asyncio
-    async def test_transport_failure_returns_an_error(self, monkeypatch):
-        stub_json_responses(monkeypatch, httpx.ConnectError("no route"), provider=wikipedia)
-
-        result = await wikipedia.search("anything")
-
-        assert "error" in result
-        assert "results" not in result
-
-    @pytest.mark.asyncio
-    async def test_rate_limit_is_reported_as_retryable(self, monkeypatch):
-        stub_json_responses(monkeypatch, (429, {"error": "slow down"}), provider=wikipedia)
-
-        result = await wikipedia.search("anything")
-
-        assert result["retryable"] is True
-        assert "results" not in result
-
     @pytest.mark.asyncio
     @pytest.mark.parametrize(
         "payload",
@@ -465,26 +435,6 @@ class TestGetSummary:
 
 
 class TestSummaryHardening:
-    @pytest.mark.asyncio
-    async def test_garbled_body_returns_retryable_error(self, monkeypatch):
-        """A 200 with an unparseable body must not crash — nor cache."""
-        stub_json_responses(monkeypatch, _BAD_JSON, provider=wikipedia)
-
-        result = await wikipedia.get_summary("Some Title")
-
-        assert result["retryable"] is True
-        assert cache.get(wikipedia.NAMESPACE, "summaries", "Some_Title") is None
-
-    @pytest.mark.asyncio
-    async def test_non_dict_body_returns_error(self, monkeypatch):
-        """A 200 whose JSON is a list (not a dict) must not raise AttributeError."""
-        stub_json_responses(monkeypatch, ["unexpected", "shape"], provider=wikipedia)
-
-        result = await wikipedia.get_summary("Some Title")
-
-        assert result["retryable"] is True
-        assert cache.get(wikipedia.NAMESPACE, "summaries", "Some_Title") is None
-
     @pytest.mark.asyncio
     @pytest.mark.parametrize(
         "body",

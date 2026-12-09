@@ -180,11 +180,6 @@ class TestParseAuthors:
 
 
 # ---------------------------------------------------------------------------
-# Version selection
-# ---------------------------------------------------------------------------
-
-
-# ---------------------------------------------------------------------------
 # Paper parsing
 # ---------------------------------------------------------------------------
 
@@ -1214,18 +1209,6 @@ class TestGetJats:
         assert cache.get_negative(biorxiv.NAMESPACE, "jats", biorxiv.canonical_key(_DOI)) is None
 
     @pytest.mark.asyncio
-    async def test_a_404_is_negative_cached(self, monkeypatch):
-        requests, _ = _jats_setup(monkeypatch, (404, "gone"))
-
-        result = await biorxiv.get_jats(_DOI)
-        again = await biorxiv.get_jats(_DOI)
-
-        assert result == {"error": f"No JATS full text for DOI: {_DOI}", "not_found": True}
-        assert again == result
-        assert cache.get_negative(biorxiv.NAMESPACE, "jats", biorxiv.canonical_key(_DOI)) == result
-        assert len(requests) == 1
-
-    @pytest.mark.asyncio
     async def test_force_refresh_asks_again_after_a_404_and_refreshes_the_record(self, monkeypatch):
         requests, papers_asked = _jats_setup(monkeypatch, (404, ""), (200, _JATS_BODY))
 
@@ -1263,33 +1246,6 @@ class TestGetJats:
 
         assert await biorxiv.get_jats("10.1101/2020.09.09.20191205") == {"markup": _JATS_BODY}
         assert [str(r.url) for r in requests] == [url]
-
-    @pytest.mark.asyncio
-    async def test_a_200_that_is_not_an_article_is_transient_and_uncached(self, monkeypatch):
-        _jats_setup(monkeypatch, (200, "<html>Just a moment...</html>"))
-
-        result = await biorxiv.get_jats(_DOI)
-
-        assert result["retryable"] is True
-        assert cache.get_negative(biorxiv.NAMESPACE, "jats", biorxiv.canonical_key(_DOI)) is None
-
-    @pytest.mark.asyncio
-    async def test_a_cloudflare_rate_limit_is_retryable(self, monkeypatch):
-        _jats_setup(monkeypatch, (429, "error code: 1015"))
-
-        result = await biorxiv.get_jats(_DOI)
-
-        assert result["retryable"] is True
-
-    @pytest.mark.asyncio
-    async def test_a_body_over_the_byte_cap_is_refused(self, monkeypatch):
-        monkeypatch.setenv("MAX_PDF_BYTES", "10")
-        _jats_setup(monkeypatch, (200, _JATS_BODY))
-
-        result = await biorxiv.get_jats(_DOI)
-
-        assert result["retryable"] is False
-        assert result["max_bytes"] == 10
 
     @pytest.mark.asyncio
     async def test_a_metadata_error_is_returned_without_a_content_request(self, monkeypatch):

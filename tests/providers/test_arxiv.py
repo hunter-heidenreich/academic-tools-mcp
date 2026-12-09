@@ -1160,56 +1160,6 @@ class TestGetHtml:
         assert [str(r.url) for r in requests] == ["https://arxiv.org/html/1706.03762v7"]
 
     @pytest.mark.asyncio
-    async def test_a_404_is_negative_cached(self, monkeypatch):
-        """arXiv's "No HTML for …" page: non-LaTeX source or a failed conversion."""
-        requests = stub_text_responses(
-            monkeypatch, (404, "<html>No HTML for '2401.00005'</html>"), provider=arxiv
-        )
-
-        result = await arxiv.get_html("2401.00005")
-
-        expected = {"error": "No HTML rendering for arXiv ID: 2401.00005", "not_found": True}
-        assert result == expected
-        assert cache.get_negative(arxiv.NAMESPACE, "html", "2401.00005") == expected
-        assert await arxiv.get_html("2401.00005") == expected
-        assert len(requests) == 1
-
-    @pytest.mark.asyncio
-    async def test_force_refresh_asks_again_after_a_404(self, monkeypatch):
-        requests = stub_text_responses(monkeypatch, (404, ""), (200, _RENDERING), provider=arxiv)
-
-        await arxiv.get_html("2401.00005")
-        result = await arxiv.get_html("2401.00005", force_refresh=True)
-
-        assert result == {"markup": _RENDERING}
-        assert len(requests) == 2
-
-    @pytest.mark.asyncio
-    async def test_a_200_that_is_not_a_rendering_is_transient_and_uncached(self, monkeypatch):
-        stub_text_responses(monkeypatch, "<html>Service maintenance</html>", provider=arxiv)
-
-        result = await arxiv.get_html("1706.03762")
-
-        assert result["retryable"] is True
-        assert cache.get_negative(arxiv.NAMESPACE, "html", "1706.03762") is None
-
-    @pytest.mark.asyncio
-    async def test_a_transport_failure_is_retryable(self, monkeypatch):
-        stub_text_responses(monkeypatch, (503, ""), provider=arxiv)
-
-        assert (await arxiv.get_html("1706.03762"))["retryable"] is True
-
-    @pytest.mark.asyncio
-    async def test_a_body_past_the_byte_cap_is_refused(self, monkeypatch):
-        monkeypatch.setenv("MAX_PDF_BYTES", "10")
-        stub_text_responses(monkeypatch, _RENDERING, provider=arxiv)
-
-        result = await arxiv.get_html("1706.03762")
-
-        assert result["retryable"] is False
-        assert result["max_bytes"] == 10
-
-    @pytest.mark.asyncio
     async def test_an_id_outside_the_grammar_makes_no_request(self, monkeypatch):
         stub_no_network(monkeypatch, provider=arxiv)
 

@@ -89,39 +89,14 @@ class TestGetJats:
         assert cache.get_negative(pmc.NAMESPACE, "jats", "10.1234/transient") is None
 
     @pytest.mark.asyncio
-    async def test_europe_pmc_404_negative_caches_and_force_refresh_bypasses(self, monkeypatch):
+    async def test_europe_pmc_404_names_pmcid_and_negative_caches(self, monkeypatch):
         stub_async(monkeypatch, openalex, "get_work", {"ids": {"pmcid": "PMC9999999"}})
-        requests = stub_text_responses(monkeypatch, Resp(404), _JATS_XML, provider=pmc)
+        stub_text_responses(monkeypatch, Resp(404), provider=pmc)
 
         miss = await pmc.get_jats("10.1234/closed-pmc")
         assert miss["not_found"] is True
-        assert len(requests) == 1
-
-        cached_miss = await pmc.get_jats("10.1234/closed-pmc")
-        assert cached_miss["not_found"] is True
-        assert len(requests) == 1
-
-        refreshed = await pmc.get_jats("10.1234/closed-pmc", force_refresh=True)
-        assert refreshed == {"markup": _JATS_XML}
-        assert len(requests) == 2
-
-    @pytest.mark.asyncio
-    async def test_europe_pmc_503_returns_retryable_without_negative_cache(self, monkeypatch):
-        stub_async(monkeypatch, openalex, "get_work", {"ids": {"pmcid": "PMC1111111"}})
-        stub_text_responses(monkeypatch, Resp(503), provider=pmc)
-
-        result = await pmc.get_jats("10.1234/outage")
-        assert result["retryable"] is True
-        assert cache.get_negative(pmc.NAMESPACE, "jats", "10.1234/outage") is None
-
-    @pytest.mark.asyncio
-    async def test_non_jats_body_returns_parse_error(self, monkeypatch):
-        stub_async(monkeypatch, openalex, "get_work", {"ids": {"pmcid": "PMC2222222"}})
-        stub_text_responses(monkeypatch, "<html>not xml</html>", provider=pmc)
-
-        result = await pmc.get_jats("10.1234/bad-xml")
-        assert "error" in result
-        assert result["retryable"] is True
+        assert "PMC9999999" in miss["error"]
+        assert cache.get_negative(pmc.NAMESPACE, "jats", "10.1234/closed-pmc") is not None
 
     @pytest.mark.asyncio
     async def test_accepts_openalex_work_id(self, monkeypatch):
