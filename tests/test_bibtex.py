@@ -556,23 +556,6 @@ class TestTitleCaseProtection:
         assert bib.count("{") == bib.count("}")
 
 
-class TestFirstKeyWord:
-    @pytest.mark.parametrize(
-        ("title", "expected"),
-        [
-            ("A Novel Approach", "novel"),
-            # A digit inside a word distinguishes it; a wholly numeric token doesn't.
-            ("3D Shape Analysis", "3d"),
-            ("100 Years of Solitude", "years"),
-            ("The And Of", "untitled"),
-            ("深度学习", "untitled"),
-            ("", "untitled"),
-        ],
-    )
-    def test_word(self, title, expected):
-        assert bibtex._first_key_word(title) == expected
-
-
 class TestEscapeBibtex:
     @pytest.mark.parametrize(
         ("raw", "expected"),
@@ -923,6 +906,10 @@ class TestTitleStopwords:
     @pytest.mark.parametrize(
         ("title", "expected"),
         [
+            ("A Novel Approach", "novel"),
+            # A digit inside a word distinguishes it; a wholly numeric token doesn't.
+            ("3D Shape Analysis", "3d"),
+            ("100 Years of Solitude", "years"),
             # Romance article — 1.3% of sampled OpenAlex titles started with one.
             ("La dimensione internazionale", "dimensione"),
             ("Der Aufbau der Materie", "aufbau"),
@@ -942,6 +929,7 @@ class TestTitleStopwords:
             # Nothing significant left.
             ("The And Of", "untitled"),
             ("深度学习", "untitled"),
+            ("", "untitled"),
         ],
     )
     def test_first_key_word(self, title, expected):

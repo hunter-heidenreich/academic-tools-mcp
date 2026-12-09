@@ -256,85 +256,29 @@ class TestExtractSnippet:
 
 
 class TestFilenameToCanonical:
-    def test_arxiv_new_style_passes_through(self):
-        # New-style arXiv IDs have no slashes, so no inversion needed.
-        assert corpus._filename_to_canonical("arxiv", "2301.00001") == "2301.00001"
-
-    def test_arxiv_old_style_restores_slash(self):
-        # Old-style IDs like hep-th/9901001 are stored with the slash
-        # converted to underscore; we must restore the slash so
-        # get_paper_metadata still finds them.
-        assert corpus._filename_to_canonical("arxiv", "hep-th_9901001") == "hep-th/9901001"
-
-    def test_arxiv_old_style_non_physics_restores_slash(self):
-        # Old-style IDs are NOT limited to the hyphenated physics archives.
-        # cs/, math/, stat/, etc. take the same archive/NNNNNNN shape and
-        # must round-trip too — a hardcoded prefix list silently dropped them.
-        assert corpus._filename_to_canonical("arxiv", "cs_0501001") == "cs/0501001"
-        assert corpus._filename_to_canonical("arxiv", "math_0309136") == "math/0309136"
-
-    def test_arxiv_old_style_with_subject_class_restores_slash(self):
-        # Subject-class form, lowercased by canonical_arxiv_id:
-        # "math.GT/0309136" → canonical "math.gt/0309136" → stem
-        # "math.gt_0309136" on disk → must invert back.
-        assert corpus._filename_to_canonical("arxiv", "math.gt_0309136") == "math.gt/0309136"
-
-    def test_biorxiv_restores_single_slash(self):
-        assert (
-            corpus._filename_to_canonical("biorxiv", "10.1101_2024.01.01.123")
-            == "10.1101/2024.01.01.123"
-        )
-
-    def test_acl_anthology_stem_is_the_anthology_id(self):
-        # The key is the Anthology ID, which carries no slash to restore.
-        assert (
-            corpus._filename_to_canonical("acl_anthology", "2023.acl-long.1") == "2023.acl-long.1"
-        )
-        assert corpus._filename_to_canonical("acl_anthology", "P16-1160") == "P16-1160"
-
-    def test_manual_freeform_label_passes_through(self):
-        # A label that isn't DOI-shaped has no slash to restore.
-        assert corpus._filename_to_canonical("manual", "my-imported-paper") == "my-imported-paper"
-
-    def test_manual_publisher_doi_restores_slash(self):
-        # resolve_target sends every non-arXiv/bioRxiv/ACL DOI to the manual
-        # namespace, so most manual stems are publisher DOIs. The registrant is
-        # digits only, so the first "_" after it is unambiguously the slash —
-        # without restoring it the hit's canonical_id chains nowhere.
-        assert (
-            corpus._filename_to_canonical("manual", "10.1038_s41586-021-03819-2")
-            == "10.1038/s41586-021-03819-2"
-        )
-
-    def test_manual_only_the_registrant_slash_is_restored(self):
-        # A suffix underscore is left alone: only the slash the registrant
-        # prefix introduced is decidable.
-        assert corpus._filename_to_canonical("manual", "10.1234_a_b") == "10.1234/a_b"
-
-    def test_percent_escapes_are_decoded(self):
-        # safe_stem percent-encodes anything outside [A-Za-z0-9.-]; the
-        # inversion must decode it or the id doesn't round-trip.
-        stem = stems.safe_stem("10.1002/(sici)1097-0258")
-        assert corpus._filename_to_canonical("manual", stem) == "10.1002/(sici)1097-0258"
-
-    def test_a_literal_percent_is_not_read_as_an_escape(self):
-        # safe_stem writes a literal "%" as "%25", so one unquote is its exact
-        # inverse and can't manufacture an escape that was never there.
-        stem = stems.safe_stem("10.1234/a%2fb")
-        assert corpus._filename_to_canonical("manual", stem) == "10.1234/a%2fb"
-
-    def test_arxiv_old_style_keeps_its_version(self):
-        # canonical_arxiv_id deliberately keeps the version, so a versioned
-        # old-style stem occurs and must invert like any other.
-        assert corpus._filename_to_canonical("arxiv", "hep-th_9901001v2") == ("hep-th/9901001v2")
-
-    def test_a_namespace_repair_that_does_not_apply_passes_through(self):
-        # A bioRxiv stem that does not carry the registrant prefix has no
-        # decidable slash to restore.
-        assert corpus._filename_to_canonical("biorxiv", "weird_stem") == "weird_stem"
-
-    def test_an_unknown_namespace_passes_through(self):
-        assert corpus._filename_to_canonical("openalex", "10.1234_x") == "10.1234_x"
+    @pytest.mark.parametrize(
+        ("namespace", "stem", "expected"),
+        [
+            ("arxiv", "2301.00001", "2301.00001"),
+            ("arxiv", "hep-th_9901001", "hep-th/9901001"),
+            ("arxiv", "hep-th_9901001v2", "hep-th/9901001v2"),
+            ("arxiv", "cs_0501001", "cs/0501001"),
+            ("arxiv", "math_0309136", "math/0309136"),
+            ("arxiv", "math.gt_0309136", "math.gt/0309136"),
+            ("biorxiv", "10.1101_2024.01.01.123", "10.1101/2024.01.01.123"),
+            ("biorxiv", "weird_stem", "weird_stem"),
+            ("acl_anthology", "2023.acl-long.1", "2023.acl-long.1"),
+            ("acl_anthology", "P16-1160", "P16-1160"),
+            ("manual", "my-imported-paper", "my-imported-paper"),
+            ("manual", "10.1038_s41586-021-03819-2", "10.1038/s41586-021-03819-2"),
+            ("manual", "10.1234_a_b", "10.1234/a_b"),
+            ("manual", stems.safe_stem("10.1002/(sici)1097-0258"), "10.1002/(sici)1097-0258"),
+            ("manual", stems.safe_stem("10.1234/a%2fb"), "10.1234/a%2fb"),
+            ("openalex", "10.1234_x", "10.1234_x"),
+        ],
+    )
+    def test_inverts_or_passes_through_stem(self, namespace, stem, expected):
+        assert corpus._filename_to_canonical(namespace, stem) == expected
 
     @pytest.mark.parametrize(
         "identifier",
