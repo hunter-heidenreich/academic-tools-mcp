@@ -266,11 +266,6 @@ def _parse_versions(collection: list[dict[str, Any]]) -> list[dict[str, Any]]:
     ]
 
 
-def _pick_latest_version(collection: list[dict[str, Any]]) -> dict[str, Any]:
-    """Select the latest version from a bioRxiv API collection array."""
-    return max(collection, key=_safe_version)
-
-
 def _parse_paper(raw: dict[str, Any], requested_doi: str = "") -> dict[str, Any]:
     """Convert a raw bioRxiv API entry into a normalized paper dict.
 
@@ -444,7 +439,7 @@ async def _get_details(doi: str, *, force_refresh: bool = False) -> dict[str, An
 
                 collection = fallback
 
-            paper = _parse_paper(_pick_latest_version(collection), bare)
+            paper = _parse_paper(max(collection, key=_safe_version), bare)
             paper["versions"] = _parse_versions(collection)
         except http.JSON_PARSE_ERRORS:
             # A 200 body we couldn't parse is transient, not "not found" — never

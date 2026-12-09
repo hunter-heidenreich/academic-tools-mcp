@@ -51,18 +51,17 @@ _single_flight = singleflight.SingleFlight()
 _POSITIVE_TTL_SECONDS = 30 * 86400.0
 
 
-def _build_headers() -> dict[str, str]:
-    """Headers from ``WIKIPEDIA_MAILTO``. Wikimedia's UA policy wants a contact."""
-    return useragent.headers(config.get("WIKIPEDIA_MAILTO"))
-
-
 def _get_client() -> httpx.AsyncClient:
     """The pooled AsyncClient. Configured here or nowhere — see ``clients.get_client``.
 
     Headers are mandatory, not polite: an unidentified client is capped at 10 req/min,
     where a compliant User-Agent gets 200.
     """
-    return clients.get_client(NAMESPACE, headers=_build_headers(), timeout=15.0)
+    return clients.get_client(
+        NAMESPACE,
+        headers=useragent.headers(config.get("WIKIPEDIA_MAILTO")),
+        timeout=15.0,
+    )
 
 
 _throttle = Throttle(

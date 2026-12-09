@@ -46,7 +46,7 @@ async def cached_json_get(
     url_guard: Callable[[], bool] | None = None,
     on_404: Callable[[], Awaitable[str]] | None = None,
     error_fn: Callable[[Exception], dict[str, Any]] | None = None,
-    on_stored: Callable[[dict[str, Any]], None] | None = None,
+    on_stored: Callable[[dict[str, Any]], Any] | None = None,
     force_refresh: bool = False,
     sf_key: Hashable | None = None,
 ) -> dict[str, Any]:

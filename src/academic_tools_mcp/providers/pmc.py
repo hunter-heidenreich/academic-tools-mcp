@@ -59,7 +59,8 @@ async def _throttled_get(url: str, **kwargs: Any) -> httpx.Response:
 
 def normalize_pmcid(raw: str) -> str | None:
     """Extract a canonical ``PMC<digits>`` ID from a bare ID or PMC URL, else ``None``."""
-    return openalex.normalize_pmcid(raw) if openalex.is_pmcid(raw) else None
+    normalized = openalex.normalize_pmcid(raw)
+    return normalized if openalex.is_pmcid(normalized) else None
 
 
 def extract_pmcid(work: dict[str, Any]) -> str | None:

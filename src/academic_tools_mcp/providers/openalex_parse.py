@@ -13,10 +13,7 @@ from ..net import http
 from ..util import doinorm, orcidnorm
 from ..util.jsonshape import as_dict, non_empty_str, non_neg_int as _non_neg_int
 
-
-def canonical_doi(doi: str) -> str:
-    """Return a canonical lowercase DOI string for cache keying."""
-    return doinorm.canonical(doi)
+canonical_doi = doinorm.canonical
 
 
 def _usable_http_url(value: Any) -> str | None:
