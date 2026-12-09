@@ -10,8 +10,26 @@ from typing import Any
 
 import httpx
 
+from ..download import streaming
 from ..net import http
 from ..store import cache, singleflight
+
+
+async def json_get(
+    fetch_response: Callable[[], Awaitable[httpx.Response]],
+    *,
+    label: str,
+    error_fn: Callable[[Exception], dict[str, Any]] | None = None,
+) -> tuple[Any, dict[str, Any] | None]:
+    """Run an uncached JSON GET, returning ``(data, None)`` or ``(None, error_dict)``."""
+    try:
+        response = await fetch_response()
+        response.raise_for_status()
+        return response.json(), None
+    except http.JSON_PARSE_ERRORS:
+        return None, http.parse_error_dict(label)
+    except http.HTTPX_ERRORS as e:
+        return None, error_fn(e) if error_fn is not None else http.error_dict(label, e)
 
 
 async def cached_json_get(
@@ -29,7 +47,6 @@ async def cached_json_get(
     on_404: Callable[[], Awaitable[str]] | None = None,
     error_fn: Callable[[Exception], dict[str, Any]] | None = None,
     on_stored: Callable[[dict[str, Any]], None] | None = None,
-    neg_ttl: float | None = None,
     force_refresh: bool = False,
     sf_key: Hashable | None = None,
 ) -> dict[str, Any]:
@@ -49,10 +66,7 @@ async def cached_json_get(
             if response.status_code == 404:
                 msg = await on_404() if on_404 is not None else not_found_error
                 err = http.not_found(msg)
-                if neg_ttl is None:
-                    cache.put_negative(namespace, entity, canonical, err)
-                else:
-                    cache.put_negative(namespace, entity, canonical, err, ttl_seconds=neg_ttl)
+                cache.put_negative(namespace, entity, canonical, err)
                 return err
             response.raise_for_status()
             data = response.json()
@@ -76,6 +90,67 @@ async def cached_json_get(
         entity=entity,
         canonical=canonical,
         positive_ttl=positive_ttl,
+        fetch=_fetch,
+        force_refresh=force_refresh,
+        sf_key=sf_key,
+    )
+
+
+async def cached_markup_get(
+    *,
+    single_flight: singleflight.SingleFlight,
+    namespace: str,
+    label: str,
+    entity: str,
+    canonical: str,
+    neg_ttl: float,
+    fetch_response: Callable[
+        [Callable[[str], dict[str, Any]]],
+        Awaitable[httpx.Response | dict[str, Any]],
+    ],
+    not_found_error: str,
+    kind: str,
+    marker: str,
+    parse_detail: str,
+    force_refresh: bool = False,
+    sf_key: Hashable | None = None,
+) -> dict[str, Any]:
+    """Run the negative-cached markup GET protocol (JATS XML / arXiv HTML).
+
+    ``fetch_response`` receives a ``not_found(msg)`` helper that negative-caches
+    and returns a ``not_found`` error dict; it returns either an ``httpx.Response``
+    or an early error dict. Converted markdown is the only positive cache.
+    """
+
+    async def _fetch() -> dict[str, Any]:
+        def _not_found(msg: str) -> dict[str, Any]:
+            err = http.not_found(msg)
+            cache.put_negative(namespace, entity, canonical, err, ttl_seconds=neg_ttl)
+            return err
+
+        try:
+            result = await fetch_response(_not_found)
+            if isinstance(result, dict):
+                return result
+            if result.status_code == 404:
+                return _not_found(not_found_error)
+            result.raise_for_status()
+        except http.HTTPX_ERRORS as e:
+            return http.error_dict(label, e)
+
+        return streaming.markup_dict(
+            result,
+            label=label,
+            kind=kind,
+            marker=marker,
+            parse_detail=parse_detail,
+        )
+
+    return await cache.cached_lookup(
+        single_flight=single_flight,
+        namespace=namespace,
+        entity=entity,
+        canonical=canonical,
         fetch=_fetch,
         force_refresh=force_refresh,
         sf_key=sf_key,

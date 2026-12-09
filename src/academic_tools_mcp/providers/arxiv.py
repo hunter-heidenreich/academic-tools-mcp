@@ -16,6 +16,7 @@ from ..net import clients, http, stats
 from ..net.throttle import Throttle
 from ..store import cache, singleflight, stems
 from ..util import config, useragent
+from . import fetch
 from .arxiv_parse import (
     _ATOM_NS,
     _OAI_NS,
@@ -544,42 +545,35 @@ async def get_html(arxiv_id: str, *, force_refresh: bool = False) -> dict[str, A
     """
     canonical = canonical_arxiv_id(arxiv_id)
 
-    async def _fetch() -> dict[str, Any]:
+    async def _fetch(
+        _not_found: Callable[[str], dict[str, Any]],
+    ) -> httpx.Response | dict[str, Any]:
         bare = normalize_arxiv_id(arxiv_id)
         # Shape-gated: only a grammar-valid id is interpolated into the HTML host's path.
         if not _is_arxiv_shape(bare):
             return http.not_found(f"Not an arXiv ID: {arxiv_id}")
 
-        try:
-            response = await _throttled_get(
-                _HTML_URL_TEMPLATE.format(bare), timeout=_PDF_TIMEOUT_SECONDS
-            )
-            if response.status_code == 404:
-                err = http.not_found(f"No HTML rendering for arXiv ID: {arxiv_id}")
-                cache.put_negative(NAMESPACE, "html", canonical, err, ttl_seconds=_NEG_TTL_SECONDS)
-                return err
-            # Uncached: the negative entry above means "no rendering", which this is not.
-            if _is_edge_rejection(response):
-                return _edge_rejection_dict(response.status_code)
-            response.raise_for_status()
-        except http.HTTPX_ERRORS as e:
-            return http.error_dict(LABEL, e)
-
-        return streaming.markup_dict(
-            response,
-            label=LABEL,
-            kind="HTML",
-            marker=_HTML_MARKER,
-            parse_detail="was not a LaTeXML rendering",
+        response = await _throttled_get(
+            _HTML_URL_TEMPLATE.format(bare), timeout=_PDF_TIMEOUT_SECONDS
         )
+        # Uncached: a 404 negative entry means "no rendering", which an edge block is not.
+        if _is_edge_rejection(response):
+            return _edge_rejection_dict(response.status_code)
+        return response
 
     # Tuple-keyed to stay distinct from get_paper's and download_pdf's slots.
-    return await cache.cached_lookup(
+    return await fetch.cached_markup_get(
         single_flight=_single_flight,
         namespace=NAMESPACE,
+        label=LABEL,
         entity="html",
         canonical=canonical,
-        fetch=_fetch,
+        neg_ttl=_NEG_TTL_SECONDS,
+        fetch_response=_fetch,
+        not_found_error=f"No HTML rendering for arXiv ID: {arxiv_id}",
+        kind="HTML",
+        marker=_HTML_MARKER,
+        parse_detail="was not a LaTeXML rendering",
         force_refresh=force_refresh,
         sf_key=("html", canonical),
     )

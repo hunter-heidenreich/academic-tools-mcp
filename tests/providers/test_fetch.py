@@ -64,7 +64,6 @@ class TestCachedJsonGet:
             "parse": lambda d: d,
             "not_found_error": "Default 404",
             "on_404": _on_404,
-            "neg_ttl": 120.0,
         }
         first = await fetch.cached_json_get(**kwargs)
         second = await fetch.cached_json_get(**kwargs)

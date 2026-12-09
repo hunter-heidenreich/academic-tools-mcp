@@ -191,8 +191,8 @@ async def search(query: str, limit: int = 5) -> dict[str, Any]:
     """
     capped = min(max(limit, 1), MAX_SEARCH_LIMIT)
 
-    try:
-        response = await _throttled_get(
+    data, err = await fetch.json_get(
+        lambda: _throttled_get(
             _API_URL,
             params={
                 "action": "query",
@@ -208,14 +208,11 @@ async def search(query: str, limit: int = 5) -> dict[str, Any]:
                 # differently.
                 "formatversion": "2",
             },
-        )
-
-        response.raise_for_status()
-        data = response.json()
-    except http.JSON_PARSE_ERRORS:
-        return http.parse_error_dict(LABEL)
-    except http.HTTPX_ERRORS as e:
-        return http.error_dict(LABEL, e)
+        ),
+        label=LABEL,
+    )
+    if err is not None:
+        return err
 
     # Before the shape guard: a refusal is a 200 whose body is well-formed JSON and not
     # a result set, so the shape guard would sell it as worth retrying.

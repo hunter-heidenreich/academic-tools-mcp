@@ -177,15 +177,12 @@ async def search_works(
         # is itself year-only (CrossRef/rest-api-doc#7).
         params["filter"] = f"from-pub-date:{year},until-pub-date:{year}"
 
-    try:
-        response = await _throttled_search_get(f"{CROSSREF_BASE_URL}/works", params=params)
-
-        response.raise_for_status()
-        data = response.json()
-    except http.JSON_PARSE_ERRORS:
-        return http.parse_error_dict(LABEL)
-    except http.HTTPX_ERRORS as e:
-        return http.error_dict(LABEL, e)
+    data, err = await fetch.json_get(
+        lambda: _throttled_search_get(f"{CROSSREF_BASE_URL}/works", params=params),
+        label=LABEL,
+    )
+    if err is not None:
+        return err
 
     # A wrong shape here either raises out of the provider or reads as an empty result
     # set, and "no papers match" ends the agent's search.

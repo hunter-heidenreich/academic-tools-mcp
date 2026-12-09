@@ -6,18 +6,18 @@ seconds-fast structured markdown path as bioRxiv's JATS XML, reusing
 MinerU/Marker conversion.
 """
 
+from collections.abc import Callable
 from typing import Any
 from urllib.parse import quote
 
 import httpx
 
-from ..download import streaming
-from ..net import clients, http
+from ..net import clients
 from ..net.throttle import Throttle
-from ..store import cache, singleflight
+from ..store import singleflight
 from ..util import doinorm, useragent
 from ..util.jsonshape import as_dict, non_empty_str
-from . import openalex
+from . import fetch, openalex
 
 NAMESPACE = "pmc"
 
@@ -89,45 +89,37 @@ async def get_jats(identifier: str, *, force_refresh: bool = False) -> dict[str,
     """
     canonical = _canonical_key(identifier)
 
-    async def _fetch() -> dict[str, Any]:
-        def _not_found(msg: str) -> dict[str, Any]:
-            err = http.not_found(msg)
-            cache.put_negative(NAMESPACE, "jats", canonical, err, ttl_seconds=_NEG_TTL_SECONDS)
-            return err
-
+    async def _fetch(
+        not_found: Callable[[str], dict[str, Any]],
+    ) -> httpx.Response | dict[str, Any]:
         work = await openalex.get_work(identifier, force_refresh=force_refresh)
         if "error" in work:
             if work.get("not_found") is True:
-                return _not_found(f"No PMC JATS full text for: {identifier}")
+                return not_found(f"No PMC JATS full text for: {identifier}")
             return work
 
         pmcid = extract_pmcid(work)
         if pmcid is None:
-            return _not_found(f"No PMCID recorded in OpenAlex for: {identifier}")
+            return not_found(f"No PMCID recorded in OpenAlex for: {identifier}")
 
         url = f"{_BASE_URL}/{quote(pmcid, safe='')}/fullTextXML"
-        try:
-            response = await _throttled_get(url, timeout=_JATS_TIMEOUT_SECONDS)
-            if response.status_code == 404:
-                return _not_found(f"{LABEL}: no open-access JATS full text for {pmcid}")
-            response.raise_for_status()
-        except http.HTTPX_ERRORS as e:
-            return http.error_dict(LABEL, e)
+        response = await _throttled_get(url, timeout=_JATS_TIMEOUT_SECONDS)
+        if response.status_code == 404:
+            return not_found(f"{LABEL}: no open-access JATS full text for {pmcid}")
+        return response
 
-        return streaming.markup_dict(
-            response,
-            label=LABEL,
-            kind="JATS XML",
-            marker=_JATS_MARKER,
-            parse_detail="was not a JATS article",
-        )
-
-    return await cache.cached_lookup(
+    return await fetch.cached_markup_get(
         single_flight=_single_flight,
         namespace=NAMESPACE,
+        label=LABEL,
         entity="jats",
         canonical=canonical,
-        fetch=_fetch,
+        neg_ttl=_NEG_TTL_SECONDS,
+        fetch_response=_fetch,
+        not_found_error=f"{LABEL}: no open-access JATS full text for {identifier}",
+        kind="JATS XML",
+        marker=_JATS_MARKER,
+        parse_detail="was not a JATS article",
         force_refresh=force_refresh,
         sf_key=("jats", canonical, force_refresh),
     )

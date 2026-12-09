@@ -353,17 +353,12 @@ MAX_SEARCH_RESULTS = 50
 
 
 async def _get_results_page(
-    fetch: Callable[[], Awaitable[httpx.Response]],
+    fetch_response: Callable[[], Awaitable[httpx.Response]],
 ) -> dict[str, Any]:
     """Run a list or typeahead GET and unwrap ``{"items": [...], "total_results": N | None}``."""
-    try:
-        response = await fetch()
-        response.raise_for_status()
-        data = response.json()
-    except http.JSON_PARSE_ERRORS:
-        return http.parse_error_dict(LABEL)
-    except http.HTTPX_ERRORS as e:
-        return http.error_dict(LABEL, e)
+    data, err = await fetch.json_get(fetch_response, label=LABEL)
+    if err is not None:
+        return err
 
     # A wrong shape here either raises out of the provider or reads as an empty
     # result set, and "no matches" ends the agent's search.
