@@ -9,9 +9,32 @@ from collections.abc import Callable
 from typing import Any
 
 from .. import routing
-from ..app import crossref_date, openalex_arxiv_id, openalex_pmcid, openalex_pmid
+from ..app import openalex_arxiv_id
 from ..providers import arxiv, crossref, openalex
+from ..util import doinorm
 from ..util.jsonshape import as_dict, as_int, dict_list, str_list, unwrap_first
+
+
+def format_openalex_work_triage(work: dict[str, Any]) -> dict[str, Any]:
+    """Extract lean triage fields from one OpenAlex work (shared by search and citations)."""
+    authorships = dict_list(work.get("authorships"))
+    first_author = (
+        as_dict(authorships[0].get("author")).get("display_name") if authorships else None
+    )
+    raw_doi = work.get("doi")
+    return {
+        "doi": doinorm.normalize(raw_doi) if isinstance(raw_doi, str) else None,
+        "openalex_id": work.get("id"),
+        "pmid": openalex.work_pmid(work),
+        "pmcid": openalex.work_pmcid(work),
+        "arxiv_id": openalex_arxiv_id(work),
+        "title": work.get("title"),
+        "first_author": first_author,
+        "author_count": len(authorships),
+        "publication_year": work.get("publication_year"),
+        "cited_by_count": work.get("cited_by_count"),
+        "is_oa": as_dict(work.get("open_access")).get("is_oa"),
+    }
 
 
 def arxiv_pdf_url(paper: dict[str, Any]) -> str | None:
@@ -124,8 +147,8 @@ def format_openalex_metadata(work: dict[str, Any], canonical_id: str | None) -> 
         "_canonical_id": canonical_id,
         "title": work.get("title"),
         "doi": work.get("doi"),
-        "pmid": openalex_pmid(work),
-        "pmcid": openalex_pmcid(work),
+        "pmid": openalex.work_pmid(work),
+        "pmcid": openalex.work_pmcid(work),
         "arxiv_id": openalex_arxiv_id(work),
         "publication_year": work.get("publication_year"),
         "publication_date": work.get("publication_date"),
@@ -192,7 +215,7 @@ def format_crossref_metadata(work: dict[str, Any], canonical_id: str | None) -> 
     Mirrors :func:`format_openalex_metadata`'s key set, with ``pmid`` / ``arxiv_id`` /
     ``is_oa`` / ``oa_status`` / ``oa_url`` / ``pdf_url`` always null.
     """
-    year, date = crossref_date(work)
+    year, date = crossref.work_date(work)
     return {
         "_source": "crossref",
         "_canonical_id": canonical_id,

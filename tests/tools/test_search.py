@@ -7,10 +7,10 @@ error contract, and ``find_in_paper``.
 import pytest
 
 from academic_tools_mcp import corpus, server
-from academic_tools_mcp.app import SEARCH_YEAR_MAX, SEARCH_YEAR_MIN
 from academic_tools_mcp.providers import arxiv, crossref, openalex
 from academic_tools_mcp.store import stems
 from academic_tools_mcp.tools import search as search_tools
+from academic_tools_mcp.tools.search import SEARCH_YEAR_MAX, SEARCH_YEAR_MIN
 from tests.helpers.conversion_fakes import seed_markdown as _seed_markdown
 
 # ---------------------------------------------------------------------------

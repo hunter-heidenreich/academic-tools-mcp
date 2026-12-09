@@ -39,6 +39,8 @@ from .openalex_parse import (
     normalize_pmid,
     normalize_work_id as normalize_work_id,
     reconstruct_abstract as reconstruct_abstract,
+    work_pmcid as work_pmcid,
+    work_pmid as work_pmid,
 )
 
 OPENALEX_BASE_URL = "https://api.openalex.org"

@@ -13,9 +13,7 @@ from ..app import (
     PAGE,
     PAPER_ID,
     READ_ONLY_NETWORK_ANNOTATIONS,
-    crossref_date,
     enrich_error,
-    is_openalex_traded_id,
     mcp,
     openalex_refresh_needed,
     page_bounds,
@@ -142,13 +140,12 @@ async def _fetch_source(
     hit returns ``source == "openalex"``, its work marked ``arxiv_unavailable`` or
     ``biorxiv_unavailable``.
     """
-    was_non_doi = is_openalex_traded_id(identifier)
-    identifier, pmid_error = await resolve_paper_identifier(identifier, force_refresh=force_refresh)
+    routed, pmid_error = await resolve_paper_identifier(identifier, force_refresh=force_refresh)
     if pmid_error is not None:
         return None, None, pmid_error
 
-    source = routing.resolve_metadata_source(identifier)
-    canonical_id = _canonical_for_source(source, identifier)
+    source = routing.resolve_metadata_source(routed)
+    canonical_id = _canonical_for_source(source, routed)
     if source in ("arxiv", "biorxiv"):
         fetcher = arxiv.get_paper if source == "arxiv" else biorxiv.get_paper
         lookup_id = (
@@ -156,7 +153,7 @@ async def _fetch_source(
             if source == "arxiv" and canonical_id
             else canonical_id
         )
-        obj = await fetcher(identifier, force_refresh=force_refresh)
+        obj = await fetcher(routed, force_refresh=force_refresh)
         work, oa_retryable = await _openalex_outage_fallback(
             lookup_id, obj, force_refresh=force_refresh
         )
@@ -165,14 +162,12 @@ async def _fetch_source(
         if oa_retryable:
             obj = {**obj, "openalex_fallback_retryable": True}
     elif source == "acl_anthology":
-        obj = await acl.get_paper(identifier, force_refresh=force_refresh)
+        obj = await acl.get_paper(routed, force_refresh=force_refresh)
     elif source == "openalex":
-        oa_refresh = openalex_refresh_needed(
-            identifier, was_non_doi=was_non_doi, force_refresh=force_refresh
-        )
-        obj = await openalex.get_work(identifier, force_refresh=oa_refresh)
+        oa_refresh = openalex_refresh_needed(identifier, routed, force_refresh=force_refresh)
+        obj = await openalex.get_work(routed, force_refresh=oa_refresh)
     else:
-        return None, None, _unknown_identifier_error(identifier)
+        return None, None, _unknown_identifier_error(routed)
     return source, canonical_id, obj
 
 
@@ -737,7 +732,7 @@ async def get_paper_bibtex(
         on_crossref=lambda cr, cid: {
             "_source": "crossref",
             "_canonical_id": cid,
-            "bibtex": generate_crossref_bibtex(cr, year=crossref_date(cr)[0]),
+            "bibtex": generate_crossref_bibtex(cr, year=crossref.work_date(cr)[0]),
         },
         on_source=lambda source, cid, obj: {
             "_source": source,
@@ -815,9 +810,9 @@ async def get_paper_updates(doi: DOI, force_refresh: FORCE_REFRESH = False) -> d
 
     updates = []
     for update in crossref.updates(work):
-        # `crossref_date` walks a work, so the notice's date-parts ride in under a
+        # `crossref.work_date` walks a work, so the notice's date-parts ride in under a
         # key it knows rather than growing a second walker.
-        year, date = crossref_date({"issued": update.pop("updated")})
+        year, date = crossref.work_date({"issued": update.pop("updated")})
         updates.append({**update, "year": year, "date": date})
 
     return {

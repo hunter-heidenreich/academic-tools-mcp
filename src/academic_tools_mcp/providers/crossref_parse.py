@@ -10,6 +10,7 @@ from typing import Any
 from ..util import doinorm, textnorm
 from ..util.jsonshape import (
     as_dict,
+    as_int,
     as_str,
     dict_list as _dicts,
     non_empty_str,
@@ -155,3 +156,26 @@ def _message_of(data: object) -> dict[str, object] | None:
         return None
     message = data.get("message")
     return message if isinstance(message, dict) else None
+
+
+# Crossref date fallback order: `posted` is the preprint date, so it answers last.
+_DATE_KEYS = ("issued", "published-print", "published-online", "published", "posted")
+
+
+def work_date(work: dict[str, Any]) -> tuple[int | None, str | None]:
+    """``(year, ISO-date)`` from a Crossref work, else ``(None, None)``.
+
+    ``{"date-parts": [[year, month, day]]}``, month and day optional. Every level
+    is shape-checked so a malformed record degrades instead of raising.
+    """
+    for key in _DATE_KEYS:
+        parts = as_dict(work.get(key)).get("date-parts")
+        first = parts[0] if isinstance(parts, list) and parts else []
+        if isinstance(first, list) and first and (year := as_int(first[0])) is not None:
+            iso = f"{year:04d}"
+            if len(first) >= 2 and (month := as_int(first[1])) is not None:
+                iso += f"-{month:02d}"
+                if len(first) >= 3 and (day := as_int(first[2])) is not None:
+                    iso += f"-{day:02d}"
+            return year, iso
+    return None, None

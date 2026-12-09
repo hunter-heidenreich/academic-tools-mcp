@@ -13,17 +13,18 @@ from ..app import (
     PAPER_ID,
     READ_ONLY_LOCAL_ANNOTATIONS,
     READ_ONLY_NETWORK_ANNOTATIONS,
-    SEARCH_YEAR_MAX,
-    SEARCH_YEAR_MIN,
-    crossref_date,
     enrich_error,
-    format_openalex_work_triage,
     mcp,
     page_bounds,
     read_markdown,
 )
 from ..providers import arxiv, crossref, openalex
 from ..util.jsonshape import as_dict, dict_list, non_empty_str, unwrap_first
+from .formatting import format_openalex_work_triage
+
+# Publication-year bounds: reject negatives, zero, or pasted IDs before costing a 400.
+SEARCH_YEAR_MIN = 1000
+SEARCH_YEAR_MAX = 2100
 
 ARXIV_SORT_BY = Annotated[
     arxiv.SearchSortBy,
@@ -184,7 +185,7 @@ async def search_crossref_by_title(
                 "title": unwrap_first(item.get("title")),
                 "first_author": _crossref_first_author(authors),
                 "author_count": len(authors),
-                "year": crossref_date(item)[0],
+                "year": crossref.work_date(item)[0],
             }
         )
 
