@@ -86,23 +86,29 @@ class TestBatchResolutionDisagreement:
     """
 
     @pytest.mark.asyncio
-    async def test_a_second_opinion_of_none_is_answered_not_raised(self, monkeypatch):
-        real = routing.resolve_metadata_source
+    async def test_singleton_is_resolved_only_once(self, monkeypatch):
+        """Each singleton identifier is routed once via ``resolve_metadata`` and
+        fetched directly, so a second resolution cannot disagree."""
+        real = routing.resolve_metadata
         calls: list[str] = []
 
-        def flaky(identifier):
+        def counting(identifier):
             calls.append(identifier)
-            # First call routes it to the singleton fan-out; the second, made
-            # inside _fetch_source, no longer claims it.
-            return None if calls.count(identifier) > 1 else real(identifier)
+            return real(identifier)
 
-        monkeypatch.setattr(routing, "resolve_metadata_source", flaky)
+        monkeypatch.setattr(routing, "resolve_metadata", counting)
+        stub_async(
+            monkeypatch,
+            biorxiv,
+            "get_paper",
+            {"doi": "10.1101/2024.01.01.123", "title": "Preprint"},
+        )
 
-        # bioRxiv: still a singleton, so still resolved twice. arXiv now batches.
         result = await server.get_papers_metadata(identifiers=["10.1101/2024.01.01.123"])
         entry = result["papers"][0]
         assert entry["_input"] == "10.1101/2024.01.01.123"
-        assert "Cannot resolve paper provider" in entry["error"]
+        assert entry["_source"] == "biorxiv"
+        assert calls == ["10.1101/2024.01.01.123"]
 
 
 class TestArxivBatchThroughTheTool:
