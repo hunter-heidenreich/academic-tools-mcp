@@ -371,3 +371,38 @@ class TestNormalizePmcid:
     )
     def test_non_pmcids_not_claimed(self, raw: str) -> None:
         assert openalex_parse.is_pmcid(raw) is False
+
+
+class TestWorkPmidAndPmcid:
+    @pytest.mark.parametrize(
+        ("work", "expected"),
+        [
+            ({"ids": {"pmid": "https://pubmed.ncbi.nlm.nih.gov/20079334"}}, "20079334"),
+            ({"ids": {"pmid": "https://pubmed.ncbi.nlm.nih.gov/42"}}, "42"),
+            ({"ids": {"pmid": ""}}, None),
+            ({"ids": {"pmid": "not-digits"}}, None),
+            ({"ids": {"pmid": 12345}}, None),
+            ({"ids": None}, None),
+            ({}, None),
+        ],
+    )
+    def test_work_pmid(self, work: dict[str, object], expected: str | None) -> None:
+        assert openalex_parse.work_pmid(work) == expected
+
+    @pytest.mark.parametrize(
+        ("work", "expected"),
+        [
+            (
+                {"ids": {"pmcid": "https://www.ncbi.nlm.nih.gov/pmc/articles/PMC1762313"}},
+                "PMC1762313",
+            ),
+            ({"ids": {"pmcid": "pmc1762313"}}, "PMC1762313"),
+            ({"ids": {"pmcid": ""}}, None),
+            ({"ids": {"pmcid": "1762313"}}, None),
+            ({"ids": {"pmcid": 12345}}, None),
+            ({"ids": None}, None),
+            ({}, None),
+        ],
+    )
+    def test_work_pmcid(self, work: dict[str, object], expected: str | None) -> None:
+        assert openalex_parse.work_pmcid(work) == expected

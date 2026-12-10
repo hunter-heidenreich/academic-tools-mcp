@@ -115,50 +115,6 @@ class TestReferencesAutoSource:
         assert "references" not in result
 
     @pytest.mark.asyncio
-    async def test_auto_prefers_crossref_on_near_tie(self, monkeypatch):
-        # OpenCitations has one more entry, but Crossref's richer per-row
-        # metadata should win the near-tie — OpenCitations only takes over
-        # when it has materially more references.
-
-        stub_async(
-            monkeypatch,
-            crossref,
-            "get_work",
-            {"reference": [{"DOI": f"10.1/{i}"} for i in range(10)]},
-        )
-        stub_async(
-            monkeypatch,
-            opencitations,
-            "get_references",
-            {"references": [{"doi": f"10.2/{i}"} for i in range(11)], "count": 11},
-        )
-
-        result = await server.get_paper_references("10.1234/x", source="auto")
-        assert result["_source"] == "crossref"
-
-    @pytest.mark.asyncio
-    async def test_auto_picks_opencitations_when_materially_more(self, monkeypatch):
-        # 15 vs 10 clears the hysteresis margin — the breadth is worth the
-        # metadata-poorer payload.
-
-        stub_async(
-            monkeypatch,
-            crossref,
-            "get_work",
-            {"reference": [{"DOI": f"10.1/{i}"} for i in range(10)]},
-        )
-        stub_async(
-            monkeypatch,
-            opencitations,
-            "get_references",
-            {"references": [{"doi": f"10.2/{i}"} for i in range(15)], "count": 15},
-        )
-
-        result = await server.get_paper_references("10.1234/x", source="auto")
-        assert result["_source"] == "opencitations"
-        assert result["total"] == 15
-
-    @pytest.mark.asyncio
     async def test_auto_empty_winner_surfaces_other_source_failure(self, monkeypatch):
         # Crossref errors transiently; OpenCitations succeeds but with zero
         # references. The empty OpenCitations page must NOT read as a

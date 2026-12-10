@@ -550,45 +550,13 @@ class TestCitedByCountReachesEveryOpenalexPath:
     WORK: ClassVar[dict] = make_openalex_work(cited_by_count=84352)
 
     @pytest.mark.asyncio
-    async def test_the_single_tool_carries_it(self, monkeypatch):
-        stub_async(monkeypatch, openalex, "get_work", self.WORK)
-
-        assert (await server.get_paper_metadata("10.1234/x"))["cited_by_count"] == 84352
-
-    @pytest.mark.asyncio
-    async def test_the_batch_carries_it(self, monkeypatch):
-        stub_async(
-            monkeypatch,
-            openalex,
-            "get_works_batch",
-            lambda dois, **kw: {openalex.canonical_doi(d): self.WORK for d in dois},
-        )
-
-        papers_out = (await server.get_papers_metadata(identifiers=["10.1234/x"]))["papers"]
-        assert papers_out[0]["cited_by_count"] == 84352
-
-    @pytest.mark.asyncio
-    async def test_the_followed_journal_version_carries_it(self, monkeypatch):
-        stub_async(
-            monkeypatch,
-            biorxiv,
-            "get_paper",
-            make_biorxiv_paper(doi="10.1101/x", published_doi="10.1234/x"),
-        )
-        stub_async(monkeypatch, openalex, "get_work", self.WORK)
-
-        result = await server.get_paper_metadata("10.1101/x", follow_published=True)
-        assert result["_source"] == "openalex_via_biorxiv"
-        assert result["cited_by_count"] == 84352
-
-    @pytest.mark.asyncio
     async def test_a_work_without_the_field_reports_null(self, monkeypatch):
         stub_async(monkeypatch, openalex, "get_work", {"id": "W1"})
 
         assert (await server.get_paper_metadata("10.1234/x"))["cited_by_count"] is None
 
     @pytest.mark.asyncio
-    async def test_the_three_paths_agree_on_the_key_set(self, monkeypatch):
+    async def test_the_three_paths_agree_on_the_key_set_and_cited_by_count(self, monkeypatch):
         """The symmetry a formatter-per-leg batch would silently break."""
         stub_async(monkeypatch, openalex, "get_work", self.WORK)
         stub_async(
@@ -608,6 +576,13 @@ class TestCitedByCountReachesEveryOpenalexPath:
         batched = (await server.get_papers_metadata(identifiers=["10.1234/x"]))["papers"][0]
         followed = await server.get_paper_metadata("10.1101/x", follow_published=True)
 
+        assert followed["_source"] == "openalex_via_biorxiv"
+        assert (
+            single["cited_by_count"]
+            == batched["cited_by_count"]
+            == followed["cited_by_count"]
+            == 84352
+        )
         assert set(single) == set(batched) - {"_input"}
         assert set(single) <= set(followed)
 
