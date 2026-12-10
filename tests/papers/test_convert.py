@@ -28,6 +28,7 @@ from tests.helpers.checksums import markdown_checksum
 from tests.helpers.conversion_fakes import (
     env,
     fake_proc,
+    hanging_proc,
     seed_markdown,
     spawning,
 )
@@ -247,70 +248,60 @@ class TestConvertPdfSubprocessFailures:
     """
 
     @pytest.mark.asyncio
-    async def test_spawn_failure_returns_error_dict(self, isolated_cache, real_pdf, monkeypatch):
+    @pytest.mark.parametrize("mode", ["full", "fast"])
+    async def test_spawn_failure_returns_error_dict(
+        self, isolated_cache, real_pdf, monkeypatch, mode
+    ):
         async def _spawn_fail(*args, **kwargs):
-            raise FileNotFoundError("bash: not found")
+            raise FileNotFoundError("converter: not found")
 
         monkeypatch.setattr(asyncio, "create_subprocess_exec", _spawn_fail)
-        result = await convert_pdf(real_pdf, "test", "spawn-fail-1")
+        result = await convert_pdf(real_pdf, "test", f"spawn-fail-{mode}", mode=mode)
         assert "error" in result
         assert "Could not start" in result["error"]
         assert result["retryable"] is False
+        assert result["conversion_mode"] == mode
         assert "pdf_size_mb" in result
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("mode", "timeout_env"),
+        [("full", "PDF_CONVERT_TIMEOUT"), ("fast", "PDF_FAST_CONVERT_TIMEOUT")],
+    )
     async def test_timeout_kills_process_group_and_returns_error(
-        self, isolated_cache, real_pdf, monkeypatch
+        self, isolated_cache, real_pdf, monkeypatch, mode, timeout_env
     ):
-        # FakeProc whose communicate() never finishes — exactly the
-        # failure mode the timeout exists to bound.
         killed_pgids: list[int] = []
-
-        class HangingProc:
-            pid = 424242
-            returncode = None
-
-            async def communicate(self):
-                await asyncio.sleep(3600)
-
-            async def wait(self):
-                # Pretend the SIGKILL took effect immediately.
-                self.returncode = -9
-                return -9
+        proc_cls = hanging_proc(pid=424242)
 
         async def _fake_spawn(*args, **kwargs):
             assert kwargs.get("start_new_session") is True, (
                 "convert_pdf must spawn with start_new_session=True so the "
                 "whole process tree can be signalled on timeout"
             )
-            return HangingProc()
-
-        def _fake_getpgid(pid):
-            return pid
-
-        def _fake_killpg(pgid, sig):
-            killed_pgids.append(pgid)
+            return proc_cls()
 
         monkeypatch.setattr(asyncio, "create_subprocess_exec", _fake_spawn)
-        monkeypatch.setattr("academic_tools_mcp.papers.convert.os.getpgid", _fake_getpgid)
-        monkeypatch.setattr("academic_tools_mcp.papers.convert.os.killpg", _fake_killpg)
-        # Force a tiny timeout via env so the test runs fast.
+        monkeypatch.setattr("academic_tools_mcp.papers.convert.os.getpgid", lambda pid: pid)
+        monkeypatch.setattr(
+            "academic_tools_mcp.papers.convert.os.killpg",
+            lambda pgid, _sig: killed_pgids.append(pgid),
+        )
         monkeypatch.setattr(
             "academic_tools_mcp.papers.convert.config.get",
-            lambda key: "0.05" if key == "PDF_CONVERT_TIMEOUT" else None,
+            lambda key: "0.05" if key == timeout_env else None,
         )
 
-        result = await convert_pdf(real_pdf, "test", "timeout-1")
+        result = await convert_pdf(real_pdf, "test", f"timeout-{mode}", mode=mode)
 
         assert "error" in result
         assert "timed out" in result["error"].lower()
         assert result["retryable"] is False
         assert result["timed_out"] is True
         assert result["timeout_seconds"] == pytest.approx(0.05)
+        assert result["conversion_mode"] == mode
         assert "pdf_size_mb" in result
-        assert killed_pgids == [HangingProc.pid], (
-            "timeout path must SIGKILL the converter's process group"
-        )
+        assert killed_pgids == [424242], "timeout path must SIGKILL the converter's process group"
 
     @pytest.mark.asyncio
     async def test_second_caller_gets_busy_while_one_in_flight(self, isolated_cache, monkeypatch):
@@ -749,15 +740,15 @@ class TestConvertPdfFastMode:
     async def test_fast_mode_nonzero_exit_returns_error(
         self, isolated_cache, real_pdf, monkeypatch
     ):
-        proc_cls = self._stdout_proc(b"", returncode=2, stderr=b"pdftotext: boom")
-
-        async def _fake_spawn(*args, **kwargs):
-            return proc_cls()
-
-        monkeypatch.setattr(asyncio, "create_subprocess_exec", _fake_spawn)
+        monkeypatch.setattr(
+            asyncio,
+            "create_subprocess_exec",
+            spawning(self._stdout_proc(b"", returncode=2, stderr=b"pdftotext: boom")),
+        )
         result = await convert_pdf(real_pdf, "test", "fast-fail", mode="fast")
         assert "error" in result
         assert "exit 2" in result["error"]
+        assert "pdftotext: boom" in result["error"]
         assert result["retryable"] is False
         assert result["conversion_mode"] == "fast"
 
@@ -766,69 +757,17 @@ class TestConvertPdfFastMode:
         self, isolated_cache, real_pdf, monkeypatch
     ):
         # Exit 0 but whitespace-only stdout (e.g. a scanned image-only PDF).
-        proc_cls = self._stdout_proc(b"   \n\f\n  ", returncode=0)
-
-        async def _fake_spawn(*args, **kwargs):
-            return proc_cls()
-
-        monkeypatch.setattr(asyncio, "create_subprocess_exec", _fake_spawn)
+        monkeypatch.setattr(
+            asyncio,
+            "create_subprocess_exec",
+            spawning(self._stdout_proc(b"   \n\f\n  ", returncode=0)),
+        )
         result = await convert_pdf(real_pdf, "test", "fast-empty", mode="fast")
         assert "error" in result
         assert "no text" in result["error"]
         assert result["conversion_mode"] == "fast"
         # Nothing should have been cached.
         assert not stems.markdown_path("test", "fast-empty").exists()
-
-    @pytest.mark.asyncio
-    async def test_fast_mode_spawn_failure_returns_error(
-        self, isolated_cache, real_pdf, monkeypatch
-    ):
-        async def _spawn_fail(*args, **kwargs):
-            raise FileNotFoundError("pdftotext: not found")
-
-        monkeypatch.setattr(asyncio, "create_subprocess_exec", _spawn_fail)
-        result = await convert_pdf(real_pdf, "test", "fast-spawn", mode="fast")
-        assert "error" in result
-        assert "Could not start" in result["error"]
-        assert result["retryable"] is False
-        assert result["conversion_mode"] == "fast"
-
-    @pytest.mark.asyncio
-    async def test_fast_mode_timeout_kills_and_returns_error(
-        self, isolated_cache, real_pdf, monkeypatch
-    ):
-        killed_pgids: list[int] = []
-
-        class HangingProc:
-            pid = 717171
-            returncode = None
-
-            async def communicate(self):
-                await asyncio.sleep(3600)
-
-            async def wait(self):
-                self.returncode = -9
-                return -9
-
-        async def _fake_spawn(*args, **kwargs):
-            assert kwargs.get("start_new_session") is True
-            return HangingProc()
-
-        monkeypatch.setattr(asyncio, "create_subprocess_exec", _fake_spawn)
-        monkeypatch.setattr("academic_tools_mcp.papers.convert.os.getpgid", lambda pid: pid)
-        monkeypatch.setattr(
-            "academic_tools_mcp.papers.convert.os.killpg",
-            lambda pgid, sig: killed_pgids.append(pgid),
-        )
-        monkeypatch.setattr(
-            "academic_tools_mcp.papers.convert.config.get",
-            lambda key: "0.05" if key == "PDF_FAST_CONVERT_TIMEOUT" else None,
-        )
-        result = await convert_pdf(real_pdf, "test", "fast-timeout", mode="fast")
-        assert result.get("timed_out") is True
-        assert result["conversion_mode"] == "fast"
-        assert result["retryable"] is False
-        assert killed_pgids == [HangingProc.pid]
 
 
 # ---------------------------------------------------------------------------
@@ -1057,20 +996,6 @@ class TestFastModeOutputHandling:
         assert "error" not in result, result
         text = stems.markdown_path("test", "fast-binary").read_text(encoding="utf-8")
         assert "fe body" in text
-
-    @pytest.mark.asyncio
-    async def test_a_failing_extractor_reports_its_stderr(
-        self, isolated_cache, real_pdf, monkeypatch
-    ):
-        # stderr is where extractors write diagnostics; stdout is the document
-        # channel and is usually empty on failure.
-        monkeypatch.setattr(
-            asyncio,
-            "create_subprocess_exec",
-            spawning(fake_proc(returncode=2, stdout=b"", stderr=b"pdftotext: boom")),
-        )
-        result = await convert_pdf(real_pdf, "test", "fast-stderr", mode="fast")
-        assert "pdftotext: boom" in result["error"]
 
     @pytest.mark.asyncio
     async def test_stdout_is_the_fallback_when_stderr_is_silent(

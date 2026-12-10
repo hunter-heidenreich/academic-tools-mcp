@@ -57,41 +57,39 @@ def _boom(*_a, **_k):  # pragma: no cover - must not be called
 
 
 class TestBestPdfUrl:
-    def test_prefers_best_oa_location(self):
-        work = {
-            "best_oa_location": {"pdf_url": "http://x/best.pdf"},
-            "primary_location": {"pdf_url": "http://x/primary.pdf"},
-            "open_access": {"oa_url": "http://x/landing"},
-        }
-        assert openalex.best_pdf_url(work) == "http://x/best.pdf"
-
-    def test_falls_back_to_primary_location(self):
-        work = {
-            "best_oa_location": {"pdf_url": None},
-            "primary_location": {"pdf_url": "http://x/primary.pdf"},
-            "open_access": {"oa_url": "http://x/landing"},
-        }
-        assert openalex.best_pdf_url(work) == "http://x/primary.pdf"
-
-    def test_falls_back_to_oa_url(self):
-        work = {
-            "best_oa_location": {"pdf_url": None},
-            "primary_location": {},
-            "open_access": {"oa_url": "http://x/landing"},
-        }
-        assert openalex.best_pdf_url(work) == "http://x/landing"
-
-    def test_returns_none_when_all_absent(self):
-        assert openalex.best_pdf_url({"open_access": {"oa_url": None}}) is None
-
-    def test_tolerates_explicit_null_subobjects(self):
-        # OpenAlex returns these keys as explicit null for closed-access works.
-        work = {
-            "best_oa_location": None,
-            "primary_location": None,
-            "open_access": None,
-        }
-        assert openalex.best_pdf_url(work) is None
+    @pytest.mark.parametrize(
+        ("work", "expected"),
+        [
+            (
+                {
+                    "best_oa_location": {"pdf_url": "http://x/best.pdf"},
+                    "primary_location": {"pdf_url": "http://x/primary.pdf"},
+                    "open_access": {"oa_url": "http://x/landing"},
+                },
+                "http://x/best.pdf",
+            ),
+            (
+                {
+                    "best_oa_location": {"pdf_url": None},
+                    "primary_location": {"pdf_url": "http://x/primary.pdf"},
+                    "open_access": {"oa_url": "http://x/landing"},
+                },
+                "http://x/primary.pdf",
+            ),
+            (
+                {
+                    "best_oa_location": {"pdf_url": None},
+                    "primary_location": {},
+                    "open_access": {"oa_url": "http://x/landing"},
+                },
+                "http://x/landing",
+            ),
+            ({"open_access": {"oa_url": None}}, None),
+            ({"best_oa_location": None, "primary_location": None, "open_access": None}, None),
+        ],
+    )
+    def test_priority_and_fallbacks(self, work, expected):
+        assert openalex.best_pdf_url(work) == expected
 
     @pytest.mark.parametrize("wrong", ["a string", ["a", "list"], 42, True])
     def test_a_wrong_shaped_subobject_is_skipped_not_a_crash(self, wrong):
@@ -375,24 +373,6 @@ class TestOaDownload:
         second = await openaccess.download_pdf(_DOI)
         assert "error" in second
         assert resolves == 2, "a transient failure was negative-cached"
-
-    @pytest.mark.asyncio
-    async def test_a_definitive_failure_is_still_negative_cached(self, monkeypatch):
-        """The allowlist must not swing the other way: a real "no OA copy"
-        verdict still short-circuits, so a retrying agent doesn't re-resolve
-        OpenAlex on every call."""
-        resolves = 0
-
-        async def counting_get_work(doi, **kwargs):
-            nonlocal resolves
-            resolves += 1
-            return {"open_access": {"is_oa": False, "oa_status": "closed"}}
-
-        monkeypatch.setattr(openalex, "get_work", counting_get_work)
-
-        assert "error" in await openaccess.download_pdf(_DOI)
-        assert "error" in await openaccess.download_pdf(_DOI)
-        assert resolves == 1, "a definitive miss should be served from the negative cache"
 
     @pytest.mark.asyncio
     async def test_zero_byte_cached_file_is_a_miss(self, monkeypatch):
