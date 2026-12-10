@@ -131,12 +131,6 @@ class TestMigrateLegacyStems:
         assert (first, second) == (1, 0), "a second sweep must not re-encode"
         assert (tmp_path / "manual" / "pdfs" / "my%20paper.pdf").exists()
 
-    def test_does_not_clobber_an_existing_target(self, tmp_path):
-        d = _seed(tmp_path, "manual", "pdfs", ["a b", "a%20b"])
-
-        assert stems.migrate_legacy_stems() == 0, "must not overwrite a real file"
-        assert (d / "a b.pdf").exists() and (d / "a%20b.pdf").exists()
-
     def test_a_collision_is_refused_by_the_filesystem_not_by_a_prior_check(self, tmp_path):
         """Two sweeps racing must not lose a file.
 

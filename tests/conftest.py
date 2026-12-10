@@ -340,6 +340,11 @@ def real_pdf(tmp_path: Any) -> Any:
 @pytest.fixture
 def full_disk(monkeypatch: pytest.MonkeyPatch) -> None:
     """Make ``atomic.write_text`` raise ``ENOSPC`` for the current test."""
-    from tests.helpers.conversion_fakes import simulate_full_disk
+    import errno
 
-    simulate_full_disk(monkeypatch)
+    from academic_tools_mcp.store import atomic
+
+    def enospc(*_args: Any, **_kwargs: Any) -> None:
+        raise OSError(errno.ENOSPC, "No space left on device")
+
+    monkeypatch.setattr(atomic, "write_text", enospc)

@@ -345,37 +345,6 @@ class TestStreamToFile:
 
 
 @pytest.mark.asyncio
-async def test_a_streaming_4xx_returns_the_status_not_a_response_not_read(tmp_path):
-    """Regression: a publisher 403 on the open-access path used to escape as
-    httpx.ResponseNotRead.
-
-    ``error_dict`` reads ``exc.response.text`` for the 4xx snippet, which is
-    unavailable on an unread streaming response. ResponseNotRead subclasses
-    RuntimeError, not HTTPError, so ``except HTTPX_ERRORS`` did not catch it
-    and it propagated out of the download entirely — the caller saw
-    "Attempted to access streaming response content" instead of "HTTP 403".
-    """
-    client = _streaming_client(403, b"<html>Forbidden</html>")
-    try:
-        result = await streaming.stream_to_file(
-            client,
-            "https://publisher.example/paper.pdf",
-            tmp_path / "out.pdf",
-            slot_factory=_passthrough_slot,
-            namespace="oa_download",
-            provider_label="OA download",
-            require_pdf=True,
-            timeout=_TIMEOUT,
-        )
-    finally:
-        await client.aclose()
-
-    assert "403" in result["error"]
-    assert "Forbidden" in result["error"], "the body snippet still reaches the caller"
-    assert not (tmp_path / "out.pdf").exists()
-
-
-@pytest.mark.asyncio
 async def test_a_streaming_404_still_short_circuits_before_the_body_read(tmp_path):
     client = _streaming_client(404, b"<html>nope</html>")
     try:
@@ -430,24 +399,8 @@ class TestEmptyBodyRejected:
     @pytest.mark.asyncio
     async def test_zero_byte_response_errors_and_writes_nothing(self, tmp_path: Path):
         dest = tmp_path / "empty.pdf"
-
-        # NB: _mock_stream_response does `chunks or [default]`, so an empty
-        # list would silently become the default body. Build it inline.
-        async def aiter_bytes(chunk_size):
-            return
-            yield  # pragma: no cover - makes this an async generator
-
-        response = MagicMock()
-        response.status_code = 200
-        response.raise_for_status = MagicMock()
-        response.aiter_bytes = aiter_bytes
-
-        @contextlib.asynccontextmanager
-        async def stream_cm():
-            yield response
-
         client = MagicMock()
-        client.stream = MagicMock(return_value=stream_cm())
+        client.stream = MagicMock(return_value=_mock_stream_response(chunks=[])())
 
         result = await streaming.stream_to_file(
             client,
@@ -464,26 +417,6 @@ class TestEmptyBodyRejected:
         assert result["retryable"] is True
         assert not dest.exists(), "a 0-byte file was installed at the destination"
         assert list(tmp_path.iterdir()) == [], "a temp file was left behind"
-
-    @pytest.mark.asyncio
-    async def test_nonempty_response_still_succeeds(self, tmp_path: Path):
-        dest = tmp_path / "ok.pdf"
-        client = MagicMock()
-        client.stream = MagicMock(return_value=_mock_stream_response(chunks=[b"%PDF-1.7\nbody"])())
-
-        result = await streaming.stream_to_file(
-            client,
-            "https://example.org/ok.pdf",
-            dest,
-            slot_factory=_passthrough_slot,
-            namespace="arxiv",
-            provider_label="arXiv",
-            timeout=_TIMEOUT,
-        )
-
-        assert "error" not in result
-        assert result["size_bytes"] == len(b"%PDF-1.7\nbody")
-        assert dest.read_bytes().startswith(b"%PDF-")
 
 
 class TestNonSuccessStatus:
@@ -547,6 +480,7 @@ class TestNonSuccessStatus:
         assert result["error"] == "OA download HTTP 403: <html>Forbidden</html>"
         assert "retryable" not in result
         assert not protocol.is_definitive_failure(result)
+        assert not (tmp_path / "out.pdf").exists()
 
     @pytest.mark.asyncio
     async def test_retry_after_survives_the_streaming_path(self, tmp_path: Path):

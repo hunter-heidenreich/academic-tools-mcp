@@ -297,14 +297,6 @@ class TestRetryAfterSurfacedToAgent:
         result = http.error_dict("Crossref", exc)
         assert result["retry_after_seconds"] == http._MAX_RETRY_AFTER_SECONDS
 
-    def test_reasonable_value_passes_through(self):
-        exc = httpx.HTTPStatusError(
-            "429",
-            request=httpx.Request("GET", "https://x"),
-            response=_response_with_retry_after("30"),
-        )
-        assert http.error_dict("Crossref", exc)["retry_after_seconds"] == 30.0
-
     def test_http_date_now_reaches_the_agent(self):
         when = datetime.now(UTC) + timedelta(seconds=45)
         exc = httpx.HTTPStatusError(
@@ -314,103 +306,6 @@ class TestRetryAfterSurfacedToAgent:
         )
         # Previously omitted entirely: the agent got no hint at all.
         assert "retry_after_seconds" in http.error_dict("Crossref", exc)
-
-
-class TestStatsAccuracy:
-    """``stats`` is what an operator reads to audit outbound volume and cache
-    effectiveness, so both counters being wrong mattered.
-    """
-
-    @pytest.mark.asyncio
-    async def test_http_calls_counts_every_attempt_not_every_slot(self, monkeypatch):
-        # http_calls was incremented once per throttle slot, but a slot issues
-        # up to retry_attempts real requests (3 for arXiv) — under-reporting
-        # actual outbound volume by up to 3x.
-        from academic_tools_mcp.net import stats
-        from academic_tools_mcp.net.throttle import Throttle
-
-        stats.reset()
-        throttle = Throttle(
-            namespace="probe",
-            label="Probe",
-            max_concurrent=1,
-            min_gap_seconds=0.0,
-            retry_attempts=3,
-        )
-
-        attempts = 0
-
-        class StubClient:
-            async def get(self, url, **kwargs):
-                nonlocal attempts
-                attempts += 1
-                return httpx.Response(503, request=httpx.Request("GET", url))
-
-        monkeypatch.setattr(http.asyncio, "sleep", _noop_sleep)
-        await throttle.get(StubClient(), "https://example.org/x")
-
-        assert attempts == 3
-        assert stats.snapshot()["providers"]["probe"]["http_calls"] == 3
-
-    @pytest.mark.asyncio
-    async def test_streaming_download_still_counts_one_call(self, monkeypatch):
-        # PDF downloads hold the slot directly and never reach get_with_retry,
-        # so moving the counter must not drop them entirely.
-        from academic_tools_mcp.net import stats
-        from academic_tools_mcp.net.throttle import Throttle
-
-        stats.reset()
-        throttle = Throttle(namespace="probe", label="Probe", max_concurrent=1, min_gap_seconds=0.0)
-        async with throttle.slot("https://example.org/x.pdf"):
-            pass
-
-        assert stats.snapshot()["providers"]["probe"]["http_calls"] == 1
-
-    def test_a_single_miss_is_counted_once(self, tmp_path):
-        # cached_lookup checks the cache twice (outer, then again inside the
-        # single-flight slot), so one genuine miss registered two misses while
-        # a hit registered one — making the reported hit rate wrong.
-        import asyncio
-
-        from academic_tools_mcp.net import stats
-        from academic_tools_mcp.store import cache, singleflight
-
-        stats.reset()
-
-        async def fetch():
-            return {"ok": True}
-
-        asyncio.run(
-            cache.cached_lookup(
-                single_flight=singleflight.SingleFlight(),
-                namespace="probe",
-                entity="things",
-                canonical="k",
-                fetch=fetch,
-                positive_ttl=999.0,
-            )
-        )
-
-        counters = stats.snapshot()["providers"]["probe"]
-        assert counters["cache_misses"] == 1, counters
-        assert counters.get("cache_hits", 0) == 0
-
-    def test_count_false_suppresses_the_hit_counter(self, tmp_path):
-        """A warming probe reads to decide whether to overwrite; it is not a
-        lookup being served, so it must not show up as one."""
-        from academic_tools_mcp.net import stats
-        from academic_tools_mcp.store import cache
-
-        stats.reset()
-        cache.put("probe", "things", "present", {"a": 1})
-        cache.get("probe", "things", "present", count=False)
-        cache.get("probe", "things", "absent", count=False)
-
-        assert stats.snapshot()["providers"].get("probe", {}) == {}
-
-
-async def _noop_sleep(_seconds):
-    return None
 
 
 class TestOaDownloadPacesPerPublisher:

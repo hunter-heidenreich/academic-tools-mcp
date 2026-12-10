@@ -383,19 +383,11 @@ class TestGetWithRetry:
         assert self.slept == []
 
     @pytest.mark.asyncio
-    async def test_does_not_retry_on_404(self):
-        # 404 is the caller's responsibility (real "not found"); we
-        # must not waste a retry on it.
-        client = _FakeClient([_response(404)])
+    @pytest.mark.parametrize("status", [404, 400])
+    async def test_does_not_retry_on_client_error(self, status):
+        client = _FakeClient([_response(status)])
         resp = await http.get_with_retry(client, "u")
-        assert resp.status_code == 404
-        assert len(client.calls) == 1
-
-    @pytest.mark.asyncio
-    async def test_does_not_retry_on_400(self):
-        client = _FakeClient([_response(400)])
-        resp = await http.get_with_retry(client, "u")
-        assert resp.status_code == 400
+        assert resp.status_code == status
         assert len(client.calls) == 1
 
     @pytest.mark.asyncio
@@ -407,33 +399,23 @@ class TestGetWithRetry:
         assert self.slept == [1.0]  # default backoff_seconds
 
     @pytest.mark.asyncio
-    async def test_retries_on_503_and_returns_success(self):
-        client = _FakeClient([_response(503), _response(200)])
+    @pytest.mark.parametrize("status", [500, 502, 503, 504])
+    async def test_retries_on_each_5xx(self, status):
+        client = _FakeClient([_response(status), _response(200)])
         resp = await http.get_with_retry(client, "u")
         assert resp.status_code == 200
         assert len(client.calls) == 2
 
     @pytest.mark.asyncio
-    async def test_retries_on_each_5xx(self):
-        # Spot-check that the standard 5xx range is all retryable.
-        for status in (500, 502, 503, 504):
-            client = _FakeClient([_response(status), _response(200)])
-            resp = await http.get_with_retry(client, "u")
-            assert resp.status_code == 200, status
-            assert len(client.calls) == 2, status
-
-    @pytest.mark.asyncio
-    async def test_retries_on_timeout(self):
-        timeout = httpx.ReadTimeout("slow", request=httpx.Request("GET", "https://x"))
-        client = _FakeClient([timeout, _response(200)])
-        resp = await http.get_with_retry(client, "u")
-        assert resp.status_code == 200
-        assert len(client.calls) == 2
-
-    @pytest.mark.asyncio
-    async def test_retries_on_connect_error(self):
-        connect = httpx.ConnectError("dns", request=httpx.Request("GET", "https://x"))
-        client = _FakeClient([connect, _response(200)])
+    @pytest.mark.parametrize(
+        "exc",
+        [
+            httpx.ReadTimeout("slow", request=httpx.Request("GET", "https://x")),
+            httpx.ConnectError("dns", request=httpx.Request("GET", "https://x")),
+        ],
+    )
+    async def test_retries_on_transient_transport_error(self, exc):
+        client = _FakeClient([exc, _response(200)])
         resp = await http.get_with_retry(client, "u")
         assert resp.status_code == 200
         assert len(client.calls) == 2
