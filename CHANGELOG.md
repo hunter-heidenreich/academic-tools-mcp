@@ -34,7 +34,7 @@ grouped by milestone rather than per commit.
   the codebase (`routing`/`imports`, `openaccess`, `tools/paperswithcode`,
   `tools/wikipedia`) and streamlined the test suite — no breaking changes to the MCP
   tool surface or on-disk cache layout ([#219]–[#222], [#223]–[#228], [#230]–[#233],
-  [#235]–[#238], [#240]–[#245]).
+  [#235]–[#238], [#240]–[#245], [#248]–[#251]).
 
 ## [2026.12.06] — 2026-12-06
 
@@ -2644,3 +2644,5 @@ say which.
 [#240]: https://github.com/hunter-heidenreich/academic-tools-mcp/pull/240
 [#243]: https://github.com/hunter-heidenreich/academic-tools-mcp/pull/243
 [#245]: https://github.com/hunter-heidenreich/academic-tools-mcp/pull/245
+[#248]: https://github.com/hunter-heidenreich/academic-tools-mcp/pull/248
+[#251]: https://github.com/hunter-heidenreich/academic-tools-mcp/pull/251

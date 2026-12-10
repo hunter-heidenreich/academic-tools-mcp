@@ -45,38 +45,6 @@ SECTION_MAX_CHARS = Annotated[
     int,
     Field(description="Max characters to return (~4 chars/token).", ge=1, le=SECTION_HARNESS_CAP),
 ]
-PDF_FORCE_REFRESH = Annotated[
-    bool,
-    Field(
-        description="Re-download the PDF even if cached (invalidates derived markdown/sections)."
-    ),
-]
-IMPORT_FORCE_REFRESH = Annotated[
-    bool,
-    Field(
-        description="Overwrite any cached copy for this identifier (drops derived markdown for PDFs)."
-    ),
-]
-ALLOW_OA_URL = Annotated[
-    bool,
-    Field(
-        description="For non-native DOIs/PMIDs/work IDs, allow fetching the OA PDF URL OpenAlex reports."
-    ),
-]
-CONVERT_FORCE_REFRESH = Annotated[
-    bool,
-    Field(description="Drop cached markdown/sections and re-run conversion."),
-]
-CONVERT_MODE = Annotated[
-    Literal["full", "fast"],
-    Field(
-        description="'full' (default, slow, serialized, keeps tables/equations) or 'fast' (plain text, no lock)."
-    ),
-]
-SECTIONS_FORCE_REFRESH = Annotated[
-    bool,
-    Field(description="Re-parse cached markdown into sections (local, no network)."),
-]
 
 
 def _pdf_not_cached_error(identifier: str) -> dict[str, Any]:
@@ -249,8 +217,18 @@ async def _download_pdf_by_provider(
 @mcp.tool(annotations=CACHE_WRITE_NETWORK_ANNOTATIONS)
 async def download_pdf(
     identifier: PAPER_ID,
-    force_refresh: PDF_FORCE_REFRESH = False,
-    allow_oa_url: ALLOW_OA_URL = False,
+    force_refresh: Annotated[
+        bool,
+        Field(
+            description="Re-download the PDF even if cached (invalidates derived markdown/sections)."
+        ),
+    ] = False,
+    allow_oa_url: Annotated[
+        bool,
+        Field(
+            description="For non-native DOIs/PMIDs/work IDs, allow fetching the OA PDF URL OpenAlex reports."
+        ),
+    ] = False,
     ctx: Context | None = None,
 ) -> dict[str, Any]:
     """Download and cache a paper's PDF (step 1 of the PDF pipeline).
@@ -313,8 +291,15 @@ def _finish_convert(result: dict[str, Any]) -> dict[str, Any]:
 @mcp.tool(annotations=CACHE_WRITE_NETWORK_ANNOTATIONS)
 async def convert_paper(
     identifier: PAPER_ID,
-    force_refresh: CONVERT_FORCE_REFRESH = False,
-    mode: CONVERT_MODE = "full",
+    force_refresh: Annotated[
+        bool, Field(description="Drop cached markdown/sections and re-run conversion.")
+    ] = False,
+    mode: Annotated[
+        Literal["full", "fast"],
+        Field(
+            description="'full' (default, slow, serialized, keeps tables/equations) or 'fast' (plain text, no lock)."
+        ),
+    ] = "full",
     ctx: Context | None = None,
 ) -> dict[str, Any]:
     """Convert a paper to markdown and index its sections (step 2 of the PDF pipeline).
@@ -384,7 +369,9 @@ async def convert_paper(
 @mcp.tool(annotations=READ_ONLY_LOCAL_ANNOTATIONS)
 async def get_paper_sections(
     identifier: PAPER_ID,
-    force_refresh: SECTIONS_FORCE_REFRESH = False,
+    force_refresh: Annotated[
+        bool, Field(description="Re-parse cached markdown into sections (local, no network).")
+    ] = False,
 ) -> dict[str, Any]:
     """Inspect the section index of an already-converted or imported paper (local, no network).
 
@@ -499,7 +486,12 @@ async def import_paper(
         ),
     ],
     identifier: PAPER_ID,
-    force_refresh: IMPORT_FORCE_REFRESH = False,
+    force_refresh: Annotated[
+        bool,
+        Field(
+            description="Overwrite any cached copy for this identifier (drops derived markdown for PDFs)."
+        ),
+    ] = False,
 ) -> dict[str, Any]:
     """Import a local ``.pdf`` or ``.md``/``.markdown`` file into the paper cache.
 
