@@ -60,26 +60,21 @@ def _path_of(request: httpx.Request) -> str:
 
 
 class TestBuildParams:
-    def test_neither_configured(self, monkeypatch):
-        assert openalex._build_params() == {}
-
-    def test_api_key_only(self, monkeypatch):
-        monkeypatch.setenv("OPENALEX_API_KEY", "k1")
-        assert openalex._build_params() == {"api_key": "k1"}
-
-    def test_mailto_is_not_a_query_parameter(self, monkeypatch):
-        """OpenAlex retired `mailto` with the polite pool; only the key is metered."""
-        monkeypatch.setenv("OPENALEX_MAILTO", "a@b.example")
-        assert openalex._build_params() == {}
-
-    def test_both(self, monkeypatch):
-        monkeypatch.setenv("OPENALEX_API_KEY", "k1")
-        monkeypatch.setenv("OPENALEX_MAILTO", "a@b.example")
-        assert openalex._build_params() == {"api_key": "k1"}
-
-    def test_blank_is_unset(self, monkeypatch):
-        monkeypatch.setenv("OPENALEX_API_KEY", "   ")
-        assert openalex._build_params() == {}
+    @pytest.mark.parametrize(
+        ("env", "expected"),
+        [
+            ({}, {}),
+            ({"OPENALEX_API_KEY": "k1"}, {"api_key": "k1"}),
+            # OpenAlex retired `mailto` with the polite pool; only the key is metered.
+            ({"OPENALEX_MAILTO": "a@b.example"}, {}),
+            ({"OPENALEX_API_KEY": "k1", "OPENALEX_MAILTO": "a@b.example"}, {"api_key": "k1"}),
+            ({"OPENALEX_API_KEY": "   "}, {}),
+        ],
+    )
+    def test_query_params(self, monkeypatch, env, expected):
+        for k, v in env.items():
+            monkeypatch.setenv(k, v)
+        assert openalex._build_params() == expected
 
     def test_the_contact_still_reaches_the_user_agent(self, monkeypatch):
         """Dropping the parameter must not drop the contact OpenAlex asks clients to send."""
@@ -1253,68 +1248,27 @@ class TestWorkMappingCrossWarming:
     }
 
     @pytest.mark.asyncio
-    async def test_search_works_warms_work_ids_and_pmids(self, monkeypatch):
-        requests = stub_json_responses(
-            monkeypatch, {"meta": {"count": 1}, "results": [self.WORK]}, provider=openalex
-        )
+    @pytest.mark.parametrize(
+        ("trigger", "is_list"),
+        [
+            (lambda: openalex.search_works("attention"), True),
+            (lambda: openalex.get_work("10.1234/x"), False),
+            (lambda: openalex.get_works_batch(["10.1234/x"]), True),
+            (lambda: openalex.resolve_pmid("20079334"), False),
+            (lambda: openalex.resolve_work_id("W4312223440"), False),
+        ],
+    )
+    async def test_every_full_work_fetch_warms_id_mappings(self, monkeypatch, trigger, is_list):
+        payload = {"meta": {"count": 1}, "results": [self.WORK]} if is_list else self.WORK
+        requests = stub_json_responses(monkeypatch, payload, provider=openalex)
 
-        await openalex.search_works("attention")
+        await trigger()
         assert len(requests) == 1
 
         expected = {"doi": "10.1234/x", "openalex_id": "https://openalex.org/W4312223440"}
         assert await openalex.resolve_work_id("W4312223440") == expected
         assert await openalex.resolve_pmid("20079334") == expected
         assert (await openalex.get_work("10.1234/x"))["id"] == "https://openalex.org/W4312223440"
-        assert len(requests) == 1
-
-    @pytest.mark.asyncio
-    async def test_get_work_warms_work_ids_and_pmids(self, monkeypatch):
-        requests = stub_json_responses(monkeypatch, self.WORK, provider=openalex)
-
-        await openalex.get_work("10.1234/x")
-        assert len(requests) == 1
-
-        expected = {"doi": "10.1234/x", "openalex_id": "https://openalex.org/W4312223440"}
-        assert await openalex.resolve_work_id("W4312223440") == expected
-        assert await openalex.resolve_pmid("pmid:20079334") == expected
-        assert len(requests) == 1
-
-    @pytest.mark.asyncio
-    async def test_get_works_batch_warms_work_ids_and_pmids(self, monkeypatch):
-        requests = stub_json_responses(
-            monkeypatch, {"meta": {"count": 1}, "results": [self.WORK]}, provider=openalex
-        )
-
-        await openalex.get_works_batch(["10.1234/x"])
-        assert len(requests) == 1
-
-        expected = {"doi": "10.1234/x", "openalex_id": "https://openalex.org/W4312223440"}
-        assert await openalex.resolve_work_id("W4312223440") == expected
-        assert await openalex.resolve_pmid("20079334") == expected
-        assert len(requests) == 1
-
-    @pytest.mark.asyncio
-    async def test_resolve_pmid_warms_work_ids(self, monkeypatch):
-        requests = stub_json_responses(monkeypatch, self.WORK, provider=openalex)
-
-        await openalex.resolve_pmid("20079334")
-        assert len(requests) == 1
-        assert await openalex.resolve_work_id("W4312223440") == {
-            "doi": "10.1234/x",
-            "openalex_id": "https://openalex.org/W4312223440",
-        }
-        assert len(requests) == 1
-
-    @pytest.mark.asyncio
-    async def test_resolve_work_id_warms_pmids(self, monkeypatch):
-        requests = stub_json_responses(monkeypatch, self.WORK, provider=openalex)
-
-        await openalex.resolve_work_id("W4312223440")
-        assert len(requests) == 1
-        assert await openalex.resolve_pmid("20079334") == {
-            "doi": "10.1234/x",
-            "openalex_id": "https://openalex.org/W4312223440",
-        }
         assert len(requests) == 1
 
 

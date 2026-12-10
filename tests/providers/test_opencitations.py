@@ -620,29 +620,21 @@ class TestRejectedToken:
     """
 
     @pytest.mark.asyncio
-    async def test_a_403_names_the_setting_holding_the_token(self, monkeypatch):
+    @pytest.mark.parametrize(
+        "fetch", [opencitations.get_citations, opencitations.get_citation_count]
+    )
+    async def test_a_403_names_the_setting_holding_the_token(self, monkeypatch, fetch):
         monkeypatch.setenv("OPENCITATIONS_ACCESS_TOKEN", "bad-token")
         stub_json_responses(
             monkeypatch, _Resp(403, {"detail": "Invalid token"}), provider=opencitations
         )
 
-        result = await opencitations.get_citations("10.1234/x")
+        result = await fetch("10.1234/x")
 
         assert "OPENCITATIONS_ACCESS_TOKEN" in result["suggestion"]
         # An unclassified 4xx: not transient, and not a claim the DOI is absent.
         assert "retryable" not in result
         assert "not_found" not in result
-
-    @pytest.mark.asyncio
-    async def test_the_tally_endpoint_carries_the_same_hint(self, monkeypatch):
-        monkeypatch.setenv("OPENCITATIONS_ACCESS_TOKEN", "bad-token")
-        stub_json_responses(
-            monkeypatch, _Resp(403, {"detail": "Invalid token"}), provider=opencitations
-        )
-
-        result = await opencitations.get_citation_count("10.1234/x")
-
-        assert "OPENCITATIONS_ACCESS_TOKEN" in result["suggestion"]
 
     @pytest.mark.asyncio
     async def test_a_403_without_a_token_gets_no_token_hint(self, monkeypatch):

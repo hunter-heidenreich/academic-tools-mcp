@@ -1,4 +1,4 @@
-"""Direct unit tests for the shared provider JSON fetch protocol (``providers.fetch``)."""
+"""Direct unit tests for the shared provider fetch protocols (``providers.fetch``)."""
 
 import httpx
 import pytest
@@ -12,6 +12,157 @@ def _resp(status: int = 200, *, json_body: object = None, content: bytes | None 
     if content is not None:
         return httpx.Response(status, content=content, request=request)
     return httpx.Response(status, json=json_body, request=request)
+
+
+class TestJsonGet:
+    @pytest.mark.asyncio
+    async def test_returns_parsed_json_on_200(self):
+        data, err = await fetch.json_get(
+            lambda: _async_return(_resp(200, json_body={"items": [1, 2]})),
+            label="Probe",
+        )
+        assert err is None
+        assert data == {"items": [1, 2]}
+
+    @pytest.mark.asyncio
+    async def test_malformed_json_returns_retryable_parse_error(self):
+        data, err = await fetch.json_get(
+            lambda: _async_return(_resp(200, content=b"{ broken")),
+            label="Probe",
+        )
+        assert data is None
+        assert err is not None and err["retryable"] is True
+        assert "Probe" in err["error"]
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "outcome",
+        [
+            _resp(503, content=b"down"),
+            _resp(429, content=b"slow down"),
+            httpx.ReadTimeout("slow", request=httpx.Request("GET", "https://example.org/items/1")),
+        ],
+    )
+    async def test_http_and_transport_errors_are_retryable(self, outcome):
+        async def _fetch():
+            if isinstance(outcome, Exception):
+                raise outcome
+            return outcome
+
+        data, err = await fetch.json_get(_fetch, label="Probe")
+        assert data is None
+        assert err is not None and err["retryable"] is True
+
+    @pytest.mark.asyncio
+    async def test_custom_error_fn_overrides_default_error_dict(self):
+        data, err = await fetch.json_get(
+            lambda: _async_return(_resp(403, content=b"denied")),
+            label="Probe",
+            error_fn=lambda _e: {"error": "custom", "retryable": False},
+        )
+        assert data is None
+        assert err == {"error": "custom", "retryable": False}
+
+
+class TestCachedMarkupGet:
+    @pytest.mark.asyncio
+    async def test_200_valid_markup_returned_and_not_positive_cached(self):
+        body = "<article>ok</article>"
+        result = await fetch.cached_markup_get(
+            single_flight=singleflight.SingleFlight(),
+            namespace="probe",
+            label="Probe",
+            entity="jats",
+            canonical="k1",
+            neg_ttl=60.0,
+            fetch_response=lambda _nf: _async_return(_resp(200, content=body.encode())),
+            not_found_error="Missing",
+            kind="JATS XML",
+            marker="<article",
+            parse_detail="was not a JATS article",
+        )
+        assert result == {"markup": body}
+        assert cache.get("probe", "jats", "k1") is None
+
+    @pytest.mark.asyncio
+    async def test_404_negative_caches_and_force_refresh_bypasses(self):
+        sf = singleflight.SingleFlight()
+        responses = [_resp(404, content=b"gone"), _resp(200, content=b"<article>fresh</article>")]
+        calls = 0
+
+        async def _fetch(_nf):
+            nonlocal calls
+            calls += 1
+            return responses[calls - 1]
+
+        kwargs = {
+            "single_flight": sf,
+            "namespace": "probe",
+            "label": "Probe",
+            "entity": "jats",
+            "canonical": "k404",
+            "neg_ttl": 60.0,
+            "fetch_response": _fetch,
+            "not_found_error": "No markup",
+            "kind": "JATS XML",
+            "marker": "<article",
+            "parse_detail": "was not a JATS article",
+        }
+        first = await fetch.cached_markup_get(**kwargs)
+        second = await fetch.cached_markup_get(**kwargs)
+        assert first == second == {"error": "No markup", "not_found": True}
+        assert calls == 1
+
+        refreshed = await fetch.cached_markup_get(**kwargs, force_refresh=True)
+        assert refreshed == {"markup": "<article>fresh</article>"}
+        assert calls == 2
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "response",
+        [
+            _resp(503, content=b"down"),
+            _resp(429, content=b"rate limited"),
+            _resp(200, content=b"<html>not an article</html>"),
+        ],
+    )
+    async def test_transient_or_missing_marker_is_retryable_and_uncached(self, response):
+        result = await fetch.cached_markup_get(
+            single_flight=singleflight.SingleFlight(),
+            namespace="probe",
+            label="Probe",
+            entity="jats",
+            canonical="kbad",
+            neg_ttl=60.0,
+            fetch_response=lambda _nf: _async_return(response),
+            not_found_error="Missing",
+            kind="JATS XML",
+            marker="<article",
+            parse_detail="was not a JATS article",
+        )
+        assert result["retryable"] is True
+        assert cache.get_negative("probe", "jats", "kbad") is None
+
+    @pytest.mark.asyncio
+    async def test_body_over_max_pdf_bytes_is_refused(self, monkeypatch):
+        monkeypatch.setenv("MAX_PDF_BYTES", "10")
+        result = await fetch.cached_markup_get(
+            single_flight=singleflight.SingleFlight(),
+            namespace="probe",
+            label="Probe",
+            entity="jats",
+            canonical="kbig",
+            neg_ttl=60.0,
+            fetch_response=lambda _nf: _async_return(
+                _resp(200, content=b"<article>longer than ten bytes</article>")
+            ),
+            not_found_error="Missing",
+            kind="JATS XML",
+            marker="<article",
+            parse_detail="was not a JATS article",
+        )
+        assert result["retryable"] is False
+        assert result["max_bytes"] == 10
 
 
 class TestCachedJsonGet:
