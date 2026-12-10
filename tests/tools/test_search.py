@@ -8,10 +8,10 @@ import pytest
 
 from academic_tools_mcp import corpus, server
 from academic_tools_mcp.providers import arxiv, crossref, openalex
-from academic_tools_mcp.store import stems
 from academic_tools_mcp.tools import search as search_tools
 from academic_tools_mcp.tools.search import SEARCH_YEAR_MAX, SEARCH_YEAR_MIN
 from tests.helpers.conversion_fakes import seed_markdown as _seed_markdown
+from tests.helpers.provider_fakes import stub_async
 
 # ---------------------------------------------------------------------------
 # Slim search hits: author_count lets the agent decide whether to paginate
@@ -532,6 +532,21 @@ class TestFindInPaper:
         assert capped["result_count"] == 2
         assert capped["truncated"] is True
 
+    @pytest.mark.asyncio
+    async def test_normalize_matches_accented_text(self):
+        _seed_markdown(
+            "arxiv", "2301.55556", "## References\n\nWork by Gutiérrez on the café method.\n"
+        )
+
+        plain = await server.find_in_paper(identifier="2301.55556", query="Gutierrez")
+        assert plain["result_count"] == 0
+
+        folded = await server.find_in_paper(
+            identifier="2301.55556", query="Gutierrez", normalize=True
+        )
+        assert folded["result_count"] == 1
+        assert folded["results"][0]["match"] == "Gutiérrez"
+
 
 class TestSearchOpenalex:
     """The broad discovery tool: OpenAlex is the primary metadata provider and
@@ -916,14 +931,7 @@ class TestAutocompleteOpenalex:
 class TestSearchOpenAlexFiltersTool:
     @pytest.mark.asyncio
     async def test_forwards_filters_sort_and_page(self, monkeypatch):
-        captured: dict = {}
-
-        async def fake_search(query="", **kwargs):
-            captured["query"] = query
-            captured.update(kwargs)
-            return {"total_results": 0, "items": []}
-
-        monkeypatch.setattr(openalex, "search_works", fake_search)
+        calls = stub_async(monkeypatch, openalex, "search_works", {"total_results": 0, "items": []})
 
         result = await server.search_openalex(
             query="",
@@ -937,17 +945,21 @@ class TestSearchOpenAlexFiltersTool:
         )
 
         assert result["result_count"] == 0
-        assert captured == {
-            "query": "",
-            "year": None,
-            "from_year": 2022,
-            "to_year": 2025,
-            "author_id": "A5023888391",
-            "is_oa": True,
-            "sort": "cited_by_count",
-            "page": 2,
-            "rows": 5,
-        }
+        assert calls == [
+            (
+                ("",),
+                {
+                    "year": None,
+                    "from_year": 2022,
+                    "to_year": 2025,
+                    "author_id": "A5023888391",
+                    "is_oa": True,
+                    "sort": "cited_by_count",
+                    "page": 2,
+                    "rows": 5,
+                },
+            )
+        ]
 
     @pytest.mark.asyncio
     async def test_rejects_empty_query_without_author_id(self):
@@ -960,33 +972,6 @@ class TestSearchOpenAlexFiltersTool:
         result = await server.search_openalex(query="llm", from_year=2025, to_year=2020)
         assert result["retryable"] is False
         assert "from_year" in result["error"]
-
-
-# ---------------------------------------------------------------------------
-# find_in_paper normalization & search_cached_papers unindexable reporting
-# ---------------------------------------------------------------------------
-
-
-class TestFindInPaperTool:
-    @pytest.mark.asyncio
-    async def test_normalize_matches_accented_text(self):
-        identifier = "2301.55556"
-        canonical = server.arxiv.canonical_arxiv_id(identifier)
-        md_path = stems.markdown_path("arxiv", canonical)
-        md_path.parent.mkdir(parents=True, exist_ok=True)
-        md_path.write_text(
-            "## References\n\nWork by Gutiérrez on the café method.\n",
-            encoding="utf-8",
-        )
-
-        plain = await server.find_in_paper(identifier=identifier, query="Gutierrez")
-        assert plain["result_count"] == 0
-
-        folded = await server.find_in_paper(
-            identifier=identifier, query="Gutierrez", normalize=True
-        )
-        assert folded["result_count"] == 1
-        assert folded["results"][0]["match"] == "Gutiérrez"
 
 
 class TestSearchCachedPapersUnindexable:
