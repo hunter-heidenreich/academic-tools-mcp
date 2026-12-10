@@ -21,32 +21,6 @@ from ..providers import crossref, openalex, opencitations
 from ..util.jsonshape import as_int, dict_list
 from .formatting import format_openalex_work_triage
 
-REF_SOURCE = Annotated[
-    Literal["auto", "crossref", "opencitations"],
-    Field(
-        description="'auto' (default, surveys both on page 1), 'crossref' (structured metadata), or 'opencitations' (DOI links)."
-    ),
-]
-
-CITATION_SOURCE = Annotated[
-    Literal["opencitations", "openalex"],
-    Field(
-        description="'opencitations' (default) returns DOI-to-DOI links with "
-        "self-citation flags. 'openalex' pages citing works via OpenAlex with "
-        "full triage metadata (title, year, cited_by_count, DOI/arXiv/PMID), "
-        "supports sorting, and works for landmark papers where OpenCitations 504s."
-    ),
-]
-
-CITATION_SORT = Annotated[
-    openalex.CitationSort,
-    Field(
-        description="Sort order when source='openalex': 'cited_by_count' (default, "
-        "most-cited first) or 'publication_date' (newest first). Ignored for "
-        "source='opencitations'."
-    ),
-]
-
 # Every graph call goes through one DOI resolver; this names the tools in its refusal.
 _SUBJECT = "Reference and citation graphs"
 
@@ -251,7 +225,12 @@ def _opencitations_page(
 @mcp.tool(annotations=READ_ONLY_NETWORK_ANNOTATIONS)
 async def get_paper_references(
     doi: DOI,
-    source: REF_SOURCE = "auto",
+    source: Annotated[
+        Literal["auto", "crossref", "opencitations"],
+        Field(
+            description="'auto' (default, surveys both on page 1), 'crossref' (structured metadata), or 'opencitations' (DOI links)."
+        ),
+    ] = "auto",
     page: PAGE = 1,
     page_size: PAGE_SIZE = 20,
     force_refresh: FORCE_REFRESH = False,
@@ -434,10 +413,25 @@ async def _openalex_citations_page(
 @mcp.tool(annotations=READ_ONLY_NETWORK_ANNOTATIONS)
 async def get_paper_citations(
     doi: DOI,
-    source: CITATION_SOURCE = "opencitations",
+    source: Annotated[
+        Literal["opencitations", "openalex"],
+        Field(
+            description="'opencitations' (default) returns DOI-to-DOI links with "
+            "self-citation flags. 'openalex' pages citing works via OpenAlex with "
+            "full triage metadata (title, year, cited_by_count, DOI/arXiv/PMID), "
+            "supports sorting, and works for landmark papers where OpenCitations 504s."
+        ),
+    ] = "opencitations",
     page: PAGE = 1,
     page_size: PAGE_SIZE = 20,
-    sort: CITATION_SORT = "cited_by_count",
+    sort: Annotated[
+        openalex.CitationSort,
+        Field(
+            description="Sort order when source='openalex': 'cited_by_count' (default, "
+            "most-cited first) or 'publication_date' (newest first). Ignored for "
+            "source='opencitations'."
+        ),
+    ] = "cited_by_count",
     force_refresh: FORCE_REFRESH = False,
 ) -> dict[str, Any]:
     """Page through incoming citations from OpenCitations (default) or OpenAlex.

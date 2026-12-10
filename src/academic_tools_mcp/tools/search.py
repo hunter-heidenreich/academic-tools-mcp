@@ -26,21 +26,6 @@ from .formatting import format_openalex_work_triage
 SEARCH_YEAR_MIN = 1000
 SEARCH_YEAR_MAX = 2100
 
-ARXIV_SORT_BY = Annotated[
-    arxiv.SearchSortBy,
-    Field(
-        description=(
-            "'relevance' (default), 'submitted' (original submission date) or "
-            "'updated' (latest version's date)."
-        ),
-    ),
-]
-
-ARXIV_SORT_ORDER = Annotated[
-    arxiv.SearchSortOrder,
-    Field(description="'descending' (default) or 'ascending'."),
-]
-
 
 def _first_author_name(paper: dict[str, Any]) -> str | None:
     """The first arXiv author's name, or None when the entry lists none."""
@@ -121,8 +106,19 @@ async def search_arxiv(
     ],
     max_results: Annotated[int, _max_results_field(arxiv.MAX_SEARCH_RESULTS)] = 10,
     page: PAGE = 1,
-    sort_by: ARXIV_SORT_BY = "relevance",
-    sort_order: ARXIV_SORT_ORDER = "descending",
+    sort_by: Annotated[
+        arxiv.SearchSortBy,
+        Field(
+            description=(
+                "'relevance' (default), 'submitted' (original submission date) or "
+                "'updated' (latest version's date)."
+            ),
+        ),
+    ] = "relevance",
+    sort_order: Annotated[
+        arxiv.SearchSortOrder,
+        Field(description="'descending' (default) or 'ascending'."),
+    ] = "descending",
 ) -> dict[str, Any]:
     """Search arXiv preprints with field prefixes and boolean operators (slim triage list).
 
@@ -190,17 +186,6 @@ async def search_crossref_by_title(
     return _search_envelope(response, results)
 
 
-OPENALEX_SORT = Annotated[
-    openalex.SearchSort,
-    Field(
-        description=(
-            "'relevance' (default), 'cited_by_count' (most-cited first), or "
-            "'publication_date' (newest first)."
-        ),
-    ),
-]
-
-
 @mcp.tool(annotations=READ_ONLY_NETWORK_ANNOTATIONS)
 async def search_openalex(
     query: Annotated[
@@ -235,7 +220,15 @@ async def search_openalex(
         bool | None,
         Field(description="Filter by open-access status: true for OA only, false for closed."),
     ] = None,
-    sort: OPENALEX_SORT = "relevance",
+    sort: Annotated[
+        openalex.SearchSort,
+        Field(
+            description=(
+                "'relevance' (default), 'cited_by_count' (most-cited first), or "
+                "'publication_date' (newest first)."
+            ),
+        ),
+    ] = "relevance",
     page: PAGE = 1,
     max_results: Annotated[int, _max_results_field(openalex.MAX_SEARCH_RESULTS)] = 10,
 ) -> dict[str, Any]:
@@ -339,12 +332,6 @@ async def search_authors(
     return _search_envelope(response, results)
 
 
-AUTOCOMPLETE_ENTITY = Annotated[
-    openalex.AutocompleteEntity,
-    Field(description="Which OpenAlex entity collection to match the name against."),
-]
-
-
 @mcp.tool(annotations=READ_ONLY_NETWORK_ANNOTATIONS)
 async def autocomplete_openalex(
     query: Annotated[
@@ -355,7 +342,10 @@ async def autocomplete_openalex(
             min_length=1,
         ),
     ],
-    entity_type: AUTOCOMPLETE_ENTITY = "works",
+    entity_type: Annotated[
+        openalex.AutocompleteEntity,
+        Field(description="Which OpenAlex entity collection to match the name against."),
+    ] = "works",
 ) -> dict[str, Any]:
     """Fast typeahead from a name/title prefix to an OpenAlex ID (0 credits; uncached, max 10 hits).
 

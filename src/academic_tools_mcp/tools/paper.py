@@ -43,36 +43,9 @@ from .formatting import (
     format_openalex_via_preprint,
 )
 
-PREPRINT_ID = Annotated[
-    str,
-    Field(
-        description="Preprint identifier: an arXiv ID (bare like 2301.00001 or "
-        "hep-th/9901001, arXiv:-prefixed, or an arxiv.org URL) or a "
-        "bioRxiv/medRxiv DOI (10.1101/...). Other shapes (including PMIDs and "
-        "OpenAlex work IDs) are refused locally without a network request."
-    ),
-]
-AUTHOR_ID = Annotated[
-    str,
-    Field(description="OpenAlex author ID (A...) or ORCID (bare, orcid:, or URL)."),
-]
-INSTITUTION_ID = Annotated[
-    str,
-    Field(description="OpenAlex institution ID (I...) or ROR (bare, ror:, or URL)."),
-]
-FOLLOW_PUBLISHED = Annotated[
-    bool,
-    Field(
-        description="For arXiv/bioRxiv preprints, follow to OpenAlex's journal version when known."
-    ),
-]
 FALLBACK_CROSSREF = Annotated[
     bool,
     Field(description="On a definitive OpenAlex 404 for a DOI, fall back to Crossref."),
-]
-AUTHORS_PAGE_SIZE = Annotated[
-    int,
-    Field(description="Authors per page.", ge=1, le=25),
 ]
 
 
@@ -322,7 +295,12 @@ async def _dispatch_paper_tool(
 @mcp.tool(annotations=READ_ONLY_NETWORK_ANNOTATIONS)
 async def get_paper_metadata(
     identifier: PAPER_ID,
-    follow_published: FOLLOW_PUBLISHED = False,
+    follow_published: Annotated[
+        bool,
+        Field(
+            description="For arXiv/bioRxiv preprints, follow to OpenAlex's journal version when known."
+        ),
+    ] = False,
     force_refresh: FORCE_REFRESH = False,
     fallback_crossref: FALLBACK_CROSSREF = False,
 ) -> dict[str, Any]:
@@ -395,7 +373,15 @@ def _versions_envelope(
 
 @mcp.tool(annotations=READ_ONLY_NETWORK_ANNOTATIONS)
 async def get_paper_versions(
-    identifier: PREPRINT_ID,
+    identifier: Annotated[
+        str,
+        Field(
+            description="Preprint identifier: an arXiv ID (bare like 2301.00001 or "
+            "hep-th/9901001, arXiv:-prefixed, or an arxiv.org URL) or a "
+            "bioRxiv/medRxiv DOI (10.1101/...). Other shapes (including PMIDs and "
+            "OpenAlex work IDs) are refused locally without a network request."
+        ),
+    ],
     force_refresh: FORCE_REFRESH = False,
 ) -> dict[str, Any]:
     """Get a preprint's license and revision history (arXiv ID or bioRxiv/medRxiv DOI only).
@@ -616,7 +602,7 @@ async def get_papers_metadata(
 async def get_paper_authors(
     identifier: PAPER_ID,
     page: PAGE = 1,
-    page_size: AUTHORS_PAGE_SIZE = 25,
+    page_size: Annotated[int, Field(description="Authors per page.", ge=1, le=25)] = 25,
     force_refresh: FORCE_REFRESH = False,
     fallback_crossref: FALLBACK_CROSSREF = False,
 ) -> dict[str, Any]:
@@ -732,7 +718,9 @@ async def get_paper_bibtex(
 
 @mcp.tool(annotations=READ_ONLY_NETWORK_ANNOTATIONS)
 async def get_author(
-    author_id: AUTHOR_ID,
+    author_id: Annotated[
+        str, Field(description="OpenAlex author ID (A...) or ORCID (bare, orcid:, or URL).")
+    ],
     force_refresh: FORCE_REFRESH = False,
 ) -> dict[str, Any]:
     """Fetch an author's OpenAlex profile (chain from ``get_paper_authors`` or ``search_authors``).
@@ -753,7 +741,9 @@ async def get_author(
 
 @mcp.tool(annotations=READ_ONLY_NETWORK_ANNOTATIONS)
 async def get_institution(
-    institution_id: INSTITUTION_ID,
+    institution_id: Annotated[
+        str, Field(description="OpenAlex institution ID (I...) or ROR (bare, ror:, or URL).")
+    ],
     force_refresh: FORCE_REFRESH = False,
 ) -> dict[str, Any]:
     """Fetch an institution's OpenAlex profile (chain from ``autocomplete_openalex``).
