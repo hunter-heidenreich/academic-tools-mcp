@@ -553,47 +553,25 @@ class TestImportPaperToolDoesNotBlockTheLoop:
         assert worst_gap < 0.15, f"event loop stalled for {worst_gap:.3f}s during import"
 
     @pytest.mark.asyncio
-    async def test_markdown_import_holds_the_sections_lock(self, tmp_path):
-        """import_markdown replaces the markdown and its section index — the
-        pair convert_pdf and the force_refresh cascade mutate under this lock.
-        It took neither, so a concurrent reader could catch a half-replaced
-        state."""
+    @pytest.mark.parametrize(
+        ("filename", "payload", "ident"),
+        [
+            ("paper.md", b"## Intro\n\nBody.\n", "10.1234/locked-import"),
+            ("paper.pdf", b"%PDF-1.4 body", "10.1234/locked-pdf-import"),
+        ],
+    )
+    async def test_import_holds_the_sections_lock(self, tmp_path, filename, payload, ident):
         import asyncio
 
         from academic_tools_mcp import papers, server
 
-        md = tmp_path / "paper.md"
-        md.write_text("## Intro\n\nBody.\n", encoding="utf-8")
-        ident = "10.1234/locked-import"
+        src = tmp_path / filename
+        src.write_bytes(payload)
         target = routing.resolve_target(ident)
 
         lock = papers.sections_lock(target["namespace"], target["canonical"])
         await lock.acquire()
-        task = asyncio.create_task(server.import_paper(str(md), ident))
-        try:
-            await asyncio.sleep(0.05)
-            assert not task.done(), "import_paper proceeded without the sections lock"
-        finally:
-            lock.release()
-        assert "error" not in await task
-
-    @pytest.mark.asyncio
-    async def test_pdf_import_holds_the_sections_lock(self, tmp_path):
-        """The PDF branch cascades through papers.drop_derived, which
-        unlinks the markdown — the same file reparse_sections_locked reads
-        under this lock between its exists() check and its read."""
-        import asyncio
-
-        from academic_tools_mcp import papers, server
-
-        pdf = tmp_path / "paper.pdf"
-        pdf.write_bytes(b"%PDF-1.4 body")
-        ident = "10.1234/locked-pdf-import"
-        target = routing.resolve_target(ident)
-
-        lock = papers.sections_lock(target["namespace"], target["canonical"])
-        await lock.acquire()
-        task = asyncio.create_task(server.import_paper(str(pdf), ident))
+        task = asyncio.create_task(server.import_paper(str(src), ident))
         try:
             await asyncio.sleep(0.05)
             assert not task.done(), "import_paper proceeded without the sections lock"
@@ -654,20 +632,18 @@ class TestBlankIdentifier:
     """
 
     @pytest.mark.parametrize("identifier", ["", "   ", "doi:", "DOI: "])
-    def test_a_pdf_import_is_rejected(self, tmp_path, identifier):
-        pdf = tmp_path / "paper.pdf"
-        pdf.write_bytes(b"%PDF-1.4 fake content")
+    @pytest.mark.parametrize(
+        ("filename", "payload", "fn"),
+        [
+            ("paper.pdf", b"%PDF-1.4 fake content", imports.import_local_pdf),
+            ("paper.md", b"## Intro\n\nHello.", imports.import_markdown),
+        ],
+    )
+    def test_blank_identifier_is_rejected(self, tmp_path, identifier, filename, payload, fn):
+        src = tmp_path / filename
+        src.write_bytes(payload)
 
-        result = imports.import_local_pdf(str(pdf), identifier)
-
-        assert "Blank identifier" in result["error"]
-
-    @pytest.mark.parametrize("identifier", ["", "   ", "doi:", "DOI: "])
-    def test_a_markdown_import_is_rejected(self, tmp_path, identifier):
-        md = tmp_path / "paper.md"
-        md.write_text("## Intro\n\nHello.")
-
-        result = imports.import_markdown(str(md), identifier)
+        result = fn(str(src), identifier)
 
         assert "Blank identifier" in result["error"]
 

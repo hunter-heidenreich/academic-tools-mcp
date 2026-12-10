@@ -1456,3 +1456,57 @@ class TestDownloadPdfCascade:
         forced = await pipeline._download_pdf_by_provider("2301.00004", force_refresh=True)
         assert forced["cascaded_invalidated"] == ["markdown", "sections"]
         assert not md_path.exists()
+
+
+class TestSectionNavigationAndDetection:
+    """End-to-end chaining from corpus search hits to ``get_paper_section`` and
+    headingless/legacy-index detection in ``get_paper_sections``."""
+
+    _DUP_TITLES = (
+        "# Paper\n\n"
+        "## Results\n\nalpha finding about transformers\n\n"
+        "## Methods\n\nmiddle content\n\n"
+        "## Results\n\nbeta finding about transformers\n"
+    )
+
+    @pytest.mark.asyncio
+    async def test_corpus_hit_chains_by_index_when_section_title_is_ambiguous(self):
+        _seed_markdown("manual", "dup", self._DUP_TITLES)
+
+        result = await server.search_cached_papers("transformers")
+        hit = next(h for h in result["results"] if h["canonical_id"] == "dup")
+
+        by_index = await pipeline.get_paper_section("dup", str(hit["section_index"]))
+        by_title = await pipeline.get_paper_section("dup", hit["section"])
+        assert "error" not in by_index
+        assert by_index["title"] == "Results"
+        assert "Ambiguous section title" in by_title["error"]
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("canonical", "body", "expected_detected"),
+        [
+            ("flat", "plain layout text with no markdown headings at all\n" * 50, False),
+            ("one", "## Only Section\n\nreal body text\n", True),
+            ("dup", _DUP_TITLES, True),
+        ],
+    )
+    async def test_headingless_and_legacy_indices_report_detection_honestly(
+        self, canonical, body, expected_detected
+    ):
+        _seed_markdown("manual", canonical, body)
+
+        result = await pipeline.get_paper_sections(canonical)
+        assert result["sections_detected"] is expected_detected
+        assert ("sections_note" in result) is (not expected_detected)
+
+        # Legacy cached index missing ``sections_detected`` is recomputed, never guessed.
+        key = stems.sections_key(canonical)
+        payload = cache.get("manual", "sections", key)
+        payload.pop("sections_detected", None)
+        cache.put("manual", "sections", key, payload)
+
+        recomputed = await pipeline.get_paper_sections(canonical)
+        assert recomputed["sections_detected"] is expected_detected
+        assert ("sections_note" in recomputed) is (not expected_detected)
+        assert cache.get("manual", "sections", key)["sections_detected"] is expected_detected
