@@ -16,7 +16,9 @@ markdown/section state is seeded straight into the cache.
 """
 
 import asyncio
+from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -29,6 +31,7 @@ from tests.helpers.conversion_fakes import (
     seed_index as _seed_index,
     seed_markdown as _seed_markdown,
 )
+from tests.helpers.provider_fakes import stub_async, stub_async_fail
 
 _NON_ASCII_MD = "## Café\n\nrésumé naïve coöperate ☃ — αβγ\n"
 
@@ -178,8 +181,8 @@ class TestAFullDiskReachesTheAgentAsAnErrorDict:
         conversion failure, so it lands in `convert_paper`'s error contract:
         `retryable` and `conversion_mode` from the writer, `suggestion` from
         the tool layer."""
-        _serve_html(monkeypatch, {"markup": _RENDERING})
-        _no_pdf_conversion(monkeypatch)
+        stub_async(monkeypatch, arxiv, "get_html", {"markup": _RENDERING})
+        stub_async_fail(monkeypatch, papers, "convert_pdf", "the PDF converter must not run")
 
         result = await server.convert_paper("arXiv:2301.00001")
 
@@ -847,63 +850,177 @@ _RENDERING = (
 )
 
 
-def _serve_html(monkeypatch, result):
-    calls = []
-
-    async def fake_get_html(arxiv_id, *, force_refresh=False):
-        calls.append((arxiv_id, force_refresh))
-        return result
-
-    monkeypatch.setattr(arxiv, "get_html", fake_get_html)
-    return calls
+_JATS = (
+    "<article><front><article-meta><title-group><article-title>T</article-title>"
+    "</title-group></article-meta></front><body><sec><title>Introduction</title>"
+    "<p>Body.</p></sec></body></article>"
+)
+_BIORXIV_DOI = "10.1101/2024.01.01.573838"
 
 
-def _no_pdf_conversion(monkeypatch):
-    async def fail(*args, **kwargs):
-        raise AssertionError("the PDF converter must not run")
+@dataclass(frozen=True)
+class _NativeMarkupSpec:
+    name: str
+    provider: Any
+    getter: str
+    identifier: str
+    canonical: str
+    namespace: str
+    markup: str
+    mode: str
+    expected_title: str
+    transient_hint: str
+    download_provider: Any | None = None
 
-    monkeypatch.setattr(papers, "convert_pdf", fail)
+
+_ARXIV_HTML_SPEC = _NativeMarkupSpec(
+    name="arxiv_html",
+    provider=arxiv,
+    getter="get_html",
+    identifier="arXiv:2301.00001",
+    canonical="2301.00001",
+    namespace="arxiv",
+    markup=_RENDERING,
+    mode="html",
+    expected_title="1 Intro",
+    transient_hint="download_pdf",
+    download_provider=arxiv,
+)
+_BIORXIV_JATS_SPEC = _NativeMarkupSpec(
+    name="biorxiv_jats",
+    provider=biorxiv,
+    getter="get_jats",
+    identifier=f"doi:{_BIORXIV_DOI}",
+    canonical=_BIORXIV_DOI,
+    namespace="biorxiv",
+    markup=_JATS,
+    mode="jats",
+    expected_title="Introduction",
+    transient_hint="bioRxiv's JATS full text is temporarily unavailable",
+    download_provider=biorxiv,
+)
+_PMC_JATS_SPEC = _NativeMarkupSpec(
+    name="pmc_jats",
+    provider=pmc,
+    getter="get_jats",
+    identifier="10.1371/journal.pone.0000001",
+    canonical="10.1371/journal.pone.0000001",
+    namespace="manual",
+    markup=_JATS,
+    mode="jats",
+    expected_title="Introduction",
+    transient_hint="Europe PMC",
+)
+_ALL_MARKUP = pytest.mark.parametrize(
+    "spec", [_ARXIV_HTML_SPEC, _BIORXIV_JATS_SPEC, _PMC_JATS_SPEC], ids=lambda s: s.name
+)
+_DOWNLOAD_MARKUP = pytest.mark.parametrize(
+    "spec", [_ARXIV_HTML_SPEC, _BIORXIV_JATS_SPEC], ids=lambda s: s.name
+)
 
 
-class TestConvertPaperHtmlFirst:
+class TestConvertPaperNativeMarkup:
+    """Shared contract for arXiv HTML, bioRxiv JATS, and Europe PMC JATS fast paths."""
+
+    @_ALL_MARKUP
     @pytest.mark.asyncio
-    async def test_an_arxiv_paper_converts_from_html_with_no_pdf(self, isolated_cache, monkeypatch):
-        calls = _serve_html(monkeypatch, {"markup": _RENDERING})
-        _no_pdf_conversion(monkeypatch)
+    async def test_converts_from_native_markup_without_pdf(
+        self, isolated_cache, monkeypatch, spec: _NativeMarkupSpec
+    ):
+        calls = stub_async(monkeypatch, spec.provider, spec.getter, {"markup": spec.markup})
+        stub_async_fail(monkeypatch, papers, "convert_pdf", "the PDF converter must not run")
 
-        result = await server.convert_paper("arXiv:2301.00001")
+        result = await server.convert_paper(spec.identifier)
 
-        assert result["conversion_mode"] == "html"
-        assert [s["title"] for s in result["sections"]] == ["1 Intro"]
+        assert result["conversion_mode"] == spec.mode
+        assert [s["title"] for s in result["sections"]] == [spec.expected_title]
         assert result["total_approx_tokens"] == sum(s["approx_tokens"] for s in result["sections"])
         assert "markdown_path" not in result
-        assert calls == [("arXiv:2301.00001", False)]
-        sections = await server.get_paper_sections("2301.00001")
-        assert sections["conversion_mode"] == "html"
+        assert [args[0] for args, _ in calls] == [spec.identifier]
+        assert (await server.get_paper_sections(spec.canonical))["conversion_mode"] == spec.mode
 
+    @_ALL_MARKUP
     @pytest.mark.asyncio
-    async def test_no_rendering_falls_through_to_the_pdf(self, isolated_cache, monkeypatch):
-        _serve_html(monkeypatch, {"error": "No HTML rendering", "not_found": True})
-        target = routing.resolve_target("2301.00001")
+    async def test_transient_markup_failure_without_pdf_is_retryable(
+        self, isolated_cache, monkeypatch, spec: _NativeMarkupSpec
+    ):
+        stub_async(
+            monkeypatch, spec.provider, spec.getter, {"error": "HTTP 503", "retryable": True}
+        )
+        stub_async_fail(monkeypatch, papers, "convert_pdf", "the PDF converter must not run")
+
+        result = await server.convert_paper(spec.identifier)
+
+        assert result["retryable"] is True
+        assert result["conversion_mode"] == spec.mode
+        assert spec.transient_hint in result["suggestion"]
+
+    @_ALL_MARKUP
+    @pytest.mark.asyncio
+    async def test_not_found_without_pdf_points_at_download(
+        self, isolated_cache, monkeypatch, spec: _NativeMarkupSpec
+    ):
+        stub_async(
+            monkeypatch, spec.provider, spec.getter, {"error": "No markup", "not_found": True}
+        )
+        stub_async_fail(monkeypatch, papers, "convert_pdf", "the PDF converter must not run")
+
+        result = await server.convert_paper(spec.identifier)
+
+        assert "download_pdf" in result["suggestion"]
+        assert "retryable" not in result
+
+    @_DOWNLOAD_MARKUP
+    @pytest.mark.asyncio
+    async def test_not_found_falls_through_to_cached_pdf(
+        self, isolated_cache, monkeypatch, spec: _NativeMarkupSpec
+    ):
+        stub_async(
+            monkeypatch, spec.provider, spec.getter, {"error": "No markup", "not_found": True}
+        )
+        target = routing.resolve_target(spec.canonical)
         target["pdf_path"].parent.mkdir(parents=True, exist_ok=True)
         target["pdf_path"].write_bytes(b"%PDF-1.4 stub")
-        seen = []
-
-        async def fake_convert(pdf, ns, canonical, **kwargs):
-            seen.append((ns, canonical, kwargs))
-            return {
+        seen = stub_async(
+            monkeypatch,
+            papers,
+            "convert_pdf",
+            {
                 "sections": [],
                 "sections_detected": False,
                 "cached": False,
                 "conversion_mode": "full",
-            }
+            },
+        )
 
-        monkeypatch.setattr(papers, "convert_pdf", fake_convert)
-
-        result = await server.convert_paper("2301.00001", mode="fast")
+        result = await server.convert_paper(spec.canonical, mode="fast")
 
         assert result["conversion_mode"] == "full"
-        assert seen == [("arxiv", "2301.00001", {"force_refresh": False, "mode": "fast"})]
+        assert seen[0][0][1:] == (spec.namespace, spec.canonical)
+        assert seen[0][1] == {"force_refresh": False, "mode": "fast"}
+
+    @_DOWNLOAD_MARKUP
+    @pytest.mark.asyncio
+    async def test_native_markdown_survives_download_but_not_forced_download(
+        self, isolated_cache, monkeypatch, spec: _NativeMarkupSpec
+    ):
+        stub_async(monkeypatch, spec.provider, spec.getter, {"markup": spec.markup})
+        await server.convert_paper(spec.canonical)
+        target = routing.resolve_target(spec.canonical)
+        stub_async(
+            monkeypatch,
+            spec.download_provider,
+            "download_pdf",
+            {"path": str(target["pdf_path"]), "size_bytes": 9, "cached": False},
+        )
+
+        kept = await server.download_pdf(spec.canonical)
+        assert "cascaded_invalidated" not in kept
+        assert stems.markdown_path(spec.namespace, target["canonical"]).exists()
+
+        dropped = await server.download_pdf(spec.canonical, force_refresh=True)
+        assert dropped["cascaded_invalidated"] == ["markdown", "sections"]
+        assert not stems.markdown_path(spec.namespace, target["canonical"]).exists()
 
     @pytest.mark.parametrize(
         "failure",
@@ -920,8 +1037,8 @@ class TestConvertPaperHtmlFirst:
         md_path = stems.markdown_path("arxiv", "2301.00001")
         md_path.parent.mkdir(parents=True, exist_ok=True)
         papers.store_markdown_and_index("arxiv", "2301.00001", md_path, "## A\n\nb\n", "imported")
-        _serve_html(monkeypatch, failure)
-        _no_pdf_conversion(monkeypatch)
+        stub_async(monkeypatch, arxiv, "get_html", failure)
+        stub_async_fail(monkeypatch, papers, "convert_pdf", "the PDF converter must not run")
 
         await server.convert_paper("2301.00001", force_refresh=True)
 
@@ -930,152 +1047,37 @@ class TestConvertPaperHtmlFirst:
         assert [s["title"] for s in sections["sections"]] == ["A"]
 
     @pytest.mark.asyncio
-    async def test_no_rendering_and_no_pdf_points_at_download(self, isolated_cache, monkeypatch):
-        _serve_html(monkeypatch, {"error": "No HTML rendering", "not_found": True})
-        _no_pdf_conversion(monkeypatch)
-
-        result = await server.convert_paper("2301.00001")
-
-        assert "download_pdf" in result["suggestion"]
-        assert "retryable" not in result
-
-    @pytest.mark.asyncio
-    async def test_a_transient_html_failure_without_a_pdf_is_retryable(
-        self, isolated_cache, monkeypatch
-    ):
-        _serve_html(monkeypatch, {"error": "arXiv server error (HTTP 503).", "retryable": True})
-        _no_pdf_conversion(monkeypatch)
-
-        result = await server.convert_paper("2301.00001")
-
-        assert result["retryable"] is True
-        assert result["conversion_mode"] == "html"
-        assert "download_pdf" in result["suggestion"]
-
-    @pytest.mark.asyncio
     async def test_papers_without_native_markup_never_ask_for_html(
         self, isolated_cache, monkeypatch
     ):
-        calls = _serve_html(monkeypatch, {"markup": _RENDERING})
+        calls = stub_async(monkeypatch, arxiv, "get_html", {"markup": _RENDERING})
 
         await server.convert_paper("my-local-paper")
 
         assert calls == []
 
     @pytest.mark.asyncio
-    async def test_html_markdown_survives_a_download_but_not_a_forced_one(
-        self, isolated_cache, monkeypatch
-    ):
-        _serve_html(monkeypatch, {"markup": _RENDERING})
-        await server.convert_paper("2301.00001")
-        target = routing.resolve_target("2301.00001")
-
-        async def fresh_download(identifier, *, force_refresh=False):
-            return {"path": str(target["pdf_path"]), "size_bytes": 9, "cached": False}
-
-        monkeypatch.setattr(arxiv, "download_pdf", fresh_download)
-
-        kept = await server.download_pdf("2301.00001")
-        assert "cascaded_invalidated" not in kept
-        assert stems.markdown_path("arxiv", "2301.00001").exists()
-
-        dropped = await server.download_pdf("2301.00001", force_refresh=True)
-        assert dropped["cascaded_invalidated"] == ["markdown", "sections"]
-        assert not stems.markdown_path("arxiv", "2301.00001").exists()
-
-
-_JATS = (
-    "<article><front><article-meta><title-group><article-title>T</article-title>"
-    "</title-group></article-meta></front><body><sec><title>Introduction</title>"
-    "<p>Body.</p></sec></body></article>"
-)
-_BIORXIV_DOI = "10.1101/2024.01.01.573838"
-
-
-def _serve_jats(monkeypatch, result):
-    calls = []
-
-    async def fake_get_jats(doi, *, force_refresh=False):
-        calls.append((doi, force_refresh))
-        return result
-
-    monkeypatch.setattr(biorxiv, "get_jats", fake_get_jats)
-    return calls
-
-
-class TestConvertPaperJatsFirst:
-    @pytest.mark.asyncio
-    async def test_a_biorxiv_paper_converts_from_jats_with_no_pdf(
-        self, isolated_cache, monkeypatch
-    ):
-        calls = _serve_jats(monkeypatch, {"markup": _JATS})
-        _no_pdf_conversion(monkeypatch)
-
-        result = await server.convert_paper(f"doi:{_BIORXIV_DOI}")
-
-        assert result["conversion_mode"] == "jats"
-        assert [s["title"] for s in result["sections"]] == ["Introduction"]
-        assert "markdown_path" not in result
-        assert calls == [(f"doi:{_BIORXIV_DOI}", False)]
-
-    @pytest.mark.asyncio
-    async def test_a_transient_jats_failure_without_a_pdf_names_biorxiv(
-        self, isolated_cache, monkeypatch
-    ):
-        _serve_jats(monkeypatch, {"error": "bioRxiv HTTP 503", "retryable": True})
-        _no_pdf_conversion(monkeypatch)
-
-        result = await server.convert_paper(_BIORXIV_DOI)
-
-        assert result["retryable"] is True
-        assert result["conversion_mode"] == "jats"
-        assert result["suggestion"].startswith(
-            "bioRxiv's JATS full text is temporarily unavailable"
-        )
-
-    @pytest.mark.asyncio
-    async def test_no_jats_falls_through_to_the_pdf(self, isolated_cache, monkeypatch):
-        _serve_jats(monkeypatch, {"error": "No JATS full text", "not_found": True})
-        target = routing.resolve_target(_BIORXIV_DOI)
-        target["pdf_path"].parent.mkdir(parents=True, exist_ok=True)
-        target["pdf_path"].write_bytes(b"%PDF-1.4 stub")
-        seen = []
-
-        async def fake_convert(pdf, ns, canonical, **kwargs):
-            seen.append(ns)
-            return {
-                "sections": [],
-                "sections_detected": False,
+    async def test_skips_pmc_when_usable_pdf_is_already_cached(self, monkeypatch):
+        doi = "10.1371/journal.pone.0000002"
+        pdf_path = routing.resolve_target(doi)["pdf_path"]
+        pdf_path.parent.mkdir(parents=True, exist_ok=True)
+        pdf_path.write_bytes(b"%PDF-1.4\nbody")
+        stub_async_fail(monkeypatch, pmc, "get_jats", "PMC must not be queried with cached PDF")
+        stub_async(
+            monkeypatch,
+            papers,
+            "convert_pdf",
+            {
+                "sections": [{"index": 0, "title": "Intro", "h3s": [], "approx_tokens": 12}],
+                "sections_detected": True,
                 "cached": False,
                 "conversion_mode": "full",
-            }
+            },
+        )
 
-        monkeypatch.setattr(papers, "convert_pdf", fake_convert)
-
-        result = await server.convert_paper(_BIORXIV_DOI)
-
+        result = await server.convert_paper(doi)
         assert result["conversion_mode"] == "full"
-        assert seen == ["biorxiv"]
-
-    @pytest.mark.asyncio
-    async def test_jats_markdown_survives_a_download_but_not_a_forced_one(
-        self, isolated_cache, monkeypatch
-    ):
-        _serve_jats(monkeypatch, {"markup": _JATS})
-        await server.convert_paper(_BIORXIV_DOI)
-        target = routing.resolve_target(_BIORXIV_DOI)
-
-        async def fresh_download(identifier, *, force_refresh=False):
-            return {"path": str(target["pdf_path"]), "size_bytes": 9, "cached": False}
-
-        monkeypatch.setattr(biorxiv, "download_pdf", fresh_download)
-
-        kept = await server.download_pdf(_BIORXIV_DOI)
-        assert "cascaded_invalidated" not in kept
-        assert stems.markdown_path("biorxiv", target["canonical"]).exists()
-
-        dropped = await server.download_pdf(_BIORXIV_DOI, force_refresh=True)
-        assert dropped["cascaded_invalidated"] == ["markdown", "sections"]
+        assert result["total_approx_tokens"] == 12
 
 
 class TestPipelineProgressNotifications:
@@ -1192,72 +1194,6 @@ class TestListCachedPapersAndResource:
         resources = await server.mcp.list_resources()
         uris = {str(r.uri) for r in resources}
         assert "papers://cached" in uris
-
-
-class TestPmcJatsPipeline:
-    @pytest.mark.asyncio
-    async def test_converts_doi_via_europe_pmc_jats_without_pdf(self, monkeypatch):
-        seen: list[str] = []
-
-        async def fake_jats(identifier, *, force_refresh=False):
-            seen.append(identifier)
-            return {"markup": _JATS}
-
-        monkeypatch.setattr(pmc, "get_jats", fake_jats)
-
-        result = await server.convert_paper("10.1371/journal.pone.0000001")
-
-        assert seen == ["10.1371/journal.pone.0000001"]
-        assert result["conversion_mode"] == "jats"
-        assert result["sections_detected"] is True
-        assert result["total_approx_tokens"] > 0
-
-    @pytest.mark.asyncio
-    async def test_skips_pmc_when_usable_pdf_is_already_cached(self, monkeypatch):
-        doi = "10.1371/journal.pone.0000002"
-        pdf_path = routing.resolve_target(doi)["pdf_path"]
-        pdf_path.parent.mkdir(parents=True, exist_ok=True)
-        pdf_path.write_bytes(b"%PDF-1.4\nbody")
-
-        async def fail_if_called(*args, **kwargs):
-            raise AssertionError("PMC should not be queried when a local PDF is cached")
-
-        async def fake_convert_pdf(pdf, ns, canonical, *, force_refresh=False, mode="full"):
-            return {
-                "sections": [{"index": 0, "title": "Intro", "h3s": [], "approx_tokens": 12}],
-                "sections_detected": True,
-                "cached": False,
-                "conversion_mode": mode,
-            }
-
-        monkeypatch.setattr(pmc, "get_jats", fail_if_called)
-        monkeypatch.setattr(papers, "convert_pdf", fake_convert_pdf)
-
-        result = await server.convert_paper(doi)
-        assert result["conversion_mode"] == "full"
-        assert result["total_approx_tokens"] == 12
-
-    @pytest.mark.asyncio
-    async def test_falls_through_to_pdf_not_cached_when_pmc_returns_not_found(self, monkeypatch):
-        async def fake_jats(identifier, *, force_refresh=False):
-            return {"error": "No PMCID", "not_found": True}
-
-        monkeypatch.setattr(pmc, "get_jats", fake_jats)
-
-        result = await server.convert_paper("10.1038/not-in-pmc")
-        assert "PDF not cached" in result["error"]
-
-    @pytest.mark.asyncio
-    async def test_transient_pmc_error_surfaces_with_suggestion(self, monkeypatch):
-        async def fake_jats(identifier, *, force_refresh=False):
-            return {"error": "Europe PMC 503", "retryable": True}
-
-        monkeypatch.setattr(pmc, "get_jats", fake_jats)
-
-        result = await server.convert_paper("10.1371/journal.pone.0000003")
-        assert result["retryable"] is True
-        assert result["conversion_mode"] == "jats"
-        assert "Europe PMC" in result["suggestion"]
 
 
 # ---------------------------------------------------------------------------
