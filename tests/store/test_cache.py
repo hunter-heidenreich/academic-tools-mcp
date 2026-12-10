@@ -1004,38 +1004,39 @@ class TestCachedLookup:
 
 
 class TestCacheWriteFailureIsAbsorbed:
-    """``cache.put`` runs inside every provider's ``fetch`` closure *after*
-    the network request already succeeded. Raising on a full or read-only
-    disk threw away data we had just paid an HTTP request for, and surfaced
-    as an uncaught OSError out of an MCP tool instead of the {error}
-    contract.
-    """
+    """``cache.put`` absorbs both disk failures (``OSError``) and lone-surrogate
+    encoding errors (``UnicodeEncodeError``) instead of crashing an MCP tool
+    after an upstream fetch already succeeded."""
 
-    def test_put_returns_false_instead_of_raising(self, full_disk):
-        assert cache.put("arxiv", "papers", "2301.00001", {"title": "T"}) is False
+    SURROGATE = json.loads(r'{"title": "bad \ud800 surrogate"}')
 
-    def test_put_negative_returns_false_instead_of_raising(self, full_disk):
-        assert cache.put_negative("arxiv", "papers", "missing", {"error": "nope"}) is False
+    @pytest.fixture
+    def write_failure_payload(self, request, monkeypatch):
+        if request.param == "full_disk":
+            import errno
 
-    def test_put_succeeds_normally(self):
-        assert cache.put("arxiv", "papers", "2301.00001", {"title": "T"}) is True
-        assert cache.get("arxiv", "papers", "2301.00001") == {"title": "T"}
+            def enospc(*_a, **_kw):
+                raise OSError(errno.ENOSPC, "No space left on device")
 
-    def test_failure_is_counted_for_the_operator(self, full_disk):
+            monkeypatch.setattr(atomic, "write_text", enospc)
+            return {"title": "Fetched"}
+        return self.SURROGATE
+
+    @pytest.mark.parametrize("write_failure_payload", ["full_disk", "surrogate"], indirect=True)
+    def test_put_and_put_negative_return_false_and_count_failure(self, write_failure_payload):
         stats.reset()
-        cache.put("arxiv", "papers", "2301.00001", {"title": "T"})
-        counters = stats.snapshot()["providers"]["arxiv"]
-        assert counters["cache_write_failures"] == 1
+        assert cache.put("arxiv", "papers", "2301.00001", write_failure_payload) is False
+        assert cache.put_negative("arxiv", "papers", "missing", write_failure_payload) is False
+        assert stats.snapshot()["providers"]["arxiv"]["cache_write_failures"] == 2
 
     @pytest.mark.asyncio
-    async def test_a_lookup_still_returns_its_data_on_a_full_disk(self, full_disk):
-        # The whole point: the caller already has the answer. Not caching it
-        # costs a repeat lookup; raising costs the answer.
+    @pytest.mark.parametrize("write_failure_payload", ["full_disk", "surrogate"], indirect=True)
+    async def test_a_lookup_still_returns_its_data(self, write_failure_payload):
         from academic_tools_mcp.store import singleflight
 
         async def fetch():
-            cache.put("arxiv", "papers", "2301.00001", {"title": "Fetched"})
-            return {"title": "Fetched"}
+            cache.put("arxiv", "papers", "2301.00001", write_failure_payload)
+            return write_failure_payload
 
         result = await cache.cached_lookup(
             single_flight=singleflight.SingleFlight(),
@@ -1045,7 +1046,11 @@ class TestCacheWriteFailureIsAbsorbed:
             positive_ttl=999.0,
             fetch=fetch,
         )
-        assert result == {"title": "Fetched"}
+        assert result == write_failure_payload
+
+    def test_put_succeeds_normally(self):
+        assert cache.put("arxiv", "papers", "2301.00001", {"title": "T"}) is True
+        assert cache.get("arxiv", "papers", "2301.00001") == {"title": "T"}
 
     def test_other_errors_still_propagate(self, monkeypatch):
         def boom(*a, **kw):
@@ -1055,59 +1060,12 @@ class TestCacheWriteFailureIsAbsorbed:
         with pytest.raises(ValueError, match="a real bug"):
             cache.put("arxiv", "papers", "x", {"a": 1})
 
-
-class TestSurrogateInAProviderResponse:
-    """A lone surrogate in an upstream body used to end the whole tool call.
-
-    ``json.loads`` builds one from a spec-valid unpaired ``\\uD800`` escape, and
-    ``json.dumps(..., ensure_ascii=False)`` passes it straight through to a UTF-8
-    encode that refuses it. ``UnicodeEncodeError`` is a ``ValueError``, so the
-    write seam's ``except OSError`` did not see it and a paid-for response
-    reached the agent as a protocol error instead.
-
-    Nothing is patched here: the real encode has to run for the test to mean
-    anything.
-    """
-
-    SURROGATE = json.loads(r'{"title": "bad \ud800 surrogate"}')
-
-    def test_put_returns_false_instead_of_raising(self):
-        assert cache.put("arxiv", "papers", "2301.00001", self.SURROGATE) is False
-
-    def test_put_negative_returns_false_instead_of_raising(self):
-        assert cache.put_negative("arxiv", "papers", "missing", self.SURROGATE) is False
-
-    def test_failure_is_counted_for_the_operator(self):
-        stats.reset()
-        cache.put("arxiv", "papers", "2301.00001", self.SURROGATE)
-        assert stats.snapshot()["providers"]["arxiv"]["cache_write_failures"] == 1
-
-    def test_nothing_half_written_is_left_behind(self, tmp_path):
-        # The encode fails with the temp file already open, so the write seam's
-        # cleanup is what keeps gc_orphan_tmp_files from inheriting it.
+    def test_surrogate_leaves_nothing_half_written(self, tmp_path):
         cache.put("arxiv", "papers", "2301.00001", self.SURROGATE)
 
         assert cache.get("arxiv", "papers", "2301.00001") is None
         assert list(tmp_path.rglob("*.tmp")) == []
         assert list(tmp_path.rglob("*.json")) == []
-
-    @pytest.mark.asyncio
-    async def test_a_lookup_still_returns_its_data(self):
-        from academic_tools_mcp.store import singleflight
-
-        async def fetch():
-            cache.put("arxiv", "papers", "2301.00001", self.SURROGATE)
-            return self.SURROGATE
-
-        result = await cache.cached_lookup(
-            single_flight=singleflight.SingleFlight(),
-            namespace="arxiv",
-            entity="papers",
-            canonical="2301.00001",
-            positive_ttl=999.0,
-            fetch=fetch,
-        )
-        assert result == self.SURROGATE
 
 
 class TestCoalesceNegativeAndBatch:
