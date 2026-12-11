@@ -41,12 +41,6 @@ def drop_derived(namespace: str, canonical: str) -> None:
     cache.invalidate(namespace, "sections", sections_key(canonical))
 
 
-def _read_sections_entry(namespace: str, stem: str) -> dict[str, Any] | None:
-    """Read a paper's sections index entry by on-disk *stem*, or ``None``."""
-    entry = cache.get(namespace, "sections", stem, count=False)
-    return entry if isinstance(entry, dict) else None
-
-
 def recorded_conversion_mode(namespace: str, canonical: str) -> str | None:
     """Provenance of this paper's cached markdown, or ``None`` if unrecorded.
 
@@ -55,11 +49,7 @@ def recorded_conversion_mode(namespace: str, canonical: str) -> str | None:
     ``import_paper``, ``None`` for an entry predating the field or no entry at all.
     Caller holds :func:`sections_lock`, as :func:`drop_derived` requires.
     """
-    entry = _read_sections_entry(namespace, sections_key(canonical))
-    if entry is None:
-        return None
-    mode = entry.get("conversion_mode")
-    return mode if isinstance(mode, str) else None
+    return sections_summary(namespace, sections_key(canonical))[1]
 
 
 def recorded_canonical_id(namespace: str, stem: str) -> str | None:
@@ -71,7 +61,7 @@ def sections_summary(
     namespace: str, stem: str, *, include_markdown_stats: bool = True
 ) -> tuple[str | None, str | None, int | None]:
     """Return ``(canonical_id, conversion_mode, total_approx_tokens)`` from the sections index."""
-    entry = _read_sections_entry(namespace, stem)
+    entry = cache.get(namespace, "sections", stem, count=False)
     if entry is None:
         return None, None, None
     raw_cid = entry.get("canonical_id")
@@ -102,7 +92,7 @@ def rekey_sections(
     destination. Keyed by the source *stem*, which is what the caller found on
     disk. Caller holds the destination's :func:`sections_lock`.
     """
-    entry = _read_sections_entry(src_namespace, src_stem)
+    entry = cache.get(src_namespace, "sections", src_stem, count=False)
     if entry is None or not entry.keys() >= _ENTRY_KEYS:
         return False
 

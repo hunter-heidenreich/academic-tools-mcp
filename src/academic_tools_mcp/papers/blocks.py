@@ -78,7 +78,8 @@ def pipe_table(rows: Iterable[Iterable[tuple[str, int, int]]]) -> str:
             if rowspan > 1:
                 covered.update(dict.fromkeys(range(start, start + colspan), rowspan - 1))
         # Covered columns past this row's last cell.
-        while any(n > 0 and col >= len(cells) for col, n in covered.items()):
+        max_covered = max((col for col, n in covered.items() if n > 0), default=-1)
+        while len(cells) <= max_covered:
             if covered.get(len(cells), 0) > 0:
                 covered[len(cells)] -= 1
             cells.append("")

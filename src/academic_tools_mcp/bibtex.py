@@ -87,7 +87,7 @@ _NON_KEY_RE = re.compile(r"[^a-z0-9]")
 
 def _key_token(s: str) -> str:
     """Fold, lowercase and strip to ``[a-z0-9]`` — the gate for a key's word components."""
-    return _NON_KEY_RE.sub("", _fold_translit(s).lower())
+    return _NON_KEY_RE.sub("", _fold_translit(s))
 
 
 def _surname_start(parts: list[str]) -> int:
@@ -278,13 +278,13 @@ def _add_braced(fields: list[tuple[str, str]], name: str, value: str) -> None:
 def _add_escaped(fields: list[tuple[str, str]], name: str, value: str) -> None:
     """Append ``(name, "{_escape_bibtex(value)}")`` when *value* is non-empty."""
     if value:
-        fields.append((name, f"{{{_escape_bibtex(value)}}}"))
+        _add_braced(fields, name, _escape_bibtex(value))
 
 
 def _add_doi(fields: list[tuple[str, str]], name: str, value: str) -> None:
     """Append ``(name, "{_escape_doi(value)}")`` when *value* is non-empty."""
     if value:
-        fields.append((name, f"{{{_escape_doi(value)}}}"))
+        _add_braced(fields, name, _escape_doi(value))
 
 
 def _add_venue(
