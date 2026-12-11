@@ -16,7 +16,6 @@ from ..net import clients
 from ..net.throttle import Throttle
 from ..store import singleflight
 from ..util import doinorm, useragent
-from ..util.jsonshape import as_dict, non_empty_str
 from . import fetch, openalex
 
 NAMESPACE = "pmc"
@@ -64,8 +63,7 @@ def normalize_pmcid(raw: str) -> str | None:
 
 def extract_pmcid(work: dict[str, Any]) -> str | None:
     """Extract a canonical PMCID from an OpenAlex work dict's ``ids.pmcid``, else ``None``."""
-    raw = non_empty_str(as_dict(work.get("ids")).get("pmcid"))
-    return normalize_pmcid(raw) if raw is not None else None
+    return openalex.work_pmcid(work)
 
 
 def _canonical_key(identifier: str) -> str:
@@ -103,7 +101,7 @@ async def get_jats(identifier: str, *, force_refresh: bool = False) -> dict[str,
             return not_found(f"No PMCID recorded in OpenAlex for: {identifier}")
 
         url = f"{_BASE_URL}/{quote(pmcid, safe='')}/fullTextXML"
-        response = await _throttled_get(url, timeout=_JATS_TIMEOUT_SECONDS)
+        response = await _throttled_get(url)
         if response.status_code == 404:
             return not_found(f"{LABEL}: no open-access JATS full text for {pmcid}")
         return response

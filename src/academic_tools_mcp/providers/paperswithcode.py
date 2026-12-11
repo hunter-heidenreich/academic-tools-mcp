@@ -182,12 +182,10 @@ def _paper_of(data: Any) -> dict[str, Any] | None:
     ``id`` and ``title`` are required: a 200 without them would cache an empty record
     for the full TTL.
     """
-    if not isinstance(data, dict):
+    parsed = _id_and_name(data, field="title")
+    if parsed is None:
         return None
-    pwc_id = _id(data.get("id"))
-    title = _str(data.get("title"))
-    if pwc_id is None or title is None:
-        return None
+    data, pwc_id, title = parsed
 
     hf_summary = _dict(data.get("hf_artifact_summary"))
 
@@ -303,11 +301,11 @@ def _page_of(data: Any) -> tuple[list[dict[str, Any]], int | None, int | None] |
     return rows, _int(data.get("count")), _int(data.get("next_page"))
 
 
-def _id_and_name(data: Any) -> tuple[dict[str, Any], str, str] | None:
+def _id_and_name(data: Any, *, field: str = "name") -> tuple[dict[str, Any], str, str] | None:
     if not isinstance(data, dict):
         return None
     item_id = _id(data.get("id"))
-    name = _str(data.get("name"))
+    name = _str(data.get(field))
     return (data, item_id, name) if item_id is not None and name is not None else None
 
 

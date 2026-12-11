@@ -213,22 +213,27 @@ def _parse_person(el: ET.Element) -> dict[str, Any]:
     }
 
 
+def _child_text(el: ET.Element, tag: str) -> str | None:
+    """Normalized text of ``el``'s first ``tag`` child, or ``None`` when absent/empty."""
+    return _text_of(el.find(tag)) or None
+
+
 def _parse_volume_meta(volume: ET.Element) -> dict[str, Any]:
     """Fields every paper in the volume inherits."""
     meta = volume.find("meta")
     if meta is None:
         meta = ET.Element("meta")
     return {
-        "booktitle": _text_of(meta.find("booktitle")) or None,
+        "booktitle": _child_text(meta, "booktitle"),
         "editors": [_parse_person(e) for e in meta.findall("editor")],
         "volume_type": volume.get("type") or None,
-        "journal_volume": _text_of(meta.find("journal-volume")) or None,
-        "journal_issue": _text_of(meta.find("journal-issue")) or None,
+        "journal_volume": _child_text(meta, "journal-volume"),
+        "journal_issue": _child_text(meta, "journal-issue"),
         "venues": [v for v in (_text_of(e) for e in meta.findall("venue")) if v],
-        "publisher": _text_of(meta.find("publisher")) or None,
-        "address": _text_of(meta.find("address")) or None,
-        "month": _text_of(meta.find("month")) or None,
-        "year": _text_of(meta.find("year")) or None,
+        "publisher": _child_text(meta, "publisher"),
+        "address": _child_text(meta, "address"),
+        "month": _child_text(meta, "month"),
+        "year": _child_text(meta, "year"),
     }
 
 
@@ -237,11 +242,11 @@ def _parse_paper(paper: ET.Element, meta: dict[str, Any], anthology_id: str) -> 
         "anthology_id": anthology_id,
         "title": _text_of(paper.find("title")),
         "authors": [_parse_person(a) for a in paper.findall("author")],
-        "abstract": _text_of(paper.find("abstract")) or None,
+        "abstract": _child_text(paper, "abstract"),
         **meta,
-        "pages": _text_of(paper.find("pages")) or None,
-        "doi": _text_of(paper.find("doi")) or None,
-        "bibkey": _text_of(paper.find("bibkey")) or None,
+        "pages": _child_text(paper, "pages"),
+        "doi": _child_text(paper, "doi"),
+        "bibkey": _child_text(paper, "bibkey"),
         "url": _landing_url(anthology_id),
         "pdf_url": pdf_url(anthology_id),
     }

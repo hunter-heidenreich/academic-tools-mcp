@@ -180,6 +180,14 @@ def _matches_tiered_id(
     return normalized != stripped or len(normalized) >= bare_floor
 
 
+def _strip_prefix_and_url(value: str, prefix: str, url_re: re.Pattern[str]) -> str:
+    """Strip whitespace, repeated ``prefix``, and unwrap ``url_re``'s group 1 when matched."""
+    stripped = _strip_repeated_prefix(value.strip(), prefix)
+    if m := url_re.match(stripped):
+        return m.group(1)
+    return stripped
+
+
 def normalize_pmid(pmid: str) -> str:
     """Normalize a PubMed identifier to bare digits.
 
@@ -188,10 +196,7 @@ def normalize_pmid(pmid: str) -> str:
     comes back stripped of whitespace and any prefix; ``is_pmid`` decides
     whether that is an error. Idempotent.
     """
-    pmid = _strip_repeated_prefix(pmid.strip(), "pmid:")
-    if m := _PUBMED_URL_RE.match(pmid):
-        return m.group(1)
-    return pmid
+    return _strip_prefix_and_url(pmid, "pmid:", _PUBMED_URL_RE)
 
 
 def is_pmid(identifier: str) -> bool:
@@ -218,10 +223,7 @@ def normalize_work_id(work_id: str) -> str:
     unrecognised comes back stripped of whitespace and any prefix; ``is_work_id``
     decides whether that is an error. Idempotent.
     """
-    work_id = _strip_repeated_prefix(work_id.strip(), "openalex:")
-    if m := _OPENALEX_URL_RE.match(work_id):
-        return m.group(1)
-    return work_id
+    return _strip_prefix_and_url(work_id, "openalex:", _OPENALEX_URL_RE)
 
 
 def is_work_id(identifier: str) -> bool:
@@ -323,23 +325,14 @@ def work_pmid(work: dict[str, Any]) -> str | None:
     """The work's PMID as bare digits, or ``None``.
 
     OpenAlex spells it as a PubMed URL; normalized here so the server hands back
-    a spelling it also accepts. ``isdecimal``, not ``is_pmid``: short PMIDs on
-    early papers are real.
+    a spelling it also accepts.
     """
-    raw = as_dict(work.get("ids")).get("pmid")
-    if not isinstance(raw, str) or not raw:
-        return None
-    normalized = normalize_pmid(raw)
-    return normalized if normalized.isdecimal() else None
+    return _extract_id(as_dict(work.get("ids")).get("pmid"), normalize_pmid, _PMID_RE)
 
 
 def work_pmcid(work: dict[str, Any]) -> str | None:
     """The work's canonical ``PMC<digits>`` ID, or ``None``."""
-    raw = as_dict(work.get("ids")).get("pmcid")
-    if not isinstance(raw, str) or not raw:
-        return None
-    normalized = normalize_pmcid(raw)
-    return normalized if is_pmcid(normalized) else None
+    return _extract_id(as_dict(work.get("ids")).get("pmcid"), normalize_pmcid, _PMCID_RE)
 
 
 def _extract_batch_pmcid(work: dict[str, Any]) -> str | None:
