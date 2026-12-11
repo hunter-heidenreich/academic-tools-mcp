@@ -3,16 +3,14 @@
 import copy
 import xml.etree.ElementTree as ET
 from collections.abc import Callable
-from contextlib import AbstractAsyncContextManager
 from pathlib import Path
 from typing import Any, Literal
 
 import httpx
-from defusedxml.common import DefusedXmlException
 from defusedxml.ElementTree import fromstring as _safe_fromstring
 
-from ..download import protocol, streaming
-from ..net import clients, http, stats
+from ..download import streaming
+from ..net import clients, http
 from ..net.throttle import Throttle
 from ..store import cache, singleflight, stems
 from ..util import config, useragent
@@ -38,7 +36,7 @@ from .arxiv_parse import (
 )
 
 # Both are transient, not "not found".
-_PARSE_ERRORS = (ET.ParseError, DefusedXmlException)
+_PARSE_ERRORS = fetch.XML_PARSE_ERRORS
 
 
 def _parse_error_dict() -> dict[str, Any]:
@@ -131,9 +129,8 @@ _throttle = Throttle(
 )
 
 
-def _request_slot(url: str) -> AbstractAsyncContextManager[None]:
-    """arXiv's rate-limit slot (``Throttle.slot``). Module-level: it is a test seam."""
-    return _throttle.slot(url)
+# Module-level alias: it is a test seam.
+_request_slot = _throttle.slot
 
 
 async def _throttled_get(url: str, **kwargs: Any) -> httpx.Response:
@@ -337,16 +334,14 @@ async def _fetch_batch_chunk(
     Returns ``{canonical: paper_or_error}`` for every id in ``chunk``; the
     single-flight key sorts it, so argument order can't defeat coalescing.
     """
-    # Tuple-keyed to stay distinct from get_paper's slot, which a rejected chunk awaits.
-    sf_key = ("papers_batch", tuple(sorted(chunk)), force_refresh)
-
-    async def _runner() -> dict[str, dict[str, Any]]:
-        # Bypasses ``cache.cached_lookup``, so it books its own misses — one per id.
-        for _ in chunk:
-            stats.incr(NAMESPACE, "cache_misses")
-        return await _fetch_batch_chunk_uncoalesced(chunk, force_refresh=force_refresh)
-
-    return await _single_flight.do(sf_key, _runner)
+    return await fetch.coalesce_batch_chunk(
+        single_flight=_single_flight,
+        namespace=NAMESPACE,
+        entity="papers",
+        chunk=chunk,
+        fetch_chunk=lambda c: _fetch_batch_chunk_uncoalesced(c, force_refresh=force_refresh),
+        force_refresh=force_refresh,
+    )
 
 
 async def _fetch_singletons(chunk: list[str], *, force_refresh: bool) -> dict[str, dict[str, Any]]:
@@ -426,16 +421,15 @@ async def _fetch_batch_chunk_uncoalesced(
     # arXiv omits a missing id silently. That is a definitive miss only if the feed
     # accounted for itself; otherwise negative-caching could poison a live id.
     trustworthy = unattributed == 0 and _total_results(root) == len(entries)
-    for canonical in chunk:
-        if canonical in out:
-            continue
-        err = http.not_found(f"No paper found for arXiv ID: {canonical}")
-        if trustworthy:
-            cache.put_negative(NAMESPACE, "papers", canonical, err, ttl_seconds=_NEG_TTL_SECONDS)
-        else:
-            # Inconclusive rather than absent — let the caller retry.
-            err = {"error": err["error"], "retryable": True}
-        out[canonical] = err
+    fetch.account_batch_misses(
+        namespace=NAMESPACE,
+        entity="papers",
+        chunk=chunk,
+        out=out,
+        trustworthy=trustworthy,
+        not_found_message=lambda c: f"No paper found for arXiv ID: {c}",
+        neg_ttl=_NEG_TTL_SECONDS,
+    )
 
     return out
 
@@ -599,9 +593,8 @@ async def download_pdf(arxiv_id: str, *, force_refresh: bool = False) -> dict[st
     unclassified error) is returned as-is, with no request to the PDF host.
     """
     canonical = canonical_arxiv_id(arxiv_id)
-    dest = stems.pdf_path(NAMESPACE, canonical)
 
-    async def _fetch() -> dict[str, Any]:
+    async def _resolve_url() -> str | dict[str, Any]:
         # Threaded through: a stale record's link re-fetches the bytes we were told to replace.
         paper = await get_paper(arxiv_id, force_refresh=force_refresh)
         pdf_url: str | None = None
@@ -623,27 +616,21 @@ async def download_pdf(arxiv_id: str, *, force_refresh: bool = False) -> dict[st
                 "error": f"No PDF link found for arXiv ID: {arxiv_id}",
                 "retryable": False,
             }
+        return pdf_url
 
-        return await streaming.stream_to_file(
-            _get_client(),
-            pdf_url,
-            dest,
-            slot_factory=lambda: _request_slot(pdf_url),
-            namespace=NAMESPACE,
-            provider_label=LABEL,
-            timeout=_PDF_TIMEOUT_SECONDS,
-            not_found_message=f"No PDF found for arXiv ID: {arxiv_id}",
-        )
-
-    # Tuple-keyed to stay distinct from get_paper's slot, which _fetch awaits.
-    return await protocol.cached_download(
+    # Tuple-keyed to stay distinct from get_paper's slot, which _resolve_url awaits.
+    return await streaming.cached_pdf_download(
         single_flight=_single_flight,
         namespace=NAMESPACE,
+        provider_label=LABEL,
         entity=_NEG_ENTITY,
         canonical=canonical,
-        dest=dest,
-        fetch=_fetch,
+        resolve_url=_resolve_url,
+        client_factory=_get_client,
+        slot_factory=_request_slot,
+        timeout=_PDF_TIMEOUT_SECONDS,
         neg_ttl=_NEG_TTL_SECONDS,
+        not_found_message=f"No PDF found for arXiv ID: {arxiv_id}",
         force_refresh=force_refresh,
         sf_key=("pdf", canonical),
     )

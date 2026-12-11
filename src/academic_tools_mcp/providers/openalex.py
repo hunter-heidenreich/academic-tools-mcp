@@ -8,7 +8,7 @@ from urllib.parse import quote
 
 import httpx
 
-from ..net import clients, http, stats
+from ..net import clients, http
 from ..net.throttle import SubGap, Throttle
 from ..store import cache, singleflight
 from ..util import config, doinorm, jsonshape, orcidnorm, useragent
@@ -376,12 +376,9 @@ async def _get_results_page(
 
     # A wrong shape here either raises out of the provider or reads as an empty
     # result set, and "no matches" ends the agent's search.
-    if not isinstance(data, dict):
+    items = jsonshape.dict_list_field(data, "results")
+    if items is None:
         return http.parse_error_dict(LABEL)
-    results = data.get("results")
-    if not isinstance(results, list):
-        return http.parse_error_dict(LABEL)
-    items = jsonshape.dict_list(results)
     if on_item is not None:
         for item in items:
             on_item(item)
@@ -604,16 +601,14 @@ async def _fetch_filter_chunk_uncoalesced(
     params["filter"] = f"{filter_key}:" + "|".join(chunk)
     params["per-page"] = str(len(chunk))
 
-    try:
-        response = await _throttled_get(f"{OPENALEX_BASE_URL}/works", params=params)
-        response.raise_for_status()
-        data = response.json()
-    except http.JSON_PARSE_ERRORS:
+    data, err = await fetch.json_get(
+        lambda: _throttled_get(f"{OPENALEX_BASE_URL}/works", params=params),
+        label=LABEL,
+    )
+    if err is not None:
         # Invariant: one fresh dict per key — ``dict.fromkeys`` would alias one
         # object across the chunk, so a caller mutating its error corrupts all of them.
-        return {c: http.parse_error_dict(LABEL) for c in chunk}
-    except http.HTTPX_ERRORS as e:
-        return {c: http.error_dict(LABEL, e) for c in chunk}
+        return {c: dict(err) for c in chunk}
 
     if not isinstance(data, dict):
         return {c: http.parse_error_dict(LABEL) for c in chunk}
@@ -626,7 +621,6 @@ async def _fetch_filter_chunk_uncoalesced(
         return {c: http.parse_error_dict(LABEL) for c in chunk}
 
     chunk_set = set(chunk)
-    seen_in_chunk: set[str] = set()
     unattributed = 0
     for work in results:
         if not isinstance(work, dict):
@@ -638,7 +632,6 @@ async def _fetch_filter_chunk_uncoalesced(
             continue
         key, val = matched
         out[key] = val
-        seen_in_chunk.add(key)
 
     # A key we asked for and didn't get back is a definitive miss only if the response
     # accounted for itself: after an unattributable record or a truncated page it may well
@@ -647,16 +640,14 @@ async def _fetch_filter_chunk_uncoalesced(
     truncated = reported is not None and reported > len(results)
     trustworthy = unattributed == 0 and not truncated
 
-    for canonical in chunk:
-        if canonical in seen_in_chunk:
-            continue
-        err = http.not_found(f"No work found for {not_found_label}: {canonical}")
-        if trustworthy:
-            cache.put_negative(NAMESPACE, entity, canonical, err)
-        else:
-            # Inconclusive rather than absent — let the caller retry.
-            err = {"error": err["error"], "retryable": True}
-        out[canonical] = err
+    fetch.account_batch_misses(
+        namespace=NAMESPACE,
+        entity=entity,
+        chunk=chunk,
+        out=out,
+        trustworthy=trustworthy,
+        not_found_message=lambda c: f"No work found for {not_found_label}: {c}",
+    )
 
     return out
 
@@ -680,23 +671,20 @@ async def _fetch_filter_chunk(
     chunk of works on every batch call is not the cost of copying one record. A consumer
     that needs to mutate one copies that one.
     """
-    # ``force_refresh`` rides in the key and nowhere else: the caller has already
-    # invalidated, so all that is left is not coalescing with a plain call.
-    sf_key = (f"{entity}_batch", tuple(sorted(chunk)), force_refresh)
-
-    async def _runner() -> dict[str, dict[str, Any]]:
-        # Bypasses ``cache.cached_lookup``, so it books its own misses — one per key.
-        for _ in chunk:
-            stats.incr(NAMESPACE, "cache_misses")
-        return await _fetch_filter_chunk_uncoalesced(
-            chunk,
+    return await fetch.coalesce_batch_chunk(
+        single_flight=_single_flight,
+        namespace=NAMESPACE,
+        entity=entity,
+        chunk=chunk,
+        fetch_chunk=lambda c: _fetch_filter_chunk_uncoalesced(
+            c,
             entity=entity,
             filter_key=filter_key,
             not_found_label=not_found_label,
             store_work_item=store_work_item,
-        )
-
-    return await _single_flight.do(sf_key, _runner)
+        ),
+        force_refresh=force_refresh,
+    )
 
 
 def _store_doi_work(work: dict[str, Any], chunk_set: set[str]) -> tuple[str, dict[str, Any]] | None:

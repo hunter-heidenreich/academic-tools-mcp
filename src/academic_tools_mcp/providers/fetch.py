@@ -7,12 +7,16 @@ cache ordering.
 
 from collections.abc import Awaitable, Callable, Hashable
 from typing import Any
+from xml.etree import ElementTree as ET
 
 import httpx
+from defusedxml import DefusedXmlException
 
 from ..download import streaming
-from ..net import http
+from ..net import http, stats
 from ..store import cache, singleflight
+
+XML_PARSE_ERRORS = (ET.ParseError, DefusedXmlException)
 
 
 async def json_get(
@@ -47,6 +51,7 @@ async def cached_json_get(
     on_404: Callable[[], Awaitable[str]] | None = None,
     error_fn: Callable[[Exception], dict[str, Any]] | None = None,
     on_stored: Callable[[dict[str, Any]], Any] | None = None,
+    neg_ttl: float | None = None,
     force_refresh: bool = False,
     sf_key: Hashable | None = None,
 ) -> dict[str, Any]:
@@ -66,7 +71,10 @@ async def cached_json_get(
             if response.status_code == 404:
                 msg = await on_404() if on_404 is not None else not_found_error
                 err = http.not_found(msg)
-                cache.put_negative(namespace, entity, canonical, err)
+                if neg_ttl is None:
+                    cache.put_negative(namespace, entity, canonical, err)
+                else:
+                    cache.put_negative(namespace, entity, canonical, err, ttl_seconds=neg_ttl)
                 return err
             response.raise_for_status()
             data = response.json()
@@ -155,3 +163,81 @@ async def cached_markup_get(
         force_refresh=force_refresh,
         sf_key=sf_key,
     )
+
+
+async def cached_jats_get(
+    *,
+    single_flight: singleflight.SingleFlight,
+    namespace: str,
+    label: str,
+    canonical: str,
+    neg_ttl: float,
+    fetch_response: Callable[
+        [Callable[[str], dict[str, Any]]],
+        Awaitable[httpx.Response | dict[str, Any]],
+    ],
+    not_found_error: str,
+    force_refresh: bool = False,
+    sf_key: Hashable | None = None,
+) -> dict[str, Any]:
+    """Run :func:`cached_markup_get` with standard JATS XML settings."""
+    return await cached_markup_get(
+        single_flight=single_flight,
+        namespace=namespace,
+        label=label,
+        entity="jats",
+        canonical=canonical,
+        neg_ttl=neg_ttl,
+        fetch_response=fetch_response,
+        not_found_error=not_found_error,
+        kind="JATS XML",
+        marker="<article",
+        parse_detail="was not a JATS article",
+        force_refresh=force_refresh,
+        sf_key=sf_key,
+    )
+
+
+async def coalesce_batch_chunk(
+    *,
+    single_flight: singleflight.SingleFlight,
+    namespace: str,
+    entity: str,
+    chunk: list[str],
+    fetch_chunk: Callable[[list[str]], Awaitable[dict[str, dict[str, Any]]]],
+    force_refresh: bool = False,
+) -> dict[str, dict[str, Any]]:
+    """Coalesce one batch chunk via single-flight and book one ``cache_misses`` per key."""
+    sf_key = (f"{entity}_batch", tuple(sorted(chunk)), force_refresh)
+
+    async def _runner() -> dict[str, dict[str, Any]]:
+        for _ in chunk:
+            stats.incr(namespace, "cache_misses")
+        return await fetch_chunk(chunk)
+
+    return await single_flight.do(sf_key, _runner)
+
+
+def account_batch_misses(
+    *,
+    namespace: str,
+    entity: str,
+    chunk: list[str],
+    out: dict[str, dict[str, Any]],
+    trustworthy: bool,
+    not_found_message: Callable[[str], str],
+    neg_ttl: float | None = None,
+) -> None:
+    """Fill missing chunk keys in ``out`` as definitive negative-cached misses or retryable."""
+    for canonical in chunk:
+        if canonical in out:
+            continue
+        err = http.not_found(not_found_message(canonical))
+        if trustworthy:
+            if neg_ttl is None:
+                cache.put_negative(namespace, entity, canonical, err)
+            else:
+                cache.put_negative(namespace, entity, canonical, err, ttl_seconds=neg_ttl)
+        else:
+            err = {"error": err["error"], "retryable": True}
+        out[canonical] = err

@@ -8,20 +8,19 @@ import re
 import time
 import xml.etree.ElementTree as ET
 import zlib
-from contextlib import AbstractAsyncContextManager
 from pathlib import Path
 from typing import Any
 from urllib.parse import quote
 
 import httpx
-from defusedxml.common import DefusedXmlException
 from defusedxml.ElementTree import fromstring as _safe_fromstring
 
-from ..download import protocol, streaming
+from ..download import streaming
 from ..net import clients, http
 from ..net.throttle import Throttle
 from ..store import cache, singleflight, stems
 from ..util import doinorm, useragent
+from . import fetch
 
 # Not "acl": this is the cache *directory* name, so renaming it needs a sweep.
 NAMESPACE = "acl_anthology"
@@ -30,7 +29,7 @@ NAMESPACE = "acl_anthology"
 LABEL = "ACL Anthology"
 
 # Both are transient, not "not found".
-_PARSE_ERRORS = (ET.ParseError, DefusedXmlException)
+_PARSE_ERRORS = fetch.XML_PARSE_ERRORS
 
 
 def _parse_error_dict() -> dict[str, Any]:
@@ -87,9 +86,8 @@ def _get_client() -> httpx.AsyncClient:
     return clients.get_client(NAMESPACE, headers=useragent.headers(), timeout=_TIMEOUT_SECONDS)
 
 
-def _request_slot(url: str) -> AbstractAsyncContextManager[None]:
-    """ACL Anthology's rate-limit slot (``Throttle.slot``). Module-level: it is a test seam."""
-    return _throttle.slot(url)
+# Module-level alias: it is a test seam.
+_request_slot = _throttle.slot
 
 
 async def _throttled_get(url: str, **kwargs: Any) -> httpx.Response:
@@ -556,30 +554,21 @@ async def download_pdf(identifier: str, *, force_refresh: bool = False) -> dict[
         return http.not_found(f"Not an ACL Anthology ID: {identifier}")
 
     aid = canonical_key(identifier)
-    dest = stems.pdf_path(NAMESPACE, aid)
     url = pdf_url(aid)
 
-    async def _fetch() -> dict[str, Any]:
-        return await streaming.stream_to_file(
-            _get_client(),
-            url,
-            dest,
-            slot_factory=lambda: _request_slot(url),
-            namespace=NAMESPACE,
-            provider_label=LABEL,
-            timeout=_TIMEOUT_SECONDS,
-            not_found_message=f"PDF not found on ACL Anthology for: {aid}",
-        )
-
     # Tuple-keyed: the single-flight also carries papers and collections.
-    return await protocol.cached_download(
+    return await streaming.cached_pdf_download(
         single_flight=_single_flight,
         namespace=NAMESPACE,
+        provider_label=LABEL,
         entity=_NEG_ENTITY,
         canonical=aid,
-        dest=dest,
-        fetch=_fetch,
+        resolve_url=url,
+        client_factory=_get_client,
+        slot_factory=_request_slot,
+        timeout=_TIMEOUT_SECONDS,
         neg_ttl=_NEG_TTL_SECONDS,
+        not_found_message=f"PDF not found on ACL Anthology for: {aid}",
         force_refresh=force_refresh,
         extra_fields={"anthology_id": aid, "pdf_url": url},
         sf_key=("pdf", aid),

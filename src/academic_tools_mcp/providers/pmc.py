@@ -25,7 +25,6 @@ NAMESPACE = "pmc"
 LABEL = "Europe PMC"
 
 _BASE_URL = "https://www.ebi.ac.uk/europepmc/webservices/rest"
-_JATS_MARKER = "<article"
 _JATS_TIMEOUT_SECONDS = 60.0
 
 # Polite pacing against Europe PMC's public REST API.
@@ -109,18 +108,14 @@ async def get_jats(identifier: str, *, force_refresh: bool = False) -> dict[str,
             return not_found(f"{LABEL}: no open-access JATS full text for {pmcid}")
         return response
 
-    return await fetch.cached_markup_get(
+    return await fetch.cached_jats_get(
         single_flight=_single_flight,
         namespace=NAMESPACE,
         label=LABEL,
-        entity="jats",
         canonical=canonical,
         neg_ttl=_NEG_TTL_SECONDS,
         fetch_response=_fetch,
         not_found_error=f"{LABEL}: no open-access JATS full text for {identifier}",
-        kind="JATS XML",
-        marker=_JATS_MARKER,
-        parse_detail="was not a JATS article",
         force_refresh=force_refresh,
         sf_key=("jats", canonical, force_refresh),
     )

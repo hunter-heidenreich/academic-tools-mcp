@@ -5,7 +5,7 @@ import xml.etree.ElementTree as ET
 from email.utils import parsedate_to_datetime
 from typing import Any
 
-from ..util import doinorm
+from ..util import doinorm, jsonshape
 
 _ATOM_NS = "http://www.w3.org/2005/Atom"
 _ARXIV_NS = "http://arxiv.org/schemas/atom"
@@ -143,12 +143,8 @@ def _child_text(el: ET.Element, tag: str, ns: str = _ATOM_NS) -> str | None:
 
 
 def _total_results(root: ET.Element) -> int | None:
-    """A feed's ``opensearch:totalResults``, or ``None`` when absent or not a count.
-
-    ``isdecimal``, not ``isdigit``: a superscript passes ``isdigit`` and raises in ``int()``.
-    """
-    text = _child_text(root, "totalResults", _OPENSEARCH_NS) or ""
-    return int(text) if text.isdecimal() else None
+    """A feed's ``opensearch:totalResults``, or ``None`` when absent or not a count."""
+    return jsonshape.coerce_int(_child_text(root, "totalResults", _OPENSEARCH_NS))
 
 
 def _parse_entry(entry: ET.Element) -> dict[str, Any]:

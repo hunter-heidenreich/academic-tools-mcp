@@ -10,7 +10,7 @@ from ..net import clients, http
 from ..net.throttle import SubGap, Throttle
 from ..store import cache, singleflight
 from ..util import config, doinorm, useragent
-from ..util.jsonshape import dict_list, non_empty_str, str_or_none as _str_or_none
+from ..util.jsonshape import dict_list_field, non_empty_str, str_or_none as _str_or_none
 from . import fetch
 from .crossref_parse import (
     _message_of,
@@ -191,10 +191,9 @@ async def search_works(
 
     # No ``or []`` ahead of the guard: it turns a falsy wrong shape — and a ``message``
     # with no ``items`` at all — into "no papers match", which ends the agent's search.
-    raw_items = message.get("items")
-    if not isinstance(raw_items, list):
+    items = dict_list_field(message, "items")
+    if items is None:
         return http.parse_error_dict(LABEL)
-    items = dict_list(raw_items)
 
     # A hit has the same shape as /works/{doi}, so a later get_work — the graph tools and
     # paper.py's fallback_crossref, never get_paper_metadata's main path — is free.
