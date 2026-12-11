@@ -7,7 +7,6 @@ search-to-metadata cache chaining.
 
 import asyncio
 import json
-from typing import ClassVar
 from urllib.parse import parse_qs
 
 import httpx
@@ -15,9 +14,9 @@ import pytest
 
 from academic_tools_mcp import openaccess, routing, server
 from academic_tools_mcp.download import streaming
-from academic_tools_mcp.net import clients
 from academic_tools_mcp.providers import arxiv, biorxiv, openalex
 from academic_tools_mcp.tools import paper
+from tests.helpers.json_transport import stub_transport
 from tests.helpers.provider_fakes import make_biorxiv_paper, make_openalex_work, stub_async
 
 
@@ -125,23 +124,11 @@ class TestArxivBatchThroughTheTool:
             'xmlns:opensearch="http://a9.com/-/spec/opensearch/1.1/">'
             f"<opensearch:totalResults>20</opensearch:totalResults>{entries}</feed>"
         )
-        requests: list[dict] = []
-
-        class StubResponse:
-            status_code = 200
-            text = feed
-            headers: ClassVar[dict[str, str]] = {}
-
-            def raise_for_status(self):
-                pass
-
-        class StubClient:
-            async def get(self, url, **kwargs):
-                requests.append(kwargs.get("params") or {})
-                return StubResponse()
-
-        monkeypatch.setattr(clients, "get_client", lambda *a, **kw: StubClient())
-        monkeypatch.setattr(arxiv._throttle, "min_gap_seconds", 0.0)
+        requests = stub_transport(
+            monkeypatch,
+            lambda _req: httpx.Response(200, text=feed),
+            provider=arxiv,
+        )
 
         result = await server.get_papers_metadata(identifiers=ids)
 
@@ -188,12 +175,8 @@ class TestBatchBackpressureAndSearchChaining:
     async def test_twenty_cold_openalex_ids_complete_without_backpressure(
         self, monkeypatch, filter_prefix, identifiers, build_result
     ):
-        monkeypatch.setattr(openalex._throttle, "min_gap_seconds", 0.0)
-        requests: list[str] = []
-
         async def respond(request: httpx.Request) -> httpx.Response:
             await asyncio.sleep(0)
-            requests.append(request.url.path)
             raw_filter = parse_qs(request.url.query.decode())["filter"][0]
             asked = raw_filter.removeprefix(filter_prefix).split("|")
             payload = {
@@ -206,8 +189,7 @@ class TestBatchBackpressureAndSearchChaining:
                 content=json.dumps(payload).encode(),
             )
 
-        client = httpx.AsyncClient(transport=httpx.MockTransport(respond))
-        monkeypatch.setattr(clients, "get_client", lambda *a, **kw: client)
+        requests = stub_transport(monkeypatch, respond, provider=openalex)
 
         result = await server.get_papers_metadata(identifiers=identifiers)
 
@@ -219,12 +201,8 @@ class TestBatchBackpressureAndSearchChaining:
 
     @pytest.mark.asyncio
     async def test_twenty_cold_biorxiv_dois_complete_without_backpressure(self, monkeypatch):
-        monkeypatch.setattr(biorxiv._throttle, "min_gap_seconds", 0.0)
-        requests: list[str] = []
-
         async def respond(request: httpx.Request) -> httpx.Response:
             await asyncio.sleep(0)
-            requests.append(request.url.path)
             # /details/biorxiv/10.1101/.../na/json
             parts = request.url.path.split("/")
             doi = f"{parts[3]}/{parts[4]}"
@@ -246,8 +224,7 @@ class TestBatchBackpressureAndSearchChaining:
                 content=json.dumps(payload).encode(),
             )
 
-        client = httpx.AsyncClient(transport=httpx.MockTransport(respond))
-        monkeypatch.setattr(clients, "get_client", lambda *a, **kw: client)
+        requests = stub_transport(monkeypatch, respond, provider=biorxiv)
 
         dois = [f"10.1101/2024.01.01.{100000 + i}" for i in range(20)]
         result = await server.get_papers_metadata(identifiers=dois)
@@ -268,12 +245,7 @@ class TestBatchBackpressureAndSearchChaining:
     async def test_search_openalex_chains_to_get_paper_metadata_in_one_request(
         self, monkeypatch, doi, title, expected_canonical
     ):
-        monkeypatch.setattr(openalex._throttle, "min_gap_seconds", 0.0)
-        monkeypatch.setattr(openalex._search_gap, "min_gap_seconds", 0.0)
-        requests: list[httpx.Request] = []
-
-        def respond(request: httpx.Request) -> httpx.Response:
-            requests.append(request)
+        def respond(_request: httpx.Request) -> httpx.Response:
             payload = {
                 "meta": {"count": 1},
                 "results": [
@@ -292,8 +264,7 @@ class TestBatchBackpressureAndSearchChaining:
                 content=json.dumps(payload).encode(),
             )
 
-        client = httpx.AsyncClient(transport=httpx.MockTransport(respond))
-        monkeypatch.setattr(clients, "get_client", lambda *a, **kw: client)
+        requests = stub_transport(monkeypatch, respond, provider=openalex)
 
         search_out = await server.search_openalex(title)
         hit = search_out["results"][0]
