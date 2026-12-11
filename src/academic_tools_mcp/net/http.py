@@ -36,6 +36,9 @@ import httpx
 
 from . import stats
 
+# Bounded head of an error response body decoded for agent-facing messages.
+ERROR_SNIPPET_BYTES = 200
+
 
 class LocalBackpressureError(Exception):
     """Raised when a throttle has too many requests already queued.
@@ -353,7 +356,7 @@ def response_error_dict(
     if snippet is None:
         # ResponseNotRead is a RuntimeError, so HTTPX_ERRORS misses it upstream.
         try:
-            snippet = response.content[:200].decode("utf-8", "replace")
+            snippet = response.content[:ERROR_SNIPPET_BYTES].decode("utf-8", "replace")
         except httpx.ResponseNotRead:
             snippet = "<streaming response body not read>"
     return {

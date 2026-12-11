@@ -66,6 +66,29 @@ class TestJsonShape:
         assert jsonshape.stripped_str("   ") is None
         assert jsonshape.stripped_str(123) is None
 
+    def test_coerce_int(self) -> None:
+        assert jsonshape.coerce_int(0) == 0
+        assert jsonshape.coerce_int(42) == 42
+        assert jsonshape.coerce_int(-3) == -3
+        assert jsonshape.coerce_int("123") == 123
+        assert jsonshape.coerce_int("  7 ") == 7
+        assert jsonshape.coerce_int(True) is None
+        assert jsonshape.coerce_int(1.5) is None
+        assert jsonshape.coerce_int("") is None
+        assert jsonshape.coerce_int("-5") is None
+        assert jsonshape.coerce_int("abc") is None
+        assert jsonshape.coerce_int(None) is None
+
+    def test_dict_list_field(self) -> None:
+        assert jsonshape.dict_list_field({"items": [{"a": 1}, "bad"]}, "items") == [{"a": 1}]
+        assert jsonshape.dict_list_field({"items": []}, "items", reject_all_invalid=True) == []
+        assert jsonshape.dict_list_field({"items": ["bad"]}, "items") == []
+        assert (
+            jsonshape.dict_list_field({"items": ["bad"]}, "items", reject_all_invalid=True) is None
+        )
+        assert jsonshape.dict_list_field({"items": "nope"}, "items") is None
+        assert jsonshape.dict_list_field(["not-a-dict"], "items") is None
+
     def test_dict_list_and_str_list_and_unwrap_first(self) -> None:
         assert jsonshape.dict_list([{"a": 1}, "skip", None, {"b": 2}]) == [{"a": 1}, {"b": 2}]
         assert jsonshape.dict_list({"a": 1}) == []
@@ -103,5 +126,11 @@ class TestJsonShape:
 
         sl = jsonshape.str_list(value)
         assert isinstance(sl, list) and all(isinstance(item, str) and item for item in sl)
+
+        ci = jsonshape.coerce_int(value)
+        assert ci is None or (isinstance(ci, int) and not isinstance(ci, bool))
+
+        dlf = jsonshape.dict_list_field(value, "k", reject_all_invalid=True)
+        assert dlf is None or (isinstance(dlf, list) and all(isinstance(x, dict) for x in dlf))
 
         _ = jsonshape.unwrap_first(value)

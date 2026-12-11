@@ -9,24 +9,22 @@ the size cap fires partway through rather than after the whole response is
 buffered in RAM. An error body is bounded the same way.
 """
 
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from pathlib import Path
 from typing import Any
 
 import httpx
 
 from ..net import http, stats
-from ..store import atomic
+from ..store import atomic, singleflight, stems
 from ..util import config
-from . import artifact
+from . import artifact, protocol
 
 # Clears an image-heavy preprint; catches a 10 GB non-PDF.
 _DEFAULT_MAX_PDF_BYTES = 200_000_000
 
 # Also bounds how far past the cap a run-away response is *read*.
 _CHUNK_SIZE = 64 * 1024
-# One decoded read, sliced: enough of an error body to name the failure.
-_ERROR_SNIPPET_BYTES = 200
 
 
 async def _error_snippet(response: httpx.Response) -> str:
@@ -36,8 +34,13 @@ async def _error_snippet(response: httpx.Response) -> str:
     `aclosing` either — `client.stream`'s own `finally` closes the response.
     """
     async for chunk in response.aiter_bytes():
-        return chunk[:_ERROR_SNIPPET_BYTES].decode("utf-8", "replace")
+        return chunk[: http.ERROR_SNIPPET_BYTES].decode("utf-8", "replace")
     return ""
+
+
+def _exceeds_max_bytes_error(message: str, max_bytes: int) -> dict[str, Any]:
+    """Structured error dict for responses exceeding ``MAX_PDF_BYTES``."""
+    return {"error": message, "retryable": False, "max_bytes": max_bytes}
 
 
 async def _require_public_url(request: httpx.Request) -> None:
@@ -84,11 +87,10 @@ def markup_dict(
     """Validate a fetched markup response against ``MAX_PDF_BYTES`` and ``marker``."""
     max_bytes = resolve_max_pdf_bytes()
     if max_bytes is not None and len(response.content) > max_bytes:
-        return {
-            "error": f"{label} {kind} exceeds MAX_PDF_BYTES ({max_bytes} bytes).",
-            "retryable": False,
-            "max_bytes": max_bytes,
-        }
+        return _exceeds_max_bytes_error(
+            f"{label} {kind} exceeds MAX_PDF_BYTES ({max_bytes} bytes).",
+            max_bytes,
+        )
     text = response.text
     if marker not in text:
         return http.parse_error_dict(label, detail=parse_detail)
@@ -179,12 +181,12 @@ async def stream_to_file(
                             )
                         checked_pdf = True
                     if max_bytes is not None and written + len(chunk) > max_bytes:
-                        return _err(
+                        return _exceeds_max_bytes_error(
                             f"{provider_label}: PDF exceeds "
                             f"MAX_PDF_BYTES ({max_bytes} bytes). "
                             "Increase MAX_PDF_BYTES or set it to "
                             "'none' to disable the cap.",
-                            max_bytes=max_bytes,
+                            max_bytes,
                         )
                     stage.file.write(chunk)
                     written += len(chunk)
@@ -208,3 +210,60 @@ async def stream_to_file(
             f"{provider_label}: could not write the PDF to {dest}: {e}",
             retryable=True,
         )
+
+
+async def cached_pdf_download(
+    *,
+    single_flight: singleflight.SingleFlight,
+    namespace: str,
+    provider_label: str,
+    entity: str,
+    canonical: str,
+    resolve_url: str | Callable[[], Awaitable[str | dict[str, Any]]],
+    client_factory: Callable[[], httpx.AsyncClient],
+    slot_factory: Callable[[str], Any],
+    timeout: float,  # noqa: ASYNC109 — httpx's own timeout, not a cancel scope
+    neg_ttl: float,
+    not_found_message: str,
+    force_refresh: bool = False,
+    extra_fields: dict[str, Any] | None = None,
+    sf_key: Any = None,
+) -> dict[str, Any]:
+    """Run :func:`protocol.cached_download` around :func:`stream_to_file` for a provider PDF.
+
+    ``resolve_url`` is either a ready PDF URL or an async callback returning a URL
+    string or an error dict (short-circuiting before any stream is opened).
+    """
+    dest = stems.pdf_path(namespace, canonical)
+
+    async def _fetch() -> dict[str, Any]:
+        if callable(resolve_url):
+            resolved = await resolve_url()
+            if isinstance(resolved, dict):
+                return resolved
+            url = resolved
+        else:
+            url = resolve_url
+        return await stream_to_file(
+            client_factory(),
+            url,
+            dest,
+            slot_factory=lambda: slot_factory(url),
+            namespace=namespace,
+            provider_label=provider_label,
+            timeout=timeout,
+            not_found_message=not_found_message,
+        )
+
+    return await protocol.cached_download(
+        single_flight=single_flight,
+        namespace=namespace,
+        entity=entity,
+        canonical=canonical,
+        dest=dest,
+        fetch=_fetch,
+        neg_ttl=neg_ttl,
+        force_refresh=force_refresh,
+        extra_fields=extra_fields,
+        sf_key=sf_key,
+    )
