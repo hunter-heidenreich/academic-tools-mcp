@@ -11,112 +11,35 @@ from typing import Any
 from .app import READ_ONLY_LOCAL_ANNOTATIONS, mcp
 from .net import stats
 from .providers import (
-    arxiv,
-    biorxiv,
-    crossref,
-    openalex,
-    opencitations,
-    paperswithcode,
-    pmc,
-    wikipedia,
+    arxiv as arxiv,
+    biorxiv as biorxiv,
+    crossref as crossref,
+    openalex as openalex,
+    opencitations as opencitations,
+    paperswithcode as paperswithcode,
+    pmc as pmc,
+    wikipedia as wikipedia,
 )
-from .tools.graph import (
-    get_paper_citations,
-    get_paper_citations_count,
-    get_paper_references,
-    get_paper_references_count,
-)
-from .tools.paper import (
-    get_author,
-    get_institution,
-    get_paper_abstract,
-    get_paper_authors,
-    get_paper_bibtex,
-    get_paper_metadata,
-    get_paper_updates,
-    get_paper_versions,
-    get_papers_metadata,
-)
-from .tools.paperswithcode import (
-    get_benchmark_leaderboard,
-    get_paper_catalog,
-    get_paper_code,
-    get_paper_evaluations,
-    get_pwc_task,
-    search_paperswithcode,
-)
-from .tools.pipeline import (
-    convert_paper,
-    download_pdf,
-    get_paper_markdown,
-    get_paper_section,
-    get_paper_sections,
-    import_paper,
-    list_cached_papers,
-)
-from .tools.search import (
-    autocomplete_openalex,
-    find_in_paper,
-    search_arxiv,
-    search_authors,
-    search_cached_papers,
-    search_crossref_by_title,
-    search_openalex,
-)
-from .tools.wikipedia import (
-    get_wikipedia_summary,
-    search_wikipedia,
+from .tools import (
+    graph as _graph_mod,
+    paper as _paper_mod,
+    paperswithcode as _paperswithcode_mod,
+    pipeline as _pipeline_mod,
+    search as _search_mod,
+    wikipedia as _wikipedia_mod,
 )
 from .util import config
 
-__all__ = [
-    "_DEBUG_TOOLS_ENABLED",
+_PROVIDER_NAMES: tuple[str, ...] = (
     "arxiv",
-    "autocomplete_openalex",
     "biorxiv",
-    "convert_paper",
     "crossref",
-    "download_pdf",
-    "find_in_paper",
-    "get_author",
-    "get_benchmark_leaderboard",
-    "get_institution",
-    "get_paper_abstract",
-    "get_paper_authors",
-    "get_paper_bibtex",
-    "get_paper_catalog",
-    "get_paper_citations",
-    "get_paper_citations_count",
-    "get_paper_code",
-    "get_paper_evaluations",
-    "get_paper_markdown",
-    "get_paper_metadata",
-    "get_paper_references",
-    "get_paper_references_count",
-    "get_paper_section",
-    "get_paper_sections",
-    "get_paper_updates",
-    "get_paper_versions",
-    "get_papers_metadata",
-    "get_pwc_task",
-    "get_wikipedia_summary",
-    "import_paper",
-    "list_cached_papers",
-    "mcp",
     "openalex",
     "opencitations",
     "paperswithcode",
     "pmc",
-    "search_arxiv",
-    "search_authors",
-    "search_cached_papers",
-    "search_crossref_by_title",
-    "search_openalex",
-    "search_paperswithcode",
-    "search_wikipedia",
     "wikipedia",
-]
-
+)
 
 # Tool groups that operators can disable at startup via DISABLED_TOOL_GROUPS
 # (comma-separated, e.g. "paperswithcode,wikipedia") to trim the MCP tool catalog
@@ -167,6 +90,22 @@ TOOL_GROUPS: dict[str, tuple[str, ...]] = {
         "search_paperswithcode",
     ),
 }
+
+_TOOL_MODULES = {
+    "paper": _paper_mod,
+    "pipeline": _pipeline_mod,
+    "graph": _graph_mod,
+    "search": _search_mod,
+    "wikipedia": _wikipedia_mod,
+    "paperswithcode": _paperswithcode_mod,
+}
+__all__: list[str] = ["_DEBUG_TOOLS_ENABLED", "mcp"]
+__all__.extend(_PROVIDER_NAMES)
+for _group, _tools in TOOL_GROUPS.items():
+    _mod = _TOOL_MODULES[_group]
+    for _name in _tools:
+        globals()[_name] = getattr(_mod, _name)
+        __all__.append(_name)
 
 
 def resolve_disabled_tools(raw_groups: str | None) -> set[str]:

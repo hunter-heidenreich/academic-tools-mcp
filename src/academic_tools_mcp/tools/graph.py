@@ -116,6 +116,11 @@ def _format_crossref_reference(ref: dict[str, Any]) -> dict[str, Any]:
     return entry
 
 
+def _count_row(result: dict[str, Any], count_fn: Callable[[dict[str, Any]], Any]) -> dict[str, Any]:
+    """Map a provider result to ``{"count": ...}`` or ``_source_error(result)``."""
+    return _source_error(result) if "error" in result else {"count": count_fn(result)}
+
+
 @mcp.tool(annotations=READ_ONLY_NETWORK_ANNOTATIONS)
 async def get_paper_references_count(
     doi: DOI, force_refresh: FORCE_REFRESH = False
@@ -133,15 +138,12 @@ async def get_paper_references_count(
     oc_task = opencitations.get_references(doi, force_refresh=force_refresh)
     cr_result, oc_result = await asyncio.gather(cr_task, oc_task)
 
-    sources: dict[str, dict[str, Any]] = {}
-    if "error" in cr_result:
-        sources["crossref"] = _source_error(cr_result)
-    else:
-        sources["crossref"] = {"count": len(_crossref_refs(cr_result))}
-
-    sources["opencitations"] = await _oc_count(
-        oc_result, opencitations.get_reference_count, doi, force_refresh=force_refresh
-    )
+    sources: dict[str, dict[str, Any]] = {
+        "crossref": _count_row(cr_result, lambda r: len(_crossref_refs(r))),
+        "opencitations": await _oc_count(
+            oc_result, opencitations.get_reference_count, doi, force_refresh=force_refresh
+        ),
+    }
 
     return {"doi": doi, "sources": sources}
 
@@ -170,13 +172,21 @@ def _page_envelope(
 
 
 def _page(
-    entries: list[Any], *, source: str, key: str, doi: str, page: int, page_size: int
+    entries: list[Any],
+    *,
+    source: str,
+    key: str,
+    doi: str,
+    page: int,
+    page_size: int,
+    transform: Callable[[Any], Any] | None = None,
 ) -> dict[str, Any]:
     """Slice ``entries`` into the paginated-list response shape every graph tool returns."""
     total = len(entries)
     start, end = page_bounds(page, page_size)
+    sliced = entries[start:end]
     return _page_envelope(
-        entries[start:end],
+        [transform(item) for item in sliced] if transform is not None else sliced,
         source=source,
         key=key,
         doi=doi,
@@ -190,16 +200,15 @@ def _page(
 def _crossref_refs_page(
     work: dict[str, Any], doi: str, page: int, page_size: int
 ) -> dict[str, Any]:
-    result = _page(
+    return _page(
         _crossref_refs(work),
         source="crossref",
         key="references",
         doi=doi,
         page=page,
         page_size=page_size,
+        transform=_format_crossref_reference,
     )
-    result["references"] = [_format_crossref_reference(r) for r in result["references"]]
-    return result
 
 
 def _opencitations_page(
@@ -336,19 +345,16 @@ async def get_paper_citations_count(
         openalex.get_work(doi, force_refresh=force_refresh),
     )
 
-    sources: dict[str, dict[str, Any]] = {}
     oc_row = await _oc_count(
         oc_data, opencitations.get_citation_count, doi, force_refresh=force_refresh
     )
-    sources["opencitations"] = oc_row
     count = oc_row.get("count")
     # Beside `count`, not only on the row: a caveat one level down goes unread.
     pageable = oc_row.get("pageable", True) if count is not None else False
-
-    if "error" in oa_work:
-        sources["openalex"] = _source_error(oa_work)
-    else:
-        sources["openalex"] = {"count": as_int(oa_work.get("cited_by_count"))}
+    sources: dict[str, dict[str, Any]] = {
+        "opencitations": oc_row,
+        "openalex": _count_row(oa_work, lambda w: as_int(w.get("cited_by_count"))),
+    }
 
     return {"doi": doi, "count": count, "pageable": pageable, "sources": sources}
 

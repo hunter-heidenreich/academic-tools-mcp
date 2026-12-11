@@ -33,10 +33,11 @@ from ..providers import acl, arxiv, biorxiv, crossref, openalex
 from ..util import doinorm
 from ..util.jsonshape import dict_list, unwrap_first
 from .formatting import (
+    PaperSource,
     authors_envelope,
+    authors_page,
     format_author_profile,
     format_crossref_authors,
-    format_crossref_metadata,
     format_institution_profile,
     format_metadata_by_source,
     format_openalex_authors,
@@ -70,11 +71,12 @@ _METADATA_HINT_BY_SOURCE: dict[routing.MetadataSource, str] = {
     "openalex": "Check the DOI format or use search_crossref_by_title to find the correct DOI.",
 }
 
-_BIBTEX_GENERATORS: dict[routing.MetadataSource, Callable[[dict[str, Any]], str]] = {
+_BIBTEX_GENERATORS: dict[PaperSource, Callable[[dict[str, Any]], str]] = {
     "arxiv": generate_arxiv_bibtex,
     "biorxiv": generate_biorxiv_bibtex,
     "acl_anthology": generate_acl_bibtex,
     "openalex": generate_bibtex,
+    "crossref": lambda cr: generate_crossref_bibtex(cr, year=crossref.work_date(cr)[0]),
 }
 
 
@@ -84,7 +86,6 @@ async def _fetch_resolved(
     routed: str,
     *,
     force_refresh: bool,
-    oa_refresh: bool,
 ) -> tuple[routing.MetadataSource, str, dict[str, Any]]:
     """Fetch a raw provider object for an already-routed ``(source, canonical_id)``."""
     if source in ("arxiv", "biorxiv"):
@@ -96,7 +97,7 @@ async def _fetch_resolved(
     elif source == "acl_anthology":
         obj = await acl.get_paper(routed, force_refresh=force_refresh)
     else:
-        obj = await openalex.get_work(routed, force_refresh=oa_refresh)
+        obj = await openalex.get_work(routed, force_refresh=force_refresh)
     return source, canonical_id, obj
 
 
@@ -123,10 +124,12 @@ async def _fetch_source(
     if source is None or canonical_id is None:
         return None, None, _unknown_identifier_error(routed)
 
-    oa_refresh = openalex_refresh_needed(identifier, routed, force_refresh=force_refresh)
-    return await _fetch_resolved(
-        source, canonical_id, routed, force_refresh=force_refresh, oa_refresh=oa_refresh
+    effective_refresh = (
+        openalex_refresh_needed(identifier, routed, force_refresh=force_refresh)
+        if source == "openalex"
+        else force_refresh
     )
+    return await _fetch_resolved(source, canonical_id, routed, force_refresh=effective_refresh)
 
 
 def _arxiv_published_doi(paper: dict[str, Any]) -> str | None:
@@ -137,23 +140,35 @@ def _arxiv_published_doi(paper: dict[str, Any]) -> str | None:
 
 
 async def _follow_published(
-    published_doi: str,
+    source: routing.MetadataSource,
+    canonical_id: str | None,
+    obj: dict[str, Any],
     *,
-    journal: Callable[[dict[str, Any], str], dict[str, Any]],
-    preprint: Callable[[], dict[str, Any]],
     force_refresh: bool,
-) -> dict[str, Any]:
-    """OpenAlex's record for a preprint's journal version, else the preprint's own.
+) -> dict[str, Any] | None:
+    """OpenAlex's record for a preprint's journal version, else the preprint's own, or ``None``."""
+    if source == "biorxiv":
+        raw_doi = obj.get("published_doi")
+        published_doi = raw_doi if isinstance(raw_doi, str) and raw_doi else None
+        preprint_key, preprint_val = "preprint_doi", obj.get("doi")
+    else:
+        published_doi = _arxiv_published_doi(obj)
+        preprint_key, preprint_val = "preprint_arxiv_id", arxiv.id_from_entry(obj)
+    if published_doi is None:
+        return None
 
-    ``journal`` formats the OpenAlex work under its canonical DOI; ``preprint`` builds
-    the fall-through record, already carrying ``followed_published=False``.
-    """
     work = await openalex.get_work(published_doi, force_refresh=force_refresh)
     if "error" not in work:
-        return journal(work, openalex.canonical_doi(published_doi))
+        return format_openalex_via_preprint(
+            work,
+            openalex.canonical_doi(published_doi),
+            source=f"openalex_via_{source}",
+            preprint_key=preprint_key,
+            preprint=preprint_val,
+        )
     # Not indexed yet: fall back to the preprint — the agent asked for the best
     # version, not a failure.
-    result = {**preprint(), "followed_published": False}
+    result = {**format_metadata_by_source(source, obj, canonical_id), "followed_published": False}
     if work.get("retryable") is True:
         result["published_lookup_retryable"] = True
     return result
@@ -255,15 +270,14 @@ async def _finish_paper_dispatch(
     *,
     force_refresh: bool,
     fallback_crossref: bool,
-    on_crossref: Callable[[dict[str, Any], str | None], dict[str, Any]],
-    on_source: Callable[[routing.MetadataSource, str | None, dict[str, Any]], dict[str, Any]],
+    on_source: Callable[[PaperSource, str | None, dict[str, Any]], dict[str, Any]],
 ) -> dict[str, Any]:
     """Run Crossref fallback, error enrichment, and formatting for a fetched paper."""
     cr, cr_retryable = await _crossref_fallback(
         source, canonical_id, obj, fallback_crossref=fallback_crossref, force_refresh=force_refresh
     )
     if cr is not None:
-        return on_crossref(cr, canonical_id)
+        return on_source("crossref", canonical_id, cr)
     if "error" in obj:
         return _provider_error(obj, source, crossref_retryable=cr_retryable)
     return _flag_fallback(on_source(source, canonical_id, obj), obj)
@@ -274,8 +288,7 @@ async def _dispatch_paper_tool(
     *,
     force_refresh: bool,
     fallback_crossref: bool,
-    on_crossref: Callable[[dict[str, Any], str | None], dict[str, Any]],
-    on_source: Callable[[routing.MetadataSource, str | None, dict[str, Any]], dict[str, Any]],
+    on_source: Callable[[PaperSource, str | None, dict[str, Any]], dict[str, Any]],
 ) -> dict[str, Any]:
     """Shared fetch, Crossref-fallback, and error-enrichment pipeline for paper tools."""
     source, canonical_id, obj = await _fetch_source(identifier, force_refresh=force_refresh)
@@ -287,7 +300,6 @@ async def _dispatch_paper_tool(
         obj,
         force_refresh=force_refresh,
         fallback_crossref=fallback_crossref,
-        on_crossref=on_crossref,
         on_source=on_source,
     )
 
@@ -318,27 +330,18 @@ async def get_paper_metadata(
     if source is None:
         return obj  # unknown-identifier error
 
-    if follow_published and source in ("biorxiv", "arxiv") and "error" not in obj:
-        if source == "biorxiv":
-            raw_doi = obj.get("published_doi")
-            published_doi = raw_doi if isinstance(raw_doi, str) and raw_doi else None
-            preprint_key, preprint_val = "preprint_doi", obj.get("doi")
-        else:
-            published_doi = _arxiv_published_doi(obj)
-            preprint_key, preprint_val = "preprint_arxiv_id", arxiv.id_from_entry(obj)
-        if published_doi is not None:
-            return await _follow_published(
-                published_doi,
-                journal=lambda work, doi: format_openalex_via_preprint(
-                    work,
-                    doi,
-                    source=f"openalex_via_{source}",
-                    preprint_key=preprint_key,
-                    preprint=preprint_val,
-                ),
-                preprint=lambda: format_metadata_by_source(source, obj, canonical_id),
-                force_refresh=force_refresh,
+    if (
+        follow_published
+        and source in ("biorxiv", "arxiv")
+        and "error" not in obj
+        and (
+            followed := await _follow_published(
+                source, canonical_id, obj, force_refresh=force_refresh
             )
+        )
+        is not None
+    ):
+        return followed
 
     return await _finish_paper_dispatch(
         source,
@@ -346,7 +349,6 @@ async def get_paper_metadata(
         obj,
         force_refresh=force_refresh,
         fallback_crossref=fallback_crossref,
-        on_crossref=format_crossref_metadata,
         on_source=lambda s, cid, o: format_metadata_by_source(s, o, cid),
     )
 
@@ -356,7 +358,6 @@ def _versions_envelope(
     canonical_id: str,
     record: dict[str, Any],
     *,
-    submitter: Any,
     extra: dict[str, Any],
 ) -> dict[str, Any]:
     versions = dict_list(record.get("versions"))
@@ -364,7 +365,7 @@ def _versions_envelope(
         "_source": source,
         "_canonical_id": canonical_id,
         **extra,
-        "submitter": submitter,
+        "submitter": record.get("submitter"),
         "license": record.get("license"),
         "versions": versions,
         "version_count": len(versions),
@@ -390,19 +391,18 @@ async def get_paper_versions(
     (oldest first). Non-preprint shapes (including PMIDs/OpenAlex work IDs) are
     refused locally without a request — resolve via ``get_paper_metadata`` first.
     """
+    source: routing.MetadataSource
     if biorxiv.is_biorxiv_doi(identifier):
-        paper = await biorxiv.get_paper(identifier, force_refresh=force_refresh)
-        if "error" in paper:
-            return enrich_error(paper, _METADATA_HINT_BY_SOURCE["biorxiv"])
-        return _versions_envelope(
-            "biorxiv",
-            biorxiv.canonical_key(identifier),
-            paper,
-            submitter=None,
-            extra={"doi": paper.get("doi"), "server": paper.get("server")},
-        )
-
-    if not arxiv.is_arxiv_id(identifier):
+        source = "biorxiv"
+        canonical_id = biorxiv.canonical_key(identifier)
+        record = await biorxiv.get_paper(identifier, force_refresh=force_refresh)
+        extra = {"doi": record.get("doi"), "server": record.get("server")}
+    elif arxiv.is_arxiv_id(identifier):
+        source = "arxiv"
+        canonical_id = arxiv.base_arxiv_id(identifier)
+        record = await arxiv.get_versions(identifier, force_refresh=force_refresh)
+        extra = {"arxiv_id": record.get("arxiv_id")}
+    else:
         return {
             **http.not_found(f"Not an arXiv ID or bioRxiv/medRxiv DOI: {identifier!r}."),
             "suggestion": "Pass the preprint's arXiv ID or 10.1101 DOI; find it with "
@@ -410,16 +410,9 @@ async def get_paper_versions(
             "traded here — resolve it with get_paper_metadata first.",
         }
 
-    record = await arxiv.get_versions(identifier, force_refresh=force_refresh)
     if "error" in record:
-        return enrich_error(record, _METADATA_HINT_BY_SOURCE["arxiv"])
-    return _versions_envelope(
-        "arxiv",
-        arxiv.base_arxiv_id(identifier),
-        record,
-        submitter=record.get("submitter"),
-        extra={"arxiv_id": record.get("arxiv_id")},
-    )
+        return enrich_error(record, _METADATA_HINT_BY_SOURCE[source])
+    return _versions_envelope(source, canonical_id, record, extra=extra)
 
 
 class _BatchPlan(NamedTuple):
@@ -515,7 +508,7 @@ async def get_papers_metadata(
         async with singleton_sem:
             sub_refresh = force_refresh and not openalex.is_work_id(routed)
             final_source, final_canonical, obj = await _fetch_resolved(
-                source, canonical, routed, force_refresh=sub_refresh, oa_refresh=sub_refresh
+                source, canonical, routed, force_refresh=sub_refresh
             )
         results[slot] = _format_slot(final_source, final_canonical, obj, ident)
 
@@ -588,14 +581,15 @@ async def get_papers_metadata(
     await asyncio.gather(*singleton_tasks, *(_run_batch(plan) for plan in plans))
 
     # Defensive: a slot still None is a bug — surface it, don't crash the caller.
-    for i, r in enumerate(results):
-        if r is None:
-            results[i] = {
-                "_input": identifiers[i],
-                "error": "Internal: no result produced for this identifier.",
-            }
-
-    return {"count": n, "papers": results}
+    return {
+        "count": n,
+        "papers": [
+            r
+            if r is not None
+            else {"_input": ident, "error": "Internal: no result produced for this identifier."}
+            for ident, r in zip(identifiers, results, strict=True)
+        ],
+    }
 
 
 @mcp.tool(annotations=READ_ONLY_NETWORK_ANNOTATIONS)
@@ -616,20 +610,14 @@ async def get_paper_authors(
     start, end = page_bounds(page, page_size)
 
     def _on_source(
-        source: routing.MetadataSource, canonical_id: str | None, obj: dict[str, Any]
+        source: PaperSource, canonical_id: str | None, obj: dict[str, Any]
     ) -> dict[str, Any]:
-        if source == "openalex":
+        if source == "crossref":
+            page_slice = format_crossref_authors(obj, start, end)
+        elif source == "openalex":
             page_slice = format_openalex_authors(obj, start, end)
         else:
-            # arXiv/bioRxiv/ACL have no institution records; emit them empty so agents
-            # never feature-detect.
-            authors = dict_list(obj.get("authors"))
-            page_slice = {
-                "author_count": len(authors),
-                "authors": authors[start:end],
-                "page_institutions": [],
-                "page_institution_count": 0,
-            }
+            page_slice = authors_page(dict_list(obj.get("authors")), start, end)
         result = authors_envelope(source, canonical_id, page, page_size, end, page_slice)
         if source == "biorxiv":
             result["author_corresponding"] = obj.get("author_corresponding")
@@ -640,9 +628,6 @@ async def get_paper_authors(
         identifier,
         force_refresh=force_refresh,
         fallback_crossref=fallback_crossref,
-        on_crossref=lambda cr, cid: authors_envelope(
-            "crossref", cid, page, page_size, end, format_crossref_authors(cr, start, end)
-        ),
         on_source=_on_source,
     )
 
@@ -660,18 +645,23 @@ async def get_paper_abstract(
     """
 
     def _on_source(
-        source: routing.MetadataSource, canonical_id: str | None, obj: dict[str, Any]
+        source: PaperSource, canonical_id: str | None, obj: dict[str, Any]
     ) -> dict[str, Any]:
-        if source == "arxiv":
-            abstract = obj.get("summary")
-        elif source in ("biorxiv", "acl_anthology"):
-            abstract = obj.get("abstract")
+        if source == "crossref":
+            title = unwrap_first(obj.get("title"))
+            abstract = crossref.abstract_text(obj)
         else:
-            abstract = openalex.reconstruct_abstract(obj.get("abstract_inverted_index")) or None
+            title = obj.get("title")
+            if source == "arxiv":
+                abstract = obj.get("summary")
+            elif source in ("biorxiv", "acl_anthology"):
+                abstract = obj.get("abstract")
+            else:
+                abstract = openalex.reconstruct_abstract(obj.get("abstract_inverted_index")) or None
         return {
             "_source": source,
             "_canonical_id": canonical_id,
-            "title": obj.get("title"),
+            "title": title,
             "abstract": abstract,
         }
 
@@ -679,12 +669,6 @@ async def get_paper_abstract(
         identifier,
         force_refresh=force_refresh,
         fallback_crossref=fallback_crossref,
-        on_crossref=lambda cr, cid: {
-            "_source": "crossref",
-            "_canonical_id": cid,
-            "title": unwrap_first(cr.get("title")),
-            "abstract": crossref.abstract_text(cr),
-        },
         on_source=_on_source,
     )
 
@@ -703,11 +687,6 @@ async def get_paper_bibtex(
         identifier,
         force_refresh=force_refresh,
         fallback_crossref=fallback_crossref,
-        on_crossref=lambda cr, cid: {
-            "_source": "crossref",
-            "_canonical_id": cid,
-            "bibtex": generate_crossref_bibtex(cr, year=crossref.work_date(cr)[0]),
-        },
         on_source=lambda source, cid, obj: {
             "_source": source,
             "_canonical_id": cid,
