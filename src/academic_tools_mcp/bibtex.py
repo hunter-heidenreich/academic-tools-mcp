@@ -606,69 +606,69 @@ def generate_acl_bibtex(paper: dict[str, Any]) -> str:
     return _render_entry(entry_type, key, fields)
 
 
-def generate_openreview_bibtex(note: dict[str, Any]) -> str:
-    """Return OpenReview's verbatim ``_bibtex`` entry, or synthesize a fallback if absent."""
-    raw = _str(note.get("bibtex")).strip()
+def _render_proceedings_bibtex(
+    paper: dict[str, Any],
+    *,
+    flat_str_authors: bool = False,
+    default_venue: str = "",
+    allow_misc: bool = False,
+    include_volume: bool = False,
+    include_pages: bool = True,
+    include_doi: bool = False,
+    date_year_fallback: bool = False,
+) -> str:
+    """Return a proceedings record's verbatim BibTeX, or synthesize a fallback entry."""
+    raw = _str(paper.get("bibtex")).strip()
     if raw:
         return raw
 
-    authors = str_list(note.get("authors"))
-    raw_year = as_int(note.get("year"))
-    year = str(raw_year) if raw_year is not None and raw_year > 0 else _year_from_date(note, "year")
-    key, fields, _ = _init_entry(
-        _str(note.get("title")),
-        authors,
-        year,
-        lambda name: name if isinstance(name, str) else "",
-    )
-    venue = _str(note.get("venue")).strip()
+    raw_year = as_int(paper.get("year"))
+    if raw_year is not None and raw_year > 0:
+        year = str(raw_year)
+    else:
+        year = _year_from_date(paper, "year") if date_year_fallback else ""
+
+    authors = str_list(paper.get("authors")) if flat_str_authors else paper.get("authors")
+    name_of = _str if flat_str_authors else _flat_author_name
+
+    key, fields, _ = _init_entry(_str(paper.get("title")), authors, year, name_of)
+    venue = _str(paper.get("venue")).strip() or default_venue
     if venue:
         _add_escaped(fields, "booktitle", venue)
+    if include_volume:
+        _add_escaped(fields, "volume", _str(paper.get("volume")))
     _add_braced(fields, "year", year)
-    if url := _str(note.get("url")).strip():
+    if include_pages:
+        _add_braced(fields, "pages", _pages(paper.get("pages")))
+    if include_doi and (doi := doinorm.normalize(_str(paper.get("doi")))):
+        _add_doi(fields, "doi", doi)
+    if url := _str(paper.get("url")).strip():
         _add_braced(fields, "url", _escaped_url(url))
-    return _render_entry("inproceedings" if venue else "misc", key, fields)
+    entry_type = "inproceedings" if (venue or not allow_misc) else "misc"
+    return _render_entry(entry_type, key, fields)
+
+
+def generate_openreview_bibtex(note: dict[str, Any]) -> str:
+    """Return OpenReview's verbatim ``_bibtex`` entry, or synthesize a fallback if absent."""
+    return _render_proceedings_bibtex(
+        note,
+        flat_str_authors=True,
+        allow_misc=True,
+        include_pages=False,
+        date_year_fallback=True,
+    )
 
 
 def generate_pmlr_bibtex(paper: dict[str, Any]) -> str:
     """Return PMLR's verbatim ``@InProceedings`` BibTeX, or synthesize a fallback if absent."""
-    raw = _str(paper.get("bibtex")).strip()
-    if raw:
-        return raw
-
-    authors = paper.get("authors")
-    raw_year = as_int(paper.get("year"))
-    year = str(raw_year) if raw_year is not None and raw_year > 0 else ""
-    key, fields, _ = _init_entry(_str(paper.get("title")), authors, year, _flat_author_name)
-    if venue := _str(paper.get("venue")).strip():
-        _add_escaped(fields, "booktitle", venue)
-    _add_braced(fields, "year", year)
-    _add_braced(fields, "pages", _pages(paper.get("pages")))
-    if url := _str(paper.get("url")).strip():
-        _add_braced(fields, "url", _escaped_url(url))
-    return _render_entry("inproceedings", key, fields)
+    return _render_proceedings_bibtex(paper)
 
 
 def generate_neurips_bibtex(paper: dict[str, Any]) -> str:
     """Return NeurIPS's verbatim ``@inproceedings`` BibTeX, or synthesize a fallback if absent."""
-    raw = _str(paper.get("bibtex")).strip()
-    if raw:
-        return raw
-
-    authors = paper.get("authors")
-    raw_year = as_int(paper.get("year"))
-    year = str(raw_year) if raw_year is not None and raw_year > 0 else ""
-    key, fields, _ = _init_entry(_str(paper.get("title")), authors, year, _flat_author_name)
-    _add_escaped(
-        fields,
-        "booktitle",
-        _str(paper.get("venue")) or "Advances in Neural Information Processing Systems",
+    return _render_proceedings_bibtex(
+        paper,
+        default_venue="Advances in Neural Information Processing Systems",
+        include_volume=True,
+        include_doi=True,
     )
-    _add_escaped(fields, "volume", _str(paper.get("volume")))
-    _add_braced(fields, "year", year)
-    _add_braced(fields, "pages", _pages(paper.get("pages")))
-    if doi := doinorm.normalize(_str(paper.get("doi"))):
-        _add_doi(fields, "doi", doi)
-    if url := _str(paper.get("url")).strip():
-        _add_braced(fields, "url", _escaped_url(url))
-    return _render_entry("inproceedings", key, fields)

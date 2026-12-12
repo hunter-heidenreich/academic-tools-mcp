@@ -14,7 +14,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
-MAX_PAGE_SPAN = 10
+_MAX_PAGE_SPAN = 10
 MIN_RENDER_DPI = 72
 MAX_RENDER_DPI = 300
 DEFAULT_RENDER_DPI = 150
@@ -45,8 +45,38 @@ def _is_citation_url(url: str) -> bool:
     return host in _ARXIV_HOSTS and parts.path.startswith(("/abs/", "/pdf/"))
 
 
-def _clean_text_url(raw: str) -> str:
-    return raw.rstrip(_TRAILING_PUNCT)
+def _open_pdf(pdf_path: Path) -> tuple[Any, dict[str, Any] | None]:
+    """Import ``pymupdf`` and open ``pdf_path``, returning ``(doc, None)`` or ``(None, err)``."""
+    try:
+        import pymupdf
+    except ImportError:
+        return None, _missing_pymupdf_error()
+
+    try:
+        return pymupdf.open(pdf_path), None
+    except Exception as exc:  # noqa: BLE001 — pymupdf raises custom RuntimeError/FileDataError
+        return None, {"error": f"Could not open PDF: {exc}", "retryable": False}
+
+
+def _page_text_response(
+    text: str,
+    *,
+    page_count: int | None,
+    start_page: int,
+    end_page: int,
+    max_chars: int,
+) -> dict[str, Any]:
+    truncated = len(text) > max_chars
+    if truncated:
+        text = text[:max_chars]
+    return {
+        "page_count": page_count,
+        "start_page": start_page,
+        "end_page": end_page,
+        "char_count": len(text),
+        "truncated": truncated,
+        "text": text,
+    }
 
 
 def extract_pdf_links(
@@ -56,19 +86,23 @@ def extract_pdf_links(
     include_page1_text_urls: bool = True,
 ) -> dict[str, Any]:
     """Extract deduplicated HTTP(S) ``/URI`` link annotations (plus optional page-1 text URLs)."""
-    try:
-        import pymupdf
-    except ImportError:
-        return _missing_pymupdf_error()
-
-    try:
-        doc = pymupdf.open(pdf_path)
-    except Exception as exc:  # noqa: BLE001 — pymupdf raises custom RuntimeError/FileDataError
-        return {"error": f"Could not open PDF: {exc}", "retryable": False}
+    doc, err = _open_pdf(pdf_path)
+    if err is not None:
+        return err
 
     links: list[dict[str, Any]] = []
     seen_urls: set[str] = set()
     filtered_citation_count = 0
+
+    def _record(url: str, page: int, source: str, anchor: str | None) -> None:
+        nonlocal filtered_citation_count
+        if not url.startswith(("http://", "https://")) or url in seen_urls:
+            return
+        seen_urls.add(url)
+        if not include_citations and _is_citation_url(url):
+            filtered_citation_count += 1
+            return
+        links.append({"url": url, "page": page, "source": source, "anchor": anchor})
 
     try:
         page_count = len(doc)
@@ -81,13 +115,7 @@ def extract_pdf_links(
                 if not isinstance(uri, str):
                     continue
                 url = uri.strip()
-                if not url.startswith(("http://", "https://")):
-                    continue
-                if url in seen_urls:
-                    continue
-                seen_urls.add(url)
-                if not include_citations and _is_citation_url(url):
-                    filtered_citation_count += 1
+                if not url.startswith(("http://", "https://")) or url in seen_urls:
                     continue
                 anchor: str | None = None
                 rect = link.get("from")
@@ -95,33 +123,12 @@ def extract_pdf_links(
                     raw_anchor = " ".join(page.get_textbox(rect).split())
                     if raw_anchor:
                         anchor = raw_anchor[:_ANCHOR_MAX_CHARS]
-                links.append(
-                    {
-                        "url": url,
-                        "page": page_num,
-                        "source": "annotation",
-                        "anchor": anchor,
-                    }
-                )
+                _record(url, page_num, "annotation", anchor)
 
             if include_page1_text_urls and page_num == 1:
                 page1_text = page.get_text("text", sort=True)
                 for match in _TEXT_URL_RE.finditer(page1_text):
-                    url = _clean_text_url(match.group(0))
-                    if not url.startswith(("http://", "https://")) or url in seen_urls:
-                        continue
-                    seen_urls.add(url)
-                    if not include_citations and _is_citation_url(url):
-                        filtered_citation_count += 1
-                        continue
-                    links.append(
-                        {
-                            "url": url,
-                            "page": 1,
-                            "source": "page1_text",
-                            "anchor": None,
-                        }
-                    )
+                    _record(match.group(0).rstrip(_TRAILING_PUNCT), 1, "page1_text", None)
     finally:
         doc.close()
 
@@ -152,18 +159,13 @@ def _pdftotext_pages(
             "error": f"pdftotext failed (exit {proc.returncode}): {proc.stderr.strip()}",
             "retryable": False,
         }
-    text = proc.stdout
-    truncated = len(text) > max_chars
-    if truncated:
-        text = text[:max_chars]
-    return {
-        "page_count": None,
-        "start_page": start_page,
-        "end_page": end_page,
-        "char_count": len(text),
-        "truncated": truncated,
-        "text": text,
-    }
+    return _page_text_response(
+        proc.stdout,
+        page_count=None,
+        start_page=start_page,
+        end_page=end_page,
+        max_chars=max_chars,
+    )
 
 
 def extract_pdf_pages_text(
@@ -180,21 +182,17 @@ def extract_pdf_pages_text(
             "error": f"Invalid page range: {start_page}..{target_end}.",
             "retryable": False,
         }
-    if target_end - start_page + 1 > MAX_PAGE_SPAN:
+    if target_end - start_page + 1 > _MAX_PAGE_SPAN:
         return {
-            "error": f"Page span exceeds max of {MAX_PAGE_SPAN} pages per call.",
+            "error": f"Page span exceeds max of {_MAX_PAGE_SPAN} pages per call.",
             "retryable": False,
         }
 
-    try:
-        import pymupdf
-    except ImportError:
-        return _pdftotext_pages(pdf_path, start_page, target_end, max_chars)
-
-    try:
-        doc = pymupdf.open(pdf_path)
-    except Exception as exc:  # noqa: BLE001
-        return {"error": f"Could not open PDF: {exc}", "retryable": False}
+    doc, err = _open_pdf(pdf_path)
+    if err is not None:
+        if "not installed" in err.get("error", ""):
+            return _pdftotext_pages(pdf_path, start_page, target_end, max_chars)
+        return err
 
     try:
         page_count = len(doc)
@@ -211,18 +209,13 @@ def extract_pdf_pages_text(
     finally:
         doc.close()
 
-    text = "\n\n".join(chunks)
-    truncated = len(text) > max_chars
-    if truncated:
-        text = text[:max_chars]
-    return {
-        "page_count": page_count,
-        "start_page": start_page,
-        "end_page": actual_end,
-        "char_count": len(text),
-        "truncated": truncated,
-        "text": text,
-    }
+    return _page_text_response(
+        "\n\n".join(chunks),
+        page_count=page_count,
+        start_page=start_page,
+        end_page=actual_end,
+        max_chars=max_chars,
+    )
 
 
 def render_pdf_page(
@@ -240,15 +233,9 @@ def render_pdf_page(
             "retryable": False,
         }
 
-    try:
-        import pymupdf
-    except ImportError:
-        return _missing_pymupdf_error()
-
-    try:
-        doc = pymupdf.open(pdf_path)
-    except Exception as exc:  # noqa: BLE001
-        return {"error": f"Could not open PDF: {exc}", "retryable": False}
+    doc, err = _open_pdf(pdf_path)
+    if err is not None:
+        return err
 
     try:
         page_count = len(doc)
