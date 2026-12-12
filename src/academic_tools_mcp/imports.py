@@ -22,7 +22,7 @@ IMPORT_SUGGESTION = (
     "which skips convert_paper."
 )
 
-RefileOutcome = Literal["moved", "linked"]
+_RefileOutcome = Literal["moved", "linked"]
 
 # Covers the `arXiv:` prefix, every abs/pdf URL host, and the `10.48550/arXiv.` DOI.
 _ARXIV_MARKER = "arxiv"
@@ -42,7 +42,7 @@ def _slash_candidates(stem: str) -> tuple[str, str, str]:
 def _migrate_stems(
     source_namespaces: tuple[str, ...],
     dest_namespace: str,
-    classify: Callable[[str], tuple[str, RefileOutcome] | None],
+    classify: Callable[[str], tuple[str, _RefileOutcome] | None],
 ) -> int:
     """Re-file matching PDF/markdown stems from *source_namespaces* into *dest_namespace*."""
     refiled = 0
@@ -85,7 +85,7 @@ def migrate_acl_stems() -> int:
     return _migrate_stems((acl.NAMESPACE, _MANUAL_NS), acl.NAMESPACE, _misfiled_anthology_id)
 
 
-def _misfiled_anthology_id(stem: str) -> tuple[str, RefileOutcome] | None:
+def _misfiled_anthology_id(stem: str) -> tuple[str, _RefileOutcome] | None:
     """The Anthology ID the router gives a stored stem, trying ``_`` as ``/``; else ``None``."""
     for candidate in _slash_candidates(stem):
         target = resolve_target(candidate)
@@ -99,7 +99,7 @@ def _carry_sections(
     src_stem: str,
     dst_namespace: str,
     dst_canonical: str,
-    outcome: RefileOutcome,
+    outcome: _RefileOutcome,
 ) -> None:
     """Carry a re-filed markdown's section index to its new key; drop the old one if moved.
 
@@ -110,7 +110,7 @@ def _carry_sections(
         cache.invalidate(src_namespace, "sections", src_stem)
 
 
-def _place(path: Path, target: Path, outcome: RefileOutcome) -> bool:
+def _place(path: Path, target: Path, outcome: _RefileOutcome) -> bool:
     """Move or hard-link *path* onto *target* without overwriting or raising; returns success."""
     if not path.is_file() or target.exists():
         return False
@@ -126,7 +126,7 @@ def _place(path: Path, target: Path, outcome: RefileOutcome) -> bool:
     return True
 
 
-def _misrouted_arxiv_id(stem: str) -> tuple[str, RefileOutcome] | None:
+def _misrouted_arxiv_id(stem: str) -> tuple[str, _RefileOutcome] | None:
     """Return ``(canonical_arxiv_id, outcome)`` for a ``manual`` stem, or ``None``.
 
     Moves stems that are unambiguously arXiv; hard-links stems where ``_`` could
@@ -142,7 +142,7 @@ def _misrouted_arxiv_id(stem: str) -> tuple[str, RefileOutcome] | None:
 
 def _traded_sources(
     raw_identifier: str, *, normalize: Callable[[str], str], prefix: str
-) -> list[tuple[Target, RefileOutcome]]:
+) -> list[tuple[Target, _RefileOutcome]]:
     """Candidate targets for a traded non-DOI import (PMID/PMCID/work ID) and their re-file modes.
 
     Explicitly prefixed/URL forms (``is_pmid`` / ``is_pmcid`` / ``is_work_id``)
@@ -150,7 +150,7 @@ def _traded_sources(
     """
     bare = normalize(raw_identifier)
 
-    sources: list[tuple[Target, RefileOutcome]] = []
+    sources: list[tuple[Target, _RefileOutcome]] = []
     seen: set[str] = set()
     for spelling in (raw_identifier, f"{prefix}{bare}", bare):
         target = resolve_target(spelling)
@@ -184,7 +184,7 @@ def refile_hosted_doi_stems(doi: str, anthology_id: str) -> int:
     return _refile_onto([(resolve_target(doi), "moved")], resolve_target(anthology_id))
 
 
-def _refile_onto(sources: list[tuple[Target, RefileOutcome]], dest: Target) -> int:
+def _refile_onto(sources: list[tuple[Target, _RefileOutcome]], dest: Target) -> int:
     """Place each source's PDF and markdown on *dest*'s stems."""
     dest_markdown = stems.markdown_path(dest["namespace"], dest["canonical"])
 

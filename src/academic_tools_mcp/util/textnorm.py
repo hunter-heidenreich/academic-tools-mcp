@@ -14,11 +14,27 @@ import unicodedata
 # run maps to itself index-for-index and skips the loop — ~4x on a whole paper.
 _SEGMENT_RE = re.compile(r"[\x00-\x7f]+|[^\x00-\x7f]+")
 _MARKUP_TAG_RE = re.compile(r"<[^>]*>")
+_NON_ALNUM_RE = re.compile(r"[^a-z0-9]+")
 
 
 def strip_markup(raw: str) -> str:
     """Strip inline XML/HTML tags, decode entities, and collapse whitespace."""
     return " ".join(html.unescape(_MARKUP_TAG_RE.sub(" ", raw)).split())
+
+
+def fold_alnum(text: str, sep: str = " ") -> str:
+    """NFKD-fold, lowercase, and collapse non-alphanumeric runs to ``sep``."""
+    return _NON_ALNUM_RE.sub(sep, fold(text).lower()).strip(sep)
+
+
+def flip_author_name(raw: str) -> str:
+    """Flip ``"Last, First"`` to ``"First Last"``, leaving other names trimmed."""
+    name = " ".join(raw.split())
+    if "," in name:
+        last, first = (part.strip() for part in name.split(",", 1))
+        if first and last:
+            return f"{first} {last}"
+    return name
 
 
 def fold(text: str) -> str:

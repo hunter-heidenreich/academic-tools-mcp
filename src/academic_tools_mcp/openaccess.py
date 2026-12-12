@@ -4,13 +4,12 @@ Fetches only the OA PDF URL reported by OpenAlex (never caller-supplied URLs),
 with every host and redirect hop validated by ``http.is_public_http_url``.
 """
 
-from pathlib import Path
 from typing import Any
 
 import httpx
 
 from . import imports, routing
-from .download import protocol, streaming
+from .download import streaming
 from .net import clients
 from .net.throttle import Throttle
 from .providers import openalex
@@ -48,10 +47,8 @@ _throttle = Throttle(
 )
 
 
-async def _resolve_and_download(
-    identifier: str, dest: Path, *, force_refresh: bool
-) -> dict[str, Any]:
-    """Resolve the OA PDF URL via OpenAlex and stream it to ``dest``."""
+async def _resolve_oa_url(identifier: str, *, force_refresh: bool) -> str | dict[str, Any]:
+    """Resolve the OA PDF URL via OpenAlex, returning the URL or an error dict."""
     work = await openalex.get_work(identifier, force_refresh=force_refresh)
     if "error" in work:
         relabelled = {**work, "error": f"{LABEL}: {work['error']}"}
@@ -71,39 +68,26 @@ async def _resolve_and_download(
             "retryable": False,
             "suggestion": imports.IMPORT_SUGGESTION,
         }
-
-    client = _get_client()
-    result = await streaming.stream_to_file(
-        client,
-        url,
-        dest,
-        slot_factory=lambda: _throttle.slot(url),
-        namespace=NAMESPACE,
-        provider_label=LABEL,
-        timeout=_PDF_TIMEOUT_SECONDS,
-        require_pdf=True,
-        not_found_message=(f"Open-access PDF not found at {url} for {identifier}"),
-    )
-    if protocol.is_definitive_failure(result):
-        return {**result, "suggestion": imports.IMPORT_SUGGESTION}
-    return result
+    return url
 
 
 async def download_pdf(identifier: str, *, force_refresh: bool = False) -> dict[str, Any]:
     """Download a generic-DOI or OpenAlex-work PDF via its OpenAlex OA URL into ``manual``."""
     target = routing.resolve_target(identifier)
-    dest = target["pdf_path"]
-
-    async def _fetch() -> dict[str, Any]:
-        return await _resolve_and_download(identifier, dest, force_refresh=force_refresh)
-
-    return await protocol.cached_download(
+    return await streaming.cached_pdf_download(
         single_flight=_single_flight,
         namespace=NAMESPACE,
+        provider_label=LABEL,
         entity=_NEG_ENTITY,
         canonical=target["canonical"],
-        dest=dest,
-        fetch=_fetch,
+        dest=target["pdf_path"],
+        resolve_url=lambda: _resolve_oa_url(identifier, force_refresh=force_refresh),
+        client_factory=_get_client,
+        slot_factory=_throttle.slot,
+        timeout=_PDF_TIMEOUT_SECONDS,
         neg_ttl=_NEG_TTL_SECONDS,
+        require_pdf=True,
+        not_found_message=lambda url: f"Open-access PDF not found at {url} for {identifier}",
+        definitive_error_suggestion=imports.IMPORT_SUGGESTION,
         force_refresh=force_refresh,
     )

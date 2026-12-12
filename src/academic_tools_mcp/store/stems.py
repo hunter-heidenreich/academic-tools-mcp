@@ -11,9 +11,71 @@ import hashlib
 import os
 import re
 from pathlib import Path
+from typing import NamedTuple
 from urllib.parse import quote
 
 from . import cache
+
+
+class ScannedFile(NamedTuple):
+    """One regular artifact file under ``CACHE_ROOT/<ns>/<entity>/``."""
+
+    namespace: str
+    stem: str
+    path: str
+    mtime_ns: int
+    size: int
+
+
+def is_internal_namespace(name: str) -> bool:
+    """Whether ``name`` is a private/internal ``CACHE_ROOT`` directory (``__*``)."""
+    return name.startswith("__")
+
+
+def iter_namespace_dirs(*, skip_internal: bool = False) -> list[os.DirEntry[str]]:
+    """Namespace directories under ``CACHE_ROOT``, or ``[]`` if absent/unreadable."""
+    try:
+        with os.scandir(cache.CACHE_ROOT) as entries:
+            return [
+                e
+                for e in entries
+                if e.is_dir() and (not skip_internal or not is_internal_namespace(e.name))
+            ]
+    except OSError:
+        return []
+
+
+def scan_artifacts(
+    namespace: str,
+    ns_path: Path,
+    entity: str,
+    suffix: str,
+) -> list[ScannedFile]:
+    """Scan ``ns_path / entity`` for regular files ending with ``suffix``, carrying ``stat``."""
+    out: list[ScannedFile] = []
+    try:
+        with os.scandir(ns_path / entity) as entries:
+            for entry in entries:
+                if not entry.name.endswith(suffix):
+                    continue
+                try:
+                    st = entry.stat()
+                except OSError:
+                    continue
+                if not entry.is_file():
+                    continue
+                out.append(
+                    ScannedFile(
+                        namespace,
+                        entry.name.removesuffix(suffix),
+                        entry.path,
+                        st.st_mtime_ns,
+                        st.st_size,
+                    )
+                )
+    except OSError:
+        return []
+    return out
 
 
 def safe_stem(canonical: str) -> str:

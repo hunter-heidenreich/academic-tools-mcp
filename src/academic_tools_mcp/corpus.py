@@ -6,7 +6,6 @@ the winners, for a title, a snippet and the section an agent chains into
 """
 
 import contextlib
-import os
 import re
 import sqlite3
 import threading
@@ -135,67 +134,11 @@ def _restore_slashes(namespace: str, stem: str) -> str:
     return stem
 
 
-class _ScannedFile(NamedTuple):
-    """One cached markdown file with its ``stat`` metadata (``path`` stays ``str`` to avoid allocation)."""
-
-    namespace: str
-    stem: str
-    path: str
-    mtime_ns: int
-    size: int
-
-
-def _iter_namespace_dirs(*, skip_internal: bool = False) -> list[os.DirEntry[str]]:
-    """Namespace directories under ``CACHE_ROOT``, or ``[]`` if the root is absent/unreadable."""
-    try:
-        with os.scandir(cache.CACHE_ROOT) as entries:
-            return [
-                e
-                for e in entries
-                if e.is_dir() and (not skip_internal or not e.name.startswith("__"))
-            ]
-    except OSError:
-        return []
-
-
-def _scan_entity_files(
-    namespace: str,
-    ns_path: Path,
-    subdir: str,
-    suffix: str,
-) -> list[_ScannedFile]:
-    """Scan ``ns_path / subdir`` for regular files ending with ``suffix``, carrying ``stat``."""
-    out: list[_ScannedFile] = []
-    try:
-        with os.scandir(ns_path / subdir) as entries:
-            for entry in entries:
-                if not entry.name.endswith(suffix):
-                    continue
-                try:
-                    st = entry.stat()
-                except OSError:
-                    continue
-                if not entry.is_file():
-                    continue
-                out.append(
-                    _ScannedFile(
-                        namespace,
-                        entry.name.removesuffix(suffix),
-                        entry.path,
-                        st.st_mtime_ns,
-                        st.st_size,
-                    )
-                )
-    except OSError:
-        return []
-    return out
-
-
-def _scan_markdown() -> list[_ScannedFile]:
+def _scan_markdown() -> list[stems.ScannedFile]:
     """Scan all cached markdown files on disk (must stay unfiltered for ``_prune_missing``)."""
-    out: list[_ScannedFile] = []
-    for ns_entry in _iter_namespace_dirs():
-        out.extend(_scan_entity_files(ns_entry.name, Path(ns_entry.path), "markdown", ".md"))
+    out: list[stems.ScannedFile] = []
+    for ns_entry in stems.iter_namespace_dirs():
+        out.extend(stems.scan_artifacts(ns_entry.name, Path(ns_entry.path), "markdown", ".md"))
     return out
 
 
@@ -378,7 +321,7 @@ def _reset_postings(con: sqlite3.Connection) -> None:
 
 
 def _reindex_file(
-    con: sqlite3.Connection, found: _ScannedFile, existing: _IndexedFile | None
+    con: sqlite3.Connection, found: stems.ScannedFile, existing: _IndexedFile | None
 ) -> int:
     """Update one file's ``files`` row and postings inside the caller's transaction; returns churn (0 or 1)."""
     reason: str | None
@@ -509,6 +452,10 @@ def _search_sql(
     return sql, params
 
 
+def _row_canonical_id(row: sqlite3.Row) -> str:
+    return row["canonical_id"] or _resolve_canonical_id(row["ns"], row["stem"])
+
+
 def _hit(row: sqlite3.Row, terms: set[str], *, normalize: bool) -> dict[str, Any] | None:
     """Shape one result row into an agent-facing hit, or None if unreadable."""
     score = -float(row["score"])
@@ -522,7 +469,7 @@ def _hit(row: sqlite3.Row, terms: set[str], *, normalize: bool) -> dict[str, Any
     section_index, section = found or (None, None)
     return {
         "namespace": row["ns"],
-        "canonical_id": row["canonical_id"] or _resolve_canonical_id(row["ns"], row["stem"]),
+        "canonical_id": _row_canonical_id(row),
         "score": float(f"{score:.6g}"),
         "title": papers.first_section_heading(text),
         "snippet": snippet,
@@ -584,7 +531,7 @@ def unindexable(namespace: str | None = None, *, refresh: bool = True) -> list[d
         {
             "namespace": r["ns"],
             "stem": r["stem"],
-            "canonical_id": r["canonical_id"] or _resolve_canonical_id(r["ns"], r["stem"]),
+            "canonical_id": _row_canonical_id(r),
             "reason": r["unindexable"],
         }
         for r in rows
@@ -609,13 +556,13 @@ def list_cached(
     converted_count = 0
     pdf_only_count = 0
 
-    for ns_entry in _iter_namespace_dirs(skip_internal=True):
+    for ns_entry in stems.iter_namespace_dirs(skip_internal=True):
         ns = ns_entry.name
         if namespace is not None and ns != namespace:
             continue
         ns_path = Path(ns_entry.path)
-        pdfs = {f.stem: f.size for f in _scan_entity_files(ns, ns_path, "pdfs", ".pdf")}
-        mds = {f.stem: f.size for f in _scan_entity_files(ns, ns_path, "markdown", ".md")}
+        pdfs = {f.stem: f.size for f in stems.scan_artifacts(ns, ns_path, "pdfs", ".pdf")}
+        mds = {f.stem: f.size for f in stems.scan_artifacts(ns, ns_path, "markdown", ".md")}
         for stem in sorted(pdfs.keys() | mds.keys()):
             has_pdf = stem in pdfs
             has_md = stem in mds

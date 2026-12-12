@@ -523,7 +523,7 @@ class TestTheCorpusWalkSurvivesIO:
                 raise PermissionError("no")
             return real_scandir(path)
 
-        monkeypatch.setattr(corpus.os, "scandir", guarded)
+        monkeypatch.setattr(os, "scandir", guarded)
         assert corpus._scan_markdown() == []
 
     def test_an_unreadable_namespace_is_skipped_not_fatal(self, corpus_cache, monkeypatch):
@@ -536,7 +536,7 @@ class TestTheCorpusWalkSurvivesIO:
                 raise PermissionError("no")
             return real_scandir(path)
 
-        monkeypatch.setattr(corpus.os, "scandir", guarded)
+        monkeypatch.setattr(os, "scandir", guarded)
         assert [f.namespace for f in corpus._scan_markdown()] == ["arxiv"]
 
     def test_a_file_that_cannot_be_statted_is_skipped(self, corpus_cache, monkeypatch):
@@ -562,7 +562,7 @@ class TestTheCorpusWalkSurvivesIO:
             with real_scandir(path) as it:
                 return _FakeScandir(_UnstattableEntry(e) if e.name == "ghost.md" else e for e in it)
 
-        monkeypatch.setattr(corpus.os, "scandir", guarded)
+        monkeypatch.setattr(os, "scandir", guarded)
         assert [f.stem for f in corpus._scan_markdown()] == ["p"]
 
     def test_a_non_markdown_file_is_ignored(self, corpus_cache):
