@@ -197,17 +197,20 @@ async def cached_pdf_download(
     slot_factory: Callable[[str], Any],
     timeout: float,  # noqa: ASYNC109 — httpx's own timeout, not a cancel scope
     neg_ttl: float,
-    not_found_message: str,
+    not_found_message: str | Callable[[str], str],
     force_refresh: bool = False,
     extra_fields: dict[str, Any] | None = None,
     sf_key: Any = None,
+    dest: Path | None = None,
+    require_pdf: bool = False,
+    definitive_error_suggestion: str | None = None,
 ) -> dict[str, Any]:
     """Run :func:`protocol.cached_download` around :func:`stream_to_file` for a provider PDF.
 
     ``resolve_url`` is either a ready PDF URL or an async callback returning a URL
     string or an error dict (short-circuiting before any stream is opened).
     """
-    dest = stems.pdf_path(namespace, canonical)
+    target_dest = dest if dest is not None else stems.pdf_path(namespace, canonical)
 
     async def _fetch() -> dict[str, Any]:
         if callable(resolve_url):
@@ -217,23 +220,28 @@ async def cached_pdf_download(
             url = resolved
         else:
             url = resolve_url
-        return await stream_to_file(
+        nf_msg = not_found_message(url) if callable(not_found_message) else not_found_message
+        result = await stream_to_file(
             client_factory(),
             url,
-            dest,
+            target_dest,
             slot_factory=lambda: slot_factory(url),
             namespace=namespace,
             provider_label=provider_label,
             timeout=timeout,
-            not_found_message=not_found_message,
+            require_pdf=require_pdf,
+            not_found_message=nf_msg,
         )
+        if definitive_error_suggestion and protocol.is_definitive_failure(result):
+            return {**result, "suggestion": definitive_error_suggestion}
+        return result
 
     return await protocol.cached_download(
         single_flight=single_flight,
         namespace=namespace,
         entity=entity,
         canonical=canonical,
-        dest=dest,
+        dest=target_dest,
         fetch=_fetch,
         neg_ttl=neg_ttl,
         force_refresh=force_refresh,

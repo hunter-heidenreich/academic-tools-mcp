@@ -298,3 +298,14 @@ class TestLowerWithMap:
         # would disagree on the BM25 vocabulary.
         assert textnorm.lower_with_map(text, fold=True)[0] == textnorm.fold(text).lower()
         assert textnorm.lower_with_map(text, fold=False)[0] == text.lower()
+
+
+class TestFoldAlnumAndFlipAuthor:
+    def test_fold_alnum_collapses_punctuation_and_diacritics(self):
+        assert textnorm.fold_alnum("  Café: Self-Attention! ") == "cafe self attention"
+        assert textnorm.fold_alnum("Vision Transformer (ViT)", sep="-") == "vision-transformer-vit"
+
+    def test_flip_author_name(self):
+        assert textnorm.flip_author_name("Vaswani, Ashish") == "Ashish Vaswani"
+        assert textnorm.flip_author_name("  Ashish   Vaswani ") == "Ashish Vaswani"
+        assert textnorm.flip_author_name("Solo, ") == "Solo,"
