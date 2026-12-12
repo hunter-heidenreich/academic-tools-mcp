@@ -15,6 +15,15 @@ grouped by milestone rather than per commit.
 
 ## [Unreleased]
 
+### Added
+
+- **Anonymous OpenReview forum search (`search_openreview`).** New `providers/openreview.py`
+  and `providers/openreview_parse.py` client supporting both API v2 (2024+ venues such as
+  ICLR, COLM, and TMLR at 20 req/min) and legacy API v1 (pre-2024 venues at 5 req/min)
+  with `source=forum` filtering, optional `field` scoping (`all`/`title`/`authors`/`abstract`),
+  default DBLP mirror filtering (`include_dblp=False`), optional verbatim BibTeX
+  (`include_bibtex=True`), 1-day search caching, and per-note cache warming ([#71]).
+
 ### Changed
 
 - **Tighter MCP tool docstrings and parameter schemas.** Further trimmed agent-facing
@@ -2646,3 +2655,4 @@ say which.
 [#245]: https://github.com/hunter-heidenreich/academic-tools-mcp/pull/245
 [#248]: https://github.com/hunter-heidenreich/academic-tools-mcp/pull/248
 [#251]: https://github.com/hunter-heidenreich/academic-tools-mcp/pull/251
+[#71]: https://github.com/hunter-heidenreich/academic-tools-mcp/issues/71

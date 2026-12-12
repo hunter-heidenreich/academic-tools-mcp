@@ -7,7 +7,7 @@ error contract, and ``find_in_paper``.
 import pytest
 
 from academic_tools_mcp import corpus
-from academic_tools_mcp.providers import arxiv, crossref, openalex
+from academic_tools_mcp.providers import arxiv, crossref, openalex, openreview
 from academic_tools_mcp.tools import search
 from academic_tools_mcp.tools.search import SEARCH_YEAR_MAX, SEARCH_YEAR_MIN
 from tests.helpers.conversion_fakes import seed_markdown as _seed_markdown
@@ -929,3 +929,119 @@ class TestSearchCachedPapersUnindexable:
         assert result["result_count"] == 1
         assert "unindexable_count" not in result
         assert "unindexable_note" not in result
+
+
+_OR_NATIVE = {
+    "openreview_id": "sGpCzsfd1K",
+    "forum": "sGpCzsfd1K",
+    "title": "ChartMimic",
+    "authors": ["Cheng Yang", "Chufan Shi"],
+    "venue": "ICLR 2025 Poster",
+    "venueid": "ICLR.cc/2025/Conference",
+    "year": 2025,
+    "url": "https://openreview.net/forum?id=sGpCzsfd1K",
+    "has_pdf": True,
+    "is_dblp": False,
+    "bibtex": "@inproceedings{yang2025chartmimic}",
+}
+_OR_DBLP = {
+    "openreview_id": "qFsUkWcQvy",
+    "forum": "qFsUkWcQvy",
+    "title": "ChartMimic",
+    "authors": ["Chufan Shi"],
+    "venue": "CoRR 2024",
+    "venueid": "dblp.org/journals/CORR/2024",
+    "year": 2024,
+    "url": "https://openreview.net/forum?id=qFsUkWcQvy",
+    "has_pdf": True,
+    "is_dblp": True,
+    "bibtex": "@article{DBLP:corr/2406.09961}",
+}
+
+
+class TestSearchOpenReview:
+    """``search_openreview`` DBLP filtering, BibTeX opt-in, parameter threading, and errors."""
+
+    @pytest.mark.asyncio
+    async def test_defaults_exclude_dblp_and_omit_bibtex(self, monkeypatch):
+        stub_async(
+            monkeypatch,
+            openreview,
+            "search_notes",
+            {"total_results": 2, "notes": [_OR_DBLP, _OR_NATIVE]},
+        )
+
+        result = await search.search_openreview("ChartMimic")
+
+        assert result["total_results"] == 2
+        assert result["result_count"] == 1
+        assert result["api_version"] == "v2"
+        hit = result["results"][0]
+        assert hit["openreview_id"] == "sGpCzsfd1K"
+        assert hit["first_author"] == "Cheng Yang"
+        assert hit["author_count"] == 2
+        assert hit["venue"] == "ICLR 2025 Poster"
+        assert hit["is_dblp"] is False
+        assert "bibtex" not in hit
+
+    @pytest.mark.asyncio
+    async def test_include_dblp_and_include_bibtex_flags(self, monkeypatch):
+        stub_async(
+            monkeypatch,
+            openreview,
+            "search_notes",
+            {"total_results": 2, "notes": [_OR_DBLP, _OR_NATIVE]},
+        )
+
+        result = await search.search_openreview(
+            "ChartMimic", include_dblp=True, include_bibtex=True
+        )
+
+        assert result["result_count"] == 2
+        assert result["results"][0]["is_dblp"] is True
+        assert result["results"][0]["bibtex"] == "@article{DBLP:corr/2406.09961}"
+        assert result["results"][1]["bibtex"] == "@inproceedings{yang2025chartmimic}"
+
+    @pytest.mark.asyncio
+    async def test_threads_field_api_version_page_and_force_refresh(self, monkeypatch):
+        captured: dict = {}
+
+        async def _stub(query, **kwargs):
+            captured["query"] = query
+            captured.update(kwargs)
+            return {"total_results": 0, "notes": []}
+
+        monkeypatch.setattr(openreview, "search_notes", _stub)
+
+        result = await search.search_openreview(
+            "RevIN",
+            field="title",
+            api_version="v1",
+            max_results=5,
+            page=3,
+            force_refresh=True,
+        )
+
+        assert result["api_version"] == "v1"
+        assert captured == {
+            "query": "RevIN",
+            "field": "title",
+            "api_version": "v1",
+            "limit": 5,
+            "offset": 10,
+            "force_refresh": True,
+        }
+
+    @pytest.mark.asyncio
+    async def test_provider_error_is_enriched_with_suggestion(self, monkeypatch):
+        stub_async(
+            monkeypatch,
+            openreview,
+            "search_notes",
+            {"error": "OpenReview HTTP 429", "retryable": True},
+        )
+
+        result = await search.search_openreview("ChartMimic")
+
+        assert result["retryable"] is True
+        assert isinstance(result.get("suggestion"), str) and result["suggestion"].strip()
