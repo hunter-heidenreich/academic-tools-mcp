@@ -62,10 +62,11 @@ mcp = FastMCP(
     lifespan=_lifespan,
     instructions=(
         "Academic paper research: OpenAlex, arXiv, bioRxiv/medRxiv, Crossref, "
-        "OpenCitations, ACL Anthology, OpenReview, Wikipedia, Papers with Code.\n\n"
+        "OpenCitations, ACL Anthology, OpenReview, PMLR, Wikipedia, Papers with Code.\n\n"
         "get_paper_metadata / _authors / _abstract / _bibtex take an arXiv ID, "
         "an ACL Anthology ID (P16-1160, 2023.acl-long.1) or URL, an OpenReview "
-        "ID (openreview:<id> or openreview.net/forum?id=<id>), any DOI, a "
+        "ID (openreview:<id> or openreview.net/forum?id=<id>), a PMLR ID "
+        "(pmlr:v235/huh24a or proceedings.mlr.press URL), any DOI, a "
         "PMID, a PMCID, or an OpenAlex work ID and route to the right provider; each "
         "response tags `_source`. "
         "A DOI the Anthology hosts answers from it. Both work everywhere a DOI does, "

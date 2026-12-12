@@ -17,6 +17,12 @@ grouped by milestone rather than per commit.
 
 ### Added
 
+- **PMLR proceedings provider (`proceedings.mlr.press`).** Added `providers/pmlr.py`
+  and `providers/pmlr_parse.py` covering ICML, AISTATS, COLT, CoRL, and CHIL with
+  zero auth: `search_pmlr` (volume search by `volume` or `venue` + `year`, 30-day
+  volume cache), `pmlr:v<N>/<slug>` routing across all five unified paper tools
+  (including verbatim `@InProceedings` BibTeX), and `download_pdf("pmlr:...")`.
+
 - **Local PDF inspection tools (`get_paper_links`, `get_paper_page_text`, `render_paper_page`).**
   Added `papers/pdf_inspect.py` and three read-only local pipeline tools over cached PDFs:
   `get_paper_links` extracts deduplicated `/URI` link annotations + page-1 plain-text URLs

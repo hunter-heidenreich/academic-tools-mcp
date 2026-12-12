@@ -28,6 +28,7 @@ from academic_tools_mcp.providers import (
     opencitations,
     openreview,
     paperswithcode as pwc,
+    pmlr,
     wikipedia,
 )
 from academic_tools_mcp.tools import (
@@ -536,6 +537,7 @@ _PWC_PAGE_BOUNDS = {"page": pwc.MAX_PAGE, "page_size": pwc.MAX_PAGE_SIZE}
 _SCHEMA_BOUND_CASES: tuple[tuple[Callable[..., Any], dict[str, int]], ...] = (
     (search.search_arxiv, {"max_results": arxiv.MAX_SEARCH_RESULTS}),
     (search.search_openreview, {"max_results": openreview.MAX_SEARCH_LIMIT}),
+    (search.search_pmlr, {"max_results": pmlr.MAX_SEARCH_RESULTS, "year": search.SEARCH_YEAR_MAX}),
     (
         search.search_crossref_by_title,
         {"max_results": crossref.MAX_SEARCH_ROWS, "year": search.SEARCH_YEAR_MAX},

@@ -56,6 +56,7 @@ class TestNamespaceVocabulary:
             "openreview",
             "paperswithcode",
             "pmc",
+            "pmlr",
             "wikipedia",
         }
     )
