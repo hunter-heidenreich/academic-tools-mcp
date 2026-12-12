@@ -14,29 +14,6 @@ _JATS_XML = (
 )
 
 
-class TestPmcidNormalization:
-    @pytest.mark.parametrize(
-        ("raw", "expected"),
-        [
-            ("PMC1234567", "PMC1234567"),
-            ("pmc98765", "PMC98765"),
-            ("https://www.ncbi.nlm.nih.gov/pmc/articles/PMC4200001/", "PMC4200001"),
-            ("  PMC555  ", "PMC555"),
-            ("", None),
-            ("1234567", None),
-            ("not-a-pmcid", None),
-        ],
-    )
-    def test_normalize_pmcid(self, raw: str, expected: str | None) -> None:
-        assert pmc.normalize_pmcid(raw) == expected
-
-    def test_extract_pmcid_from_openalex_work(self) -> None:
-        work = {"ids": {"pmcid": "https://www.ncbi.nlm.nih.gov/pmc/articles/PMC7654321"}}
-        assert pmc.extract_pmcid(work) == "PMC7654321"
-        assert pmc.extract_pmcid({"ids": {}}) is None
-        assert pmc.extract_pmcid({}) is None
-
-
 class TestGetJats:
     @pytest.mark.asyncio
     async def test_fetches_jats_xml_for_doi_with_pmcid(self, monkeypatch):

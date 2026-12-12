@@ -88,7 +88,7 @@ def _setup_provider(name: str, monkeypatch) -> tuple[Path, callable]:
         raise ValueError(name)
 
     # Skip the real rate-limit slot (and its sleeps).
-    monkeypatch.setattr(mod, "_request_slot", _passthrough_slot)
+    monkeypatch.setattr(mod._throttle, "slot", _passthrough_slot)
 
     async def call():
         return await mod.download_pdf(identifier, force_refresh=True)

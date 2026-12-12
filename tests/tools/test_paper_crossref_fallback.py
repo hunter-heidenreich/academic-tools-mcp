@@ -10,8 +10,8 @@ fields are null on the fallback response.
 
 import pytest
 
-from academic_tools_mcp import server
 from academic_tools_mcp.providers import arxiv, biorxiv, crossref, openalex
+from academic_tools_mcp.tools import paper
 from tests.helpers.provider_fakes import make_crossref_work, stub_async, stub_async_fail
 
 
@@ -30,7 +30,7 @@ class TestCrossrefFallbackOn404:
         """OpenAlex 404 + fallback_crossref=True → Crossref-sourced record."""
         _stub_404_then_crossref(monkeypatch, work=_CROSSREF_WORK)
 
-        result = await server.get_paper_metadata("10.1162/tacl_a_99999", fallback_crossref=True)
+        result = await paper.get_paper_metadata("10.1162/tacl_a_99999", fallback_crossref=True)
         assert result["_source"] == "crossref"
         assert result["title"] == "A Brand New Paper Not Yet In OpenAlex"
         assert result["venue"] == "Transactions of the ACL"
@@ -51,7 +51,7 @@ class TestCrossrefFallbackOn404:
         stub_async(monkeypatch, openalex, "get_work", lambda doi, **kw: _openalex_404(doi))
         crossref_calls = stub_async(monkeypatch, crossref, "get_work", _CROSSREF_WORK)
 
-        result = await server.get_paper_metadata("10.1162/tacl_a_99999")
+        result = await paper.get_paper_metadata("10.1162/tacl_a_99999")
         assert "error" in result
         assert result.get("_source") != "crossref"
         assert crossref_calls == [], "Crossref must not be called when fallback is off"
@@ -71,7 +71,7 @@ class TestCrossrefFallbackOn404:
         )
         crossref_calls = stub_async(monkeypatch, crossref, "get_work", _CROSSREF_WORK)
 
-        result = await server.get_paper_metadata("10.1162/tacl_a_99999", fallback_crossref=True)
+        result = await paper.get_paper_metadata("10.1162/tacl_a_99999", fallback_crossref=True)
         assert "error" in result
         assert "Transient" in result["error"]
         assert crossref_calls == [], "transient errors must NOT trigger the fallback"
@@ -88,7 +88,7 @@ class TestCrossrefFallbackOn404:
             lambda doi, **kw: {"error": f"No work found on Crossref for DOI: {doi}"},
         )
 
-        result = await server.get_paper_metadata("10.1162/tacl_a_99999", fallback_crossref=True)
+        result = await paper.get_paper_metadata("10.1162/tacl_a_99999", fallback_crossref=True)
         assert "error" in result
         assert result.get("_source") != "crossref"
         assert "No work found for DOI" in result["error"]
@@ -111,7 +111,7 @@ class TestFallbackHonoursForceRefresh:
             lambda doi, **kw: {"DOI": doi, "title": ["T"], "type": "journal-article"},
         )
 
-        await server.get_paper_metadata(
+        await paper.get_paper_metadata(
             "10.1234/brand-new", force_refresh=True, fallback_crossref=True
         )
 
@@ -127,7 +127,7 @@ class TestFallbackHonoursForceRefresh:
             lambda doi, **kw: {"DOI": doi, "title": ["T"], "type": "journal-article"},
         )
 
-        await server.get_paper_metadata("10.1234/x", fallback_crossref=True)
+        await paper.get_paper_metadata("10.1234/x", fallback_crossref=True)
 
         assert calls[0][1].get("force_refresh") is False
 
@@ -181,7 +181,7 @@ class TestFallbackReachesAllFourTools:
         feature-detects; the Crossref-only nulls are explicit, not omitted."""
         _stub_404_then_crossref(monkeypatch)
 
-        result = await server.get_paper_authors(
+        result = await paper.get_paper_authors(
             "10.1162/tacl_a_99999", fallback_crossref=True, page_size=2
         )
 
@@ -201,7 +201,7 @@ class TestFallbackReachesAllFourTools:
     async def test_authors_second_page_slices_in_memory(self, monkeypatch):
         _stub_404_then_crossref(monkeypatch)
 
-        result = await server.get_paper_authors(
+        result = await paper.get_paper_authors(
             "10.1162/tacl_a_99999", fallback_crossref=True, page=2, page_size=2
         )
 
@@ -216,7 +216,7 @@ class TestFallbackReachesAllFourTools:
         field is not part of the abstract."""
         _stub_404_then_crossref(monkeypatch)
 
-        result = await server.get_paper_abstract("10.1162/tacl_a_99999", fallback_crossref=True)
+        result = await paper.get_paper_abstract("10.1162/tacl_a_99999", fallback_crossref=True)
 
         assert result["_source"] == "crossref"
         assert result["title"] == "A Brand New Paper Not Yet In OpenAlex"
@@ -228,7 +228,7 @@ class TestFallbackReachesAllFourTools:
         the key present, not a missing key an agent has to feature-detect."""
         _stub_404_then_crossref(monkeypatch, work=_CROSSREF_WORK)
 
-        result = await server.get_paper_abstract("10.1162/tacl_a_99999", fallback_crossref=True)
+        result = await paper.get_paper_abstract("10.1162/tacl_a_99999", fallback_crossref=True)
 
         assert result["_source"] == "crossref"
         assert result["abstract"] is None
@@ -239,7 +239,7 @@ class TestFallbackReachesAllFourTools:
         reading it through the OpenAlex map would silently yield @misc."""
         _stub_404_then_crossref(monkeypatch)
 
-        result = await server.get_paper_bibtex("10.1162/tacl_a_99999", fallback_crossref=True)
+        result = await paper.get_paper_bibtex("10.1162/tacl_a_99999", fallback_crossref=True)
         entry = result["bibtex"]
 
         assert result["_source"] == "crossref"
@@ -261,10 +261,10 @@ class TestFallbackReachesAllFourTools:
         _stub_404_then_crossref(monkeypatch)
 
         for call in (
-            server.get_paper_metadata("10.1162/tacl_a_99999"),
-            server.get_paper_authors("10.1162/tacl_a_99999"),
-            server.get_paper_abstract("10.1162/tacl_a_99999"),
-            server.get_paper_bibtex("10.1162/tacl_a_99999"),
+            paper.get_paper_metadata("10.1162/tacl_a_99999"),
+            paper.get_paper_authors("10.1162/tacl_a_99999"),
+            paper.get_paper_abstract("10.1162/tacl_a_99999"),
+            paper.get_paper_bibtex("10.1162/tacl_a_99999"),
         ):
             result = await call
             assert result.get("_source") != "crossref"
@@ -286,9 +286,9 @@ class TestFallbackReachesAllFourTools:
         )
 
         for call in (
-            server.get_paper_authors("10.1162/tacl_a_99999", fallback_crossref=True),
-            server.get_paper_abstract("10.1162/tacl_a_99999", fallback_crossref=True),
-            server.get_paper_bibtex("10.1162/tacl_a_99999", fallback_crossref=True),
+            paper.get_paper_authors("10.1162/tacl_a_99999", fallback_crossref=True),
+            paper.get_paper_abstract("10.1162/tacl_a_99999", fallback_crossref=True),
+            paper.get_paper_bibtex("10.1162/tacl_a_99999", fallback_crossref=True),
         ):
             result = await call
             assert result["retryable"] is True
@@ -308,10 +308,10 @@ class TestFallbackFailureIsNotSwallowed:
         )
 
         for call in (
-            server.get_paper_metadata("10.1162/tacl_a_99999", fallback_crossref=True),
-            server.get_paper_authors("10.1162/tacl_a_99999", fallback_crossref=True),
-            server.get_paper_abstract("10.1162/tacl_a_99999", fallback_crossref=True),
-            server.get_paper_bibtex("10.1162/tacl_a_99999", fallback_crossref=True),
+            paper.get_paper_metadata("10.1162/tacl_a_99999", fallback_crossref=True),
+            paper.get_paper_authors("10.1162/tacl_a_99999", fallback_crossref=True),
+            paper.get_paper_abstract("10.1162/tacl_a_99999", fallback_crossref=True),
+            paper.get_paper_bibtex("10.1162/tacl_a_99999", fallback_crossref=True),
         ):
             result = await call
             assert result["not_found"] is True
@@ -326,7 +326,7 @@ class TestFallbackFailureIsNotSwallowed:
             monkeypatch, crossref, "get_work", {"error": "not in Crossref", "not_found": True}
         )
 
-        result = await server.get_paper_bibtex("10.1162/tacl_a_99999", fallback_crossref=True)
+        result = await paper.get_paper_bibtex("10.1162/tacl_a_99999", fallback_crossref=True)
 
         assert result["not_found"] is True
         assert "crossref_fallback_retryable" not in result
@@ -360,7 +360,7 @@ class TestFallbackIsOpenalexOnly:
         )
         calls = stub_async(monkeypatch, crossref, "get_work", _CROSSREF_WORK)
 
-        result = await getattr(server, tool)("2301.99999", fallback_crossref=True)
+        result = await getattr(paper, tool)("2301.99999", fallback_crossref=True)
 
         assert calls == []
         assert result["not_found"] is True
@@ -381,7 +381,7 @@ class TestFallbackIsOpenalexOnly:
         )
         calls = stub_async(monkeypatch, crossref, "get_work", _CROSSREF_WORK)
 
-        result = await getattr(server, tool)("10.1101/2026.01.01.999999", fallback_crossref=True)
+        result = await getattr(paper, tool)("10.1101/2026.01.01.999999", fallback_crossref=True)
 
         assert calls == []
         assert result.get("_source") != "crossref"

@@ -8,7 +8,6 @@ from typing import ClassVar
 
 import pytest
 
-from academic_tools_mcp import server
 from academic_tools_mcp.providers import arxiv, biorxiv, crossref, openalex
 from academic_tools_mcp.tools import paper
 from tests.helpers.provider_fakes import stub_async
@@ -29,8 +28,8 @@ class TestGetAuthorForceRefresh:
             {"display_name": "Ada Lovelace", "id": "https://openalex.org/A123"},
         )
 
-        await server.get_author("A123")
-        await server.get_author("A123", force_refresh=True)
+        await paper.get_author("A123")
+        await paper.get_author("A123", force_refresh=True)
 
         assert [kw.get("force_refresh") for _, kw in calls] == [False, True], (
             "get_author must thread force_refresh through to openalex.get_author"
@@ -64,7 +63,7 @@ class TestGetAuthorShape:
                 ],
             },
         )
-        result = await server.get_author("A1")
+        result = await paper.get_author("A1")
 
         assert result["name"] == "Jane Doe"
         assert result["h_index"] == 17 and result["i10_index"] == 25
@@ -92,7 +91,7 @@ class TestGetAuthorShape:
                 "affiliations": None,
             },
         )
-        result = await server.get_author("A1")
+        result = await paper.get_author("A1")
         assert result["current_institutions"] == []
         assert result["top_topics"] == []
         assert result["affiliations"] == []
@@ -106,7 +105,7 @@ class TestGetAuthorShape:
             "get_author",
             {"error": "No author found for ID: nope", "not_found": True},
         )
-        result = await server.get_author("nope")
+        result = await paper.get_author("nope")
         assert "get_paper_authors" in result["suggestion"]
         assert result["not_found"] is True
 
@@ -135,7 +134,7 @@ class TestGetInstitutionShape:
     async def test_projects_the_lean_slice(self, monkeypatch):
         stub_async(monkeypatch, openalex, "get_institution", self._institution())
 
-        result = await server.get_institution("I27837315")
+        result = await paper.get_institution("I27837315")
 
         assert result["name"] == "University of Michigan"
         assert result["ror"] == "https://ror.org/00jmfr291"
@@ -159,7 +158,7 @@ class TestGetInstitutionShape:
             ),
         )
 
-        result = await server.get_institution("I999")
+        result = await paper.get_institution("I999")
 
         assert result["parent_institutions"] == ["https://openalex.org/I27837315"]
 
@@ -167,7 +166,7 @@ class TestGetInstitutionShape:
     async def test_a_sparse_record_nulls_rather_than_raises(self, monkeypatch):
         stub_async(monkeypatch, openalex, "get_institution", {"id": "https://openalex.org/I1"})
 
-        result = await server.get_institution("I1")
+        result = await paper.get_institution("I1")
 
         assert result["name"] is None
         assert result["city"] is None
@@ -180,8 +179,8 @@ class TestGetInstitutionShape:
             monkeypatch, openalex, "get_institution", {"id": "https://openalex.org/I1"}
         )
 
-        await server.get_institution("I1")
-        await server.get_institution("I1", force_refresh=True)
+        await paper.get_institution("I1")
+        await paper.get_institution("I1", force_refresh=True)
 
         assert [kw.get("force_refresh") for _, kw in calls] == [False, True]
 
@@ -194,7 +193,7 @@ class TestGetInstitutionShape:
             {"error": "No institution found for ID: I9", "not_found": True},
         )
 
-        result = await server.get_institution("I9")
+        result = await paper.get_institution("I9")
 
         assert "suggestion" in result
 
@@ -214,7 +213,7 @@ class TestGetPaperVersions:
     async def test_the_record_is_returned_with_its_count(self, monkeypatch):
         calls = stub_async(monkeypatch, arxiv, "get_versions", self._RECORD)
 
-        result = await server.get_paper_versions("arXiv:1706.03762v2")
+        result = await paper.get_paper_versions("arXiv:1706.03762v2")
 
         assert result == {
             "_source": "arxiv",
@@ -235,7 +234,7 @@ class TestGetPaperVersions:
         monkeypatch.setattr(arxiv, "get_versions", no_request)
         monkeypatch.setattr(biorxiv, "get_paper", no_request)
 
-        result = await server.get_paper_versions(identifier)
+        result = await paper.get_paper_versions(identifier)
 
         assert "Not an arXiv ID or bioRxiv/medRxiv DOI" in result["error"]
         assert "search_arxiv" in result["suggestion"]
@@ -252,7 +251,7 @@ class TestGetPaperVersions:
             {"error": "No paper found for arXiv ID: 2301.99999", "not_found": True},
         )
 
-        result = await server.get_paper_versions("2301.99999")
+        result = await paper.get_paper_versions("2301.99999")
 
         assert result["not_found"] is True
         assert result["suggestion"] == paper._METADATA_HINT_BY_SOURCE["arxiv"]
@@ -279,7 +278,7 @@ class TestGetPaperVersions:
 
         monkeypatch.setattr(arxiv, "get_versions", no_arxiv)
 
-        result = await server.get_paper_versions(
+        result = await paper.get_paper_versions(
             "https://www.biorxiv.org/content/10.1101/2024.01.01.573838v2", force_refresh=True
         )
 
@@ -307,7 +306,7 @@ class TestGetPaperVersions:
             lambda doi, **kw: {"doi": doi, "server": "biorxiv", "license": "cc_by"},
         )
 
-        result = await server.get_paper_versions("10.1101/2024.01.01.573838")
+        result = await paper.get_paper_versions("10.1101/2024.01.01.573838")
 
         assert result["versions"] == []
         assert result["version_count"] == 0
@@ -324,7 +323,7 @@ class TestGetPaperVersions:
             },
         )
 
-        result = await server.get_paper_versions("10.1101/2024.01.01.573838")
+        result = await paper.get_paper_versions("10.1101/2024.01.01.573838")
 
         assert result["retryable"] is True
         assert result["suggestion"] == paper._METADATA_HINT_BY_SOURCE["biorxiv"]
@@ -361,7 +360,7 @@ class TestGetPaperUpdates:
     async def test_a_retracted_paper_says_so(self, monkeypatch):
         _stub_work(monkeypatch, _RETRACTED_WORK)
 
-        result = await server.get_paper_updates("10.1016/S0140-6736(97)11096-0")
+        result = await paper.get_paper_updates("10.1016/S0140-6736(97)11096-0")
 
         assert result["retracted"] is True
         assert [u["type"] for u in result["updates"]] == ["correction", "retraction"]
@@ -370,7 +369,7 @@ class TestGetPaperUpdates:
     async def test_the_notice_carries_its_date_and_source(self, monkeypatch):
         _stub_work(monkeypatch, _RETRACTED_WORK)
 
-        retraction = (await server.get_paper_updates("10.1234/x"))["updates"][1]
+        retraction = (await paper.get_paper_updates("10.1234/x"))["updates"][1]
 
         assert retraction["doi"] == "10.1016/s0140-6736(10)60175-4"
         assert retraction["year"] == 2010
@@ -391,7 +390,7 @@ class TestGetPaperUpdates:
         """
         _stub_work(monkeypatch, {"updated-by": [{"DOI": "10.1234/n", "type": update_type}]})
 
-        assert (await server.get_paper_updates("10.1234/x"))["retracted"] is True
+        assert (await paper.get_paper_updates("10.1234/x"))["retracted"] is True
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize(
@@ -404,7 +403,7 @@ class TestGetPaperUpdates:
         """
         _stub_work(monkeypatch, {"updated-by": [{"DOI": "10.1234/n", "type": update_type}]})
 
-        result = await server.get_paper_updates("10.1234/x")
+        result = await paper.get_paper_updates("10.1234/x")
 
         assert result["retracted"] is False
         assert [u["type"] for u in result["updates"]] == [update_type]
@@ -414,7 +413,7 @@ class TestGetPaperUpdates:
         """Symmetric keys: a paginating agent never feature-detects."""
         _stub_work(monkeypatch, {"DOI": "10.1234/x"})
 
-        result = await server.get_paper_updates("10.1234/x")
+        result = await paper.get_paper_updates("10.1234/x")
 
         assert result["retracted"] is False
         assert result["updates"] == []
@@ -427,7 +426,7 @@ class TestGetPaperUpdates:
             {"relation": {"is-preprint-of": [{"id-type": "doi", "id": "10.1364/OE.572415"}]}},
         )
 
-        result = await server.get_paper_updates("10.1234/x")
+        result = await paper.get_paper_updates("10.1234/x")
 
         assert result["relations"] == {"is-preprint-of": ["10.1364/oe.572415"]}
 
@@ -436,7 +435,7 @@ class TestGetPaperUpdates:
         """So every spelling of one paper correlates to a single value."""
         _stub_work(monkeypatch, {"DOI": "10.1234/x"})
 
-        result = await server.get_paper_updates("https://doi.org/10.1234/X")
+        result = await paper.get_paper_updates("https://doi.org/10.1234/X")
 
         assert result["doi"] == "10.1234/x"
 
@@ -444,7 +443,7 @@ class TestGetPaperUpdates:
     async def test_a_non_doi_is_refused_without_a_request(self, monkeypatch):
         calls = _stub_work(monkeypatch, {"DOI": "10.1234/x"})
 
-        result = await server.get_paper_updates("2301.00001")
+        result = await paper.get_paper_updates("2301.00001")
 
         assert result["not_found"] is True
         assert "suggestion" in result
@@ -460,7 +459,7 @@ class TestGetPaperUpdates:
         )
         calls = _stub_work(monkeypatch, {"DOI": "10.1234/traded"})
 
-        result = await server.get_paper_updates("12345678")
+        result = await paper.get_paper_updates("12345678")
 
         assert [args[0] for args, _ in calls] == ["10.1234/traded"]
         assert result["doi"] == "10.1234/traded"
@@ -469,7 +468,7 @@ class TestGetPaperUpdates:
     async def test_a_provider_error_keeps_its_verdict_and_gains_a_hint(self, monkeypatch):
         _stub_work(monkeypatch, {"error": "No work found on Crossref", "not_found": True})
 
-        result = await server.get_paper_updates("10.1234/missing")
+        result = await paper.get_paper_updates("10.1234/missing")
 
         assert result["not_found"] is True
         assert "suggestion" in result
@@ -478,7 +477,7 @@ class TestGetPaperUpdates:
     async def test_force_refresh_passthrough(self, monkeypatch):
         calls = stub_async(monkeypatch, crossref, "get_work", lambda doi, **kw: {"DOI": doi})
 
-        await server.get_paper_updates("10.1234/x")
-        await server.get_paper_updates("10.1234/x", force_refresh=True)
+        await paper.get_paper_updates("10.1234/x")
+        await paper.get_paper_updates("10.1234/x", force_refresh=True)
 
         assert [kw.get("force_refresh") for _, kw in calls] == [False, True]

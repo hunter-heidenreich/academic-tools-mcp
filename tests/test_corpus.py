@@ -6,8 +6,9 @@ from pathlib import Path
 
 import pytest
 
-from academic_tools_mcp import corpus, papers, routing, server
+from academic_tools_mcp import corpus, papers, routing
 from academic_tools_mcp.store import cache, stems
+from academic_tools_mcp.tools import search
 from tests.helpers.conversion_fakes import seed_markdown
 
 # ---------------------------------------------------------------------------
@@ -615,7 +616,7 @@ class TestSearchCachedPapersTool:
             "1706.03762",
             "# Attention Is All You Need\n\nThe transformer model.\n",
         )
-        result = await server.search_cached_papers("transformer")
+        result = await search.search_cached_papers("transformer")
         assert result["query"] == "transformer"
         assert result["result_count"] == 1
         assert isinstance(result["results"], list)
@@ -623,7 +624,7 @@ class TestSearchCachedPapersTool:
 
     @pytest.mark.asyncio
     async def test_tool_empty_corpus(self, corpus_cache):
-        result = await server.search_cached_papers("anything")
+        result = await search.search_cached_papers("anything")
         assert result["result_count"] == 0
         assert result["results"] == []
 
@@ -632,11 +633,11 @@ class TestSearchCachedPapersTool:
         for i in range(3):
             seed_markdown("arxiv", f"230{i}.00001", "# T\n\ntransformer.\n")
 
-        one = await server.search_cached_papers("transformer", top_k=1)
+        one = await search.search_cached_papers("transformer", top_k=1)
         assert one["result_count"] == 1
 
         # At the engine's cap must pass; the Field bound is that constant.
-        many = await server.search_cached_papers("transformer", top_k=corpus.MAX_TOP_K)
+        many = await search.search_cached_papers("transformer", top_k=corpus.MAX_TOP_K)
         assert many["result_count"] == 3
 
     @pytest.mark.asyncio
@@ -652,7 +653,7 @@ class TestSearchCachedPapersTool:
 
         monkeypatch.setattr(corpus, "search", spy)
 
-        await server.search_cached_papers(
+        await search.search_cached_papers(
             "cafe", top_k=3, namespace="arxiv", normalize=True, force_refresh=True
         )
         assert seen == {
@@ -666,14 +667,14 @@ class TestSearchCachedPapersTool:
     async def test_normalize_folds_diacritics_on_both_sides(self, corpus_cache):
         seed_markdown("arxiv", "2301.00009", "# T\n\nGutiérrez method.\n")
 
-        assert (await server.search_cached_papers("Gutierrez"))["result_count"] == 0
-        folded = await server.search_cached_papers("Gutierrez", normalize=True)
+        assert (await search.search_cached_papers("Gutierrez"))["result_count"] == 0
+        folded = await search.search_cached_papers("Gutierrez", normalize=True)
         assert folded["result_count"] == 1
 
     @pytest.mark.asyncio
     async def test_the_top_k_bound_is_the_engine_constant(self):
         # Not a number transcribed at the boundary.
-        field = server.search_cached_papers.__annotations__["top_k"].__metadata__[0]
+        field = search.search_cached_papers.__annotations__["top_k"].__metadata__[0]
         assert field.metadata[1].le == corpus.MAX_TOP_K
 
     @pytest.mark.asyncio
@@ -688,7 +689,7 @@ class TestSearchCachedPapersTool:
             "my-paper",
             "# Manual\n\ntransformer model.\n",
         )
-        result = await server.search_cached_papers("transformer", namespace="manual")
+        result = await search.search_cached_papers("transformer", namespace="manual")
         assert result["result_count"] == 1
         assert result["results"][0]["namespace"] == "manual"
 

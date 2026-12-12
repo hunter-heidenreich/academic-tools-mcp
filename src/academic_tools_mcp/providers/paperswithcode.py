@@ -44,18 +44,6 @@ def _get_client() -> httpx.AsyncClient:
     return clients.get_client(NAMESPACE, headers=useragent.headers(), timeout=30.0)
 
 
-# Two documented per-IP allowances: the whole catalog, and a stricter one for list and
-# search endpoints. We take 90% of each as a sustained rate and never spend the bursts,
-# since the operator's browser shares the IP. Sequential, as upstream asks.
-_DOCUMENTED_CATALOG_PER_MINUTE = 120
-_DOCUMENTED_SEARCH_PER_MINUTE = 60
-_BUDGET_FRACTION = 0.9
-_MAX_CONCURRENT = 1
-_MIN_REQUEST_GAP = 60.0 / (_DOCUMENTED_CATALOG_PER_MINUTE * _BUDGET_FRACTION)
-_SEARCH_REQUEST_GAP = 60.0 / (_DOCUMENTED_SEARCH_PER_MINUTE * _BUDGET_FRACTION)
-# Small: at this gap, a caller queued behind two others already waits over a second.
-_MAX_PENDING = 3
-
 _single_flight = singleflight.SingleFlight()
 
 # Repository stars and linked code drift; leaderboards gain rows as results land.
@@ -75,9 +63,10 @@ MAX_REPOSITORIES = 50
 _throttle = Throttle(
     namespace=NAMESPACE,
     label=LABEL,
-    max_concurrent=_MAX_CONCURRENT,
-    min_gap_seconds=_MIN_REQUEST_GAP,
-    max_pending=_MAX_PENDING,
+    # 90% of documented per-IP 120 req/min catalog allowance; sequential as upstream asks.
+    max_concurrent=1,
+    min_gap_seconds=60.0 / (120 * 0.9),
+    max_pending=3,
     # No transparent retry: a retry spends the operator's shared allowance into the
     # cooldown a 429 just announced. The agent gets Retry-After instead.
     retry_attempts=1,
@@ -89,7 +78,8 @@ async def _throttled_get(url: str, **kwargs: Any) -> httpx.Response:
     return await _throttle.get(_get_client(), url, **kwargs)
 
 
-_search_gap = SubGap(_throttle, min_gap_seconds=_SEARCH_REQUEST_GAP)
+# 90% of documented per-IP 60 req/min list/search allowance.
+_search_gap = SubGap(_throttle, min_gap_seconds=60.0 / (60 * 0.9))
 
 
 async def _throttled_search_get(url: str, **kwargs: Any) -> httpx.Response:

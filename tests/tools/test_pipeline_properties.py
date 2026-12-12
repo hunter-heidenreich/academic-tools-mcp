@@ -28,7 +28,7 @@ from typing import Any
 import pytest
 from hypothesis import HealthCheck, given, settings, strategies as st
 
-from academic_tools_mcp import openaccess, papers, routing, server
+from academic_tools_mcp import openaccess, papers, routing
 from academic_tools_mcp.providers import acl, arxiv, biorxiv
 from academic_tools_mcp.store import cache, stems
 from academic_tools_mcp.tools import pipeline
@@ -121,10 +121,10 @@ def test_no_pipeline_response_carries_a_cache_path(
     monkeypatch.setattr(papers, "convert_pdf", _convert)
 
     responses = [
-        asyncio.run(server.download_pdf(identifier)),
-        asyncio.run(server.convert_paper(identifier)),
-        asyncio.run(server.get_paper_sections(identifier)),
-        asyncio.run(server.get_paper_section(identifier, "0")),
+        asyncio.run(pipeline.download_pdf(identifier)),
+        asyncio.run(pipeline.convert_paper(identifier)),
+        asyncio.run(pipeline.get_paper_sections(identifier)),
+        asyncio.run(pipeline.get_paper_section(identifier, "0")),
     ]
 
     root = str(cache.CACHE_ROOT)
@@ -176,7 +176,7 @@ def test_the_cascade_fires_exactly_when_replaceable_bytes_landed(
     _serve_download(monkeypatch, payload)
 
     result = asyncio.run(
-        server.download_pdf(identifier, force_refresh=force_refresh, allow_oa_url=True)
+        pipeline.download_pdf(identifier, force_refresh=force_refresh, allow_oa_url=True)
     )
 
     should_cascade = not errored and cached is False and (force_refresh or mode != "imported")
@@ -208,7 +208,7 @@ def test_every_download_error_carries_a_suggestion(
     """
     _serve_download(monkeypatch, {**payload, "error": "upstream said no"})
 
-    result = asyncio.run(server.download_pdf(doi, allow_oa_url=True))
+    result = asyncio.run(pipeline.download_pdf(doi, allow_oa_url=True))
 
     assert "suggestion" in result
     if "suggestion" in payload:
@@ -255,7 +255,7 @@ def test_every_conversion_error_carries_a_suggestion(
 
     monkeypatch.setattr(papers, "convert_pdf", _convert)
 
-    result = asyncio.run(server.convert_paper(identifier, mode=mode))
+    result = asyncio.run(pipeline.convert_paper(identifier, mode=mode))
     suggestion = result["suggestion"]
 
     if "suggestion" in payload:
@@ -287,7 +287,7 @@ def test_a_section_key_is_an_index_exactly_when_python_reads_it_as_one(
     target = routing.resolve_target("key-dispatch")
     _seed_markdown(target["namespace"], target["canonical"], "## Alpha\n\nbody\n")
 
-    result = asyncio.run(server.get_paper_section("key-dispatch", section))
+    result = asyncio.run(pipeline.get_paper_section("key-dispatch", section))
 
     try:
         index = int(section)
@@ -328,7 +328,7 @@ def test_paging_a_section_reproduces_it_exactly(
     steps = 0
     while True:
         result = asyncio.run(
-            server.get_paper_section("pager-prop", "A", offset=offset, max_chars=max_chars)
+            pipeline.get_paper_section("pager-prop", "A", offset=offset, max_chars=max_chars)
         )
         assert result["chars_returned"] <= max_chars
         walked += result["content"]
@@ -362,7 +362,7 @@ def test_import_routes_on_the_lowercased_suffix(
     source = tmp_path / f"paper{suffix}"
     source.write_text("## A\n\nbody\n", encoding="utf-8")
 
-    result = asyncio.run(server.import_paper(str(source), identifier))
+    result = asyncio.run(pipeline.import_paper(str(source), identifier))
     lowered = Path(source.name).suffix.lower()
 
     if lowered == ".pdf":

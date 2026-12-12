@@ -6,8 +6,8 @@ Crossref row formatters, and the partial-failure envelope.
 
 import pytest
 
-from academic_tools_mcp import server
 from academic_tools_mcp.providers import acl, crossref, openalex, opencitations
+from academic_tools_mcp.tools import graph
 from tests.helpers.provider_fakes import stub_async, stub_async_fail
 
 
@@ -54,7 +54,7 @@ class TestReferencesAutoSource:
             {"references": [{"doi": "10.2/a"}], "count": 1},
         )
 
-        result = await server.get_paper_references("10.1234/x", source="auto")
+        result = await graph.get_paper_references("10.1234/x", source="auto")
         assert result["_source"] == "opencitations"
         assert result["total"] == 1
 
@@ -64,7 +64,7 @@ class TestReferencesAutoSource:
         stub_async(monkeypatch, crossref, "get_work", {"error": "Crossref says no"})
         stub_async(monkeypatch, opencitations, "get_references", {"error": "OpenCitations says no"})
 
-        result = await server.get_paper_references("10.1234/x", source="auto")
+        result = await graph.get_paper_references("10.1234/x", source="auto")
         assert "error" in result
         assert result["sources"]["crossref"]["error"] == "Crossref says no"
         assert result["sources"]["opencitations"]["error"] == "OpenCitations says no"
@@ -81,7 +81,7 @@ class TestReferencesAutoSource:
             {"references": [{"doi": f"10.2/{i}"} for i in range(50)], "count": 50},
         )
 
-        result = await server.get_paper_references(
+        result = await graph.get_paper_references(
             "10.1234/x", source="opencitations", page=2, page_size=10
         )
         assert result["_source"] == "opencitations"
@@ -101,7 +101,7 @@ class TestReferencesAutoSource:
             {"error": "No references found on OpenCitations", "not_found": True},
         )
 
-        result = await server.get_paper_references("10.1234/x", source="opencitations")
+        result = await graph.get_paper_references("10.1234/x", source="opencitations")
 
         assert result["not_found"] is True
         assert "suggestion" in result
@@ -122,7 +122,7 @@ class TestReferencesAutoSource:
         )
         stub_async(monkeypatch, opencitations, "get_references", {"references": [], "count": 0})
 
-        result = await server.get_paper_references("10.1234/x", source="auto")
+        result = await graph.get_paper_references("10.1234/x", source="auto")
         assert result["_source"] == "opencitations"
         assert result["total"] == 0
         assert result["partial_failure"]["source"] == "crossref"
@@ -143,7 +143,7 @@ class TestReferencesAutoSource:
         )
         stub_async(monkeypatch, opencitations, "get_references", {"error": "OpenCitations says no"})
 
-        result = await server.get_paper_references("10.1234/x", source="auto")
+        result = await graph.get_paper_references("10.1234/x", source="auto")
         assert "error" in result
         assert result["sources"]["crossref"]["error"] == "Transient: Crossref 503"
         assert result["sources"]["crossref"]["retryable"] is True
@@ -169,7 +169,7 @@ class TestReferencesAutoSource:
         monkeypatch.setattr(crossref, "get_work", fake_cr)
         monkeypatch.setattr(opencitations, "get_references", fake_oc)
 
-        result = await server.get_paper_references("10.1234/x", source="auto", page=2)
+        result = await graph.get_paper_references("10.1234/x", source="auto", page=2)
         assert "error" in result
         assert "_source" in result["suggestion"]
         assert called is False, "page>1 auto must not survey either provider"
@@ -212,10 +212,10 @@ class TestGraphToolsRejectNonDois:
     @pytest.mark.asyncio
     async def test_every_graph_tool_rejects(self, identifier):
         for call in (
-            server.get_paper_references_count(identifier),
-            server.get_paper_references(identifier),
-            server.get_paper_citations_count(identifier),
-            server.get_paper_citations(identifier),
+            graph.get_paper_references_count(identifier),
+            graph.get_paper_references(identifier),
+            graph.get_paper_citations_count(identifier),
+            graph.get_paper_citations(identifier),
         ):
             result = await call
             assert "error" in result
@@ -229,7 +229,7 @@ class TestGraphToolsRejectNonDois:
         stub_async(monkeypatch, opencitations, "get_citations", {"count": 7})
         _stub_openalex_work(monkeypatch)
 
-        result = await server.get_paper_citations_count("https://doi.org/10.1234/x")
+        result = await graph.get_paper_citations_count("https://doi.org/10.1234/x")
         assert result["count"] == 7
 
 
@@ -264,7 +264,7 @@ class TestGraphToolsAcceptPmids:
         monkeypatch.setattr(opencitations, "get_citations", fake_oc)
         _stub_openalex_work(monkeypatch)
 
-        result = await server.get_paper_citations_count(spelling)
+        result = await graph.get_paper_citations_count(spelling)
 
         assert result["count"] == 7
         # Canonical, not the spelling passed — the cross-tool echo contract.
@@ -287,7 +287,7 @@ class TestGraphToolsAcceptPmids:
             "a PMID that did not resolve must not reach a provider",
         )
 
-        result = await server.get_paper_citations_count("pmid:99999999")
+        result = await graph.get_paper_citations_count("pmid:99999999")
 
         assert result["not_found"] is True
         assert "suggestion" in result
@@ -316,7 +316,7 @@ class TestReferencesCount:
             {"references": [{"doi": "10.2/a"}], "count": 1},
         )
 
-        result = await server.get_paper_references_count("10.1234/x")
+        result = await graph.get_paper_references_count("10.1234/x")
 
         assert result["doi"] == "10.1234/x"
         assert result["sources"]["crossref"] == {"count": 2}
@@ -330,7 +330,7 @@ class TestReferencesCount:
         stub_async(monkeypatch, crossref, "get_work", {"DOI": "10.1234/x"})
         stub_async(monkeypatch, opencitations, "get_references", {"references": [], "count": 0})
 
-        result = await server.get_paper_references_count("10.1234/x")
+        result = await graph.get_paper_references_count("10.1234/x")
 
         assert result["sources"]["crossref"] == {"count": 0}
         assert result["sources"]["opencitations"] == {"count": 0}
@@ -348,7 +348,7 @@ class TestReferencesCount:
             {"references": [{"doi": "10.2/a"}], "count": 1},
         )
 
-        result = await server.get_paper_references_count("10.1234/x")
+        result = await graph.get_paper_references_count("10.1234/x")
 
         assert result["sources"]["opencitations"] == {"count": 1}
         assert result["sources"]["crossref"]["retryable"] is True
@@ -379,7 +379,7 @@ class TestReferencesCount:
             {"error": "No references found", "not_found": True},
         )
 
-        result = await server.get_paper_references_count("10.1234/x")
+        result = await graph.get_paper_references_count("10.1234/x")
 
         cr = result["sources"]["crossref"]
         assert cr["backpressure"] is True
@@ -395,7 +395,7 @@ class TestReferencesCount:
         stub_async(monkeypatch, crossref, "get_work", {"error": "Crossref down"})
         stub_async(monkeypatch, opencitations, "get_references", {"error": "OpenCitations down"})
 
-        result = await server.get_paper_references_count("10.1234/x")
+        result = await graph.get_paper_references_count("10.1234/x")
 
         assert "error" not in result
         assert result["sources"]["crossref"]["error"] == "Crossref down"
@@ -416,7 +416,7 @@ class TestReferencesCount:
         monkeypatch.setattr(crossref, "get_work", fake_cr)
         monkeypatch.setattr(opencitations, "get_references", fake_oc)
 
-        await server.get_paper_references_count("10.1234/x", force_refresh=True)
+        await graph.get_paper_references_count("10.1234/x", force_refresh=True)
 
         assert seen == {"crossref": True, "opencitations": True}
 
@@ -434,13 +434,13 @@ class TestGraphPagination:
 
         stub_async(monkeypatch, opencitations, "get_references", TestGraphPagination._refs(25))
 
-        first = await server.get_paper_references(
+        first = await graph.get_paper_references(
             "10.1234/x", source="opencitations", page=1, page_size=10
         )
-        second = await server.get_paper_references(
+        second = await graph.get_paper_references(
             "10.1234/x", source="opencitations", page=2, page_size=10
         )
-        third = await server.get_paper_references(
+        third = await graph.get_paper_references(
             "10.1234/x", source="opencitations", page=3, page_size=10
         )
 
@@ -458,7 +458,7 @@ class TestGraphPagination:
 
         stub_async(monkeypatch, opencitations, "get_references", TestGraphPagination._refs(3))
 
-        result = await server.get_paper_references(
+        result = await graph.get_paper_references(
             "10.1234/x", source="opencitations", page=9, page_size=20
         )
 
@@ -473,7 +473,7 @@ class TestGraphPagination:
 
         stub_async(monkeypatch, opencitations, "get_references", TestGraphPagination._refs(60))
 
-        result = await server.get_paper_references(
+        result = await graph.get_paper_references(
             "10.1234/x", source="opencitations", page=1, page_size=page_size
         )
 
@@ -490,7 +490,7 @@ class TestGraphPagination:
             {"citations": [{"doi": f"10.3/{i}"} for i in range(7)], "count": 7},
         )
 
-        result = await server.get_paper_citations("10.1234/x", page=2, page_size=5)
+        result = await graph.get_paper_citations("10.1234/x", page=2, page_size=5)
 
         assert result["citations"] == [{"doi": "10.3/5"}, {"doi": "10.3/6"}]
         assert result["has_more"] is False
@@ -572,7 +572,7 @@ class TestCrossrefReferenceRowsAreTypeChecked:
             monkeypatch, crossref, "get_work", {"reference": ["10.1/x", None, 7, {"DOI": "10.1/a"}]}
         )
 
-        result = await server.get_paper_references("10.1234/x", source="crossref")
+        result = await graph.get_paper_references("10.1234/x", source="crossref")
 
         assert result["references"] == [{"doi": "10.1/a"}]
 
@@ -584,8 +584,8 @@ class TestCrossrefReferenceRowsAreTypeChecked:
         stub_async(monkeypatch, crossref, "get_work", {"reference": ["10.1/x", {"DOI": "10.1/a"}]})
         stub_async(monkeypatch, opencitations, "get_references", {"error": "OpenCitations down"})
 
-        survey = await server.get_paper_references_count("10.1234/x")
-        page = await server.get_paper_references("10.1234/x", source="crossref")
+        survey = await graph.get_paper_references_count("10.1234/x")
+        page = await graph.get_paper_references("10.1234/x", source="crossref")
 
         assert survey["sources"]["crossref"]["count"] == page["total"] == 1
 
@@ -594,7 +594,7 @@ class TestCrossrefReferenceRowsAreTypeChecked:
 
         stub_async(monkeypatch, crossref, "get_work", {"reference": "10.1/x"})
 
-        result = await server.get_paper_references("10.1234/x", source="crossref")
+        result = await graph.get_paper_references("10.1234/x", source="crossref")
 
         assert result["total"] == 0
         assert result["references"] == []
@@ -633,10 +633,10 @@ class TestGraphEchoesACanonicalDoi:
     @pytest.mark.asyncio
     async def test_every_spelling_echoes_one_value(self, spelling):
         for call in (
-            server.get_paper_references_count(spelling),
-            server.get_paper_references(spelling),
-            server.get_paper_citations_count(spelling),
-            server.get_paper_citations(spelling),
+            graph.get_paper_references_count(spelling),
+            graph.get_paper_references(spelling),
+            graph.get_paper_citations_count(spelling),
+            graph.get_paper_citations(spelling),
         ):
             assert (await call)["doi"] == "10.1234/x"
 
@@ -647,7 +647,7 @@ class TestGraphErrorsCarryAVerdict:
 
     @pytest.mark.asyncio
     async def test_auto_past_page_one_is_not_retryable(self):
-        result = await server.get_paper_references("10.1234/x", source="auto", page=2)
+        result = await graph.get_paper_references("10.1234/x", source="auto", page=2)
 
         assert result["retryable"] is False, "re-issuing the identical call can never help"
 
@@ -662,7 +662,7 @@ class TestGraphErrorsCarryAVerdict:
             {"error": "No references found", "not_found": True},
         )
 
-        result = await server.get_paper_references("10.1234/x", source="auto")
+        result = await graph.get_paper_references("10.1234/x", source="auto")
 
         assert result["retryable"] is True
 
@@ -674,7 +674,7 @@ class TestGraphErrorsCarryAVerdict:
             monkeypatch, opencitations, "get_references", {"error": "No record", "not_found": True}
         )
 
-        result = await server.get_paper_references("10.1234/x", source="auto")
+        result = await graph.get_paper_references("10.1234/x", source="auto")
 
         assert result["retryable"] is False
 
@@ -698,7 +698,7 @@ class TestGraphForceRefreshThreading:
         monkeypatch.setattr(crossref, "get_work", fake_cr)
         monkeypatch.setattr(opencitations, "get_references", fake_oc)
 
-        await server.get_paper_references("10.1234/x", force_refresh=True)
+        await graph.get_paper_references("10.1234/x", force_refresh=True)
 
         assert seen == {"crossref": True, "opencitations": True}
 
@@ -718,7 +718,7 @@ class TestGraphForceRefreshThreading:
         monkeypatch.setattr(crossref, "get_work", fake_cr)
         monkeypatch.setattr(opencitations, "get_references", fake_oc)
 
-        await server.get_paper_references("10.1234/x", source=source, force_refresh=True)
+        await graph.get_paper_references("10.1234/x", source=source, force_refresh=True)
 
         assert seen == {source: True}
 
@@ -737,8 +737,8 @@ class TestGraphForceRefreshThreading:
         monkeypatch.setattr(opencitations, "get_citations", fake_oc)
         monkeypatch.setattr(openalex, "get_work", fake_oa)
 
-        await server.get_paper_citations_count("10.1234/x", force_refresh=True)
-        await server.get_paper_citations("10.1234/x", force_refresh=True)
+        await graph.get_paper_citations_count("10.1234/x", force_refresh=True)
+        await graph.get_paper_citations("10.1234/x", force_refresh=True)
 
         # The count tool surveys both; the page tool reads OpenCitations alone.
         assert sorted(seen) == [
@@ -762,7 +762,7 @@ class TestGraphSingleSourceErrors:
             {"error": "No work found on Crossref", "not_found": True},
         )
 
-        result = await server.get_paper_references("10.1234/x", source="crossref")
+        result = await graph.get_paper_references("10.1234/x", source="crossref")
 
         assert result["not_found"] is True
         assert "search_crossref_by_title" in result["suggestion"]
@@ -786,7 +786,7 @@ class TestGraphSingleSourceErrors:
         )
         _stub_openalex_work(monkeypatch, {"id": "W1", "cited_by_count": 42})
 
-        result = await server.get_paper_citations_count("10.1234/x")
+        result = await graph.get_paper_citations_count("10.1234/x")
 
         assert result["sources"]["opencitations"]["retryable"] is True
         assert result["sources"]["openalex"] == {"count": 42}
@@ -804,7 +804,7 @@ class TestGraphSingleSourceErrors:
         )
         _stub_openalex_work(monkeypatch)
 
-        result = await server.get_paper_citations_count("10.1234/x")
+        result = await graph.get_paper_citations_count("10.1234/x")
 
         assert result["sources"]["opencitations"]["suggestion"] == "Do this instead."
 
@@ -825,7 +825,7 @@ class TestPartialFailureBothDirections:
             {"error": "OpenCitations 503", "retryable": True},
         )
 
-        result = await server.get_paper_references("10.1234/x")
+        result = await graph.get_paper_references("10.1234/x")
 
         assert result["_source"] == "crossref"
         assert result["partial_failure"] == {
@@ -840,7 +840,7 @@ class TestPartialFailureBothDirections:
         stub_async(monkeypatch, crossref, "get_work", {"reference": [{"DOI": "10.1/a"}]})
         stub_async(monkeypatch, opencitations, "get_references", {"references": [], "count": 0})
 
-        result = await server.get_paper_references("10.1234/x")
+        result = await graph.get_paper_references("10.1234/x")
 
         assert "partial_failure" not in result
 
@@ -882,7 +882,7 @@ class TestHysteresisBoundary:
     async def test_the_margin_decides(self, monkeypatch, cr_count, oc_count, expected):
         self._stub(monkeypatch, cr_count, oc_count)
 
-        result = await server.get_paper_references("10.1234/x")
+        result = await graph.get_paper_references("10.1234/x")
 
         assert result["_source"] == expected
 
@@ -907,7 +907,7 @@ class TestCitationsDispatch:
             {"citations": [{"doi": "10.x/a"}], "count": 1},
         )
 
-        result = await server.get_paper_citations("10.1234/x")
+        result = await graph.get_paper_citations("10.1234/x")
         assert result["_source"] == "opencitations"
         assert result["total"] == 1
 
@@ -915,7 +915,7 @@ class TestCitationsDispatch:
     async def test_source_parameter_defaults_to_opencitations(self):
         import inspect
 
-        params = inspect.signature(server.get_paper_citations).parameters
+        params = inspect.signature(graph.get_paper_citations).parameters
         assert params["source"].default == "opencitations"
         assert params["sort"].default == "cited_by_count"
 
@@ -932,7 +932,7 @@ class TestCitationsDispatch:
             {"error": "OpenCitations is unreachable", "retryable": True},
         )
 
-        result = await server.get_paper_citations("10.1234/x")
+        result = await graph.get_paper_citations("10.1234/x")
 
         assert result["retryable"] is True
         assert "suggestion" in result
@@ -946,7 +946,7 @@ class TestCitationsDispatch:
         stub_async(monkeypatch, opencitations, "get_citations", {"citations": []})
         _stub_openalex_work(monkeypatch)
 
-        result = await server.get_paper_citations_count("10.1234/x")
+        result = await graph.get_paper_citations_count("10.1234/x")
         assert result["count"] == 0
 
 
@@ -1066,7 +1066,7 @@ class TestCitationsCountSurvey:
             oa={"id": "W1", "cited_by_count": 84352},
         )
 
-        result = await server.get_paper_citations_count("10.1234/x")
+        result = await graph.get_paper_citations_count("10.1234/x")
 
         assert result["sources"] == {
             "opencitations": {"count": 0},
@@ -1084,7 +1084,7 @@ class TestCitationsCountSurvey:
             oa={"id": "W1", "cited_by_count": 84352},
         )
 
-        result = await server.get_paper_citations_count("10.1234/x")
+        result = await graph.get_paper_citations_count("10.1234/x")
 
         assert result["count"] == 3
 
@@ -1094,7 +1094,7 @@ class TestCitationsCountSurvey:
             "get_citations",
             {"citations": [{"doi": f"10.9/{i}"} for i in range(3)], "count": 3},
         )
-        page = await server.get_paper_citations("10.1234/x")
+        page = await graph.get_paper_citations("10.1234/x")
 
         assert page["total"] == result["count"]
 
@@ -1106,7 +1106,7 @@ class TestCitationsCountSurvey:
             oa={"error": "No work found", "not_found": True},
         )
 
-        result = await server.get_paper_citations_count("10.1234/x")
+        result = await graph.get_paper_citations_count("10.1234/x")
 
         assert result["count"] == 5
         assert result["sources"]["openalex"]["not_found"] is True
@@ -1122,7 +1122,7 @@ class TestCitationsCountSurvey:
             oa={"id": "W1", "cited_by_count": value},
         )
 
-        result = await server.get_paper_citations_count("10.1234/x")
+        result = await graph.get_paper_citations_count("10.1234/x")
 
         assert result["sources"]["openalex"] == {"count": None}
 
@@ -1135,7 +1135,7 @@ class TestCitationsCountSurvey:
             oa={"error": "OpenAlex 503", "retryable": True},
         )
 
-        result = await server.get_paper_citations_count("10.1234/x")
+        result = await graph.get_paper_citations_count("10.1234/x")
 
         assert result["count"] is None
         assert result["sources"]["opencitations"]["retryable"] is True
@@ -1146,7 +1146,7 @@ class TestCitationsCountSurvey:
         """OpenAlex can now page citing works alongside OpenCitations."""
         import inspect
 
-        params = inspect.signature(server.get_paper_citations).parameters
+        params = inspect.signature(graph.get_paper_citations).parameters
         assert "source" in params
         assert "sort" in params
 
@@ -1172,7 +1172,7 @@ class TestGraphToolsAcceptAnthologyIds:
         monkeypatch.setattr(opencitations, "get_citations", fake_oc)
         _stub_openalex_work(monkeypatch)
 
-        result = await server.get_paper_citations_count("https://aclanthology.org/P16-1160/")
+        result = await graph.get_paper_citations_count("https://aclanthology.org/P16-1160/")
 
         assert result["doi"] == "10.18653/v1/p16-1160"
         assert seen == ["10.18653/v1/p16-1160"]
@@ -1182,7 +1182,7 @@ class TestGraphToolsAcceptAnthologyIds:
 
         stub_async(monkeypatch, acl, "get_paper", {"anthology_id": "W04-1013", "doi": None})
 
-        result = await server.get_paper_citations_count("W04-1013")
+        result = await graph.get_paper_citations_count("W04-1013")
 
         assert result["not_found"] is True
         assert "W04-1013 has no DOI" in result["error"]
@@ -1195,7 +1195,7 @@ class TestGraphToolsAcceptAnthologyIds:
             monkeypatch, acl, "get_paper", {"error": "ACL Anthology: timeout", "retryable": True}
         )
 
-        result = await server.get_paper_citations_count("W04-1013")
+        result = await graph.get_paper_citations_count("W04-1013")
 
         assert result["retryable"] is True
         assert "not_found" not in result
@@ -1211,7 +1211,7 @@ class TestGraphToolsAcceptAnthologyIds:
             {"error": "No ACL Anthology paper: W04-9999", "not_found": True},
         )
 
-        result = await server.get_paper_citations_count("W04-9999")
+        result = await graph.get_paper_citations_count("W04-9999")
 
         assert result["not_found"] is True
         assert "Retry" not in result["suggestion"]
@@ -1264,7 +1264,7 @@ class TestCountEndpointFallback:
         )
         self._stub_crossref(monkeypatch)
 
-        result = await server.get_paper_references_count("10.1234/x")
+        result = await graph.get_paper_references_count("10.1234/x")
 
         assert result["sources"]["opencitations"] == {"count": 68421, "pageable": False}
         assert seen == ["edges", "tally"]
@@ -1279,7 +1279,7 @@ class TestCountEndpointFallback:
         )
         _stub_openalex_work(monkeypatch, {"id": "W1", "cited_by_count": 70000})
 
-        result = await server.get_paper_citations_count("10.1234/x")
+        result = await graph.get_paper_citations_count("10.1234/x")
 
         assert result["sources"]["opencitations"] == {"count": 68421, "pageable": False}
         # Still OpenCitations' own number, which is what `count` is documented to be.
@@ -1298,7 +1298,7 @@ class TestCountEndpointFallback:
         )
         _stub_openalex_work(monkeypatch)
 
-        result = await server.get_paper_citations_count("10.1234/x")
+        result = await graph.get_paper_citations_count("10.1234/x")
 
         assert result["sources"]["opencitations"] == {"count": 3}
         assert "pageable" not in result["sources"]["opencitations"]
@@ -1320,7 +1320,7 @@ class TestCountEndpointFallback:
         seen = self._stub(monkeypatch, edges=edges, tally={"count": 5}, direction="citations")
         _stub_openalex_work(monkeypatch)
 
-        result = await server.get_paper_citations_count("10.1234/x")
+        result = await graph.get_paper_citations_count("10.1234/x")
 
         assert seen == ["edges"]
         assert result["sources"]["opencitations"]["error"] == edges["error"]
@@ -1339,7 +1339,7 @@ class TestCountEndpointFallback:
         )
         _stub_openalex_work(monkeypatch)
 
-        result = await server.get_paper_citations_count("10.1234/x")
+        result = await graph.get_paper_citations_count("10.1234/x")
 
         row = result["sources"]["opencitations"]
         assert row["error"] == "OpenCitations 504"
@@ -1361,7 +1361,7 @@ class TestCountEndpointFallback:
         monkeypatch.setattr(opencitations, "get_citation_count", fake_tally)
         _stub_openalex_work(monkeypatch)
 
-        await server.get_paper_citations_count("10.1234/x", force_refresh=True)
+        await graph.get_paper_citations_count("10.1234/x", force_refresh=True)
 
         assert seen == {"tally": True}
 
@@ -1375,7 +1375,7 @@ class TestCountEndpointFallback:
             direction="citations",
         )
 
-        result = await server.get_paper_citations("10.1234/x")
+        result = await graph.get_paper_citations("10.1234/x")
 
         assert seen == ["edges"]
         assert result["retryable"] is True
@@ -1401,7 +1401,7 @@ class TestGraphToolsAcceptWorkIds:
         )
         monkeypatch.setattr(opencitations, "get_citations", fake_oc)
 
-        result = await server.get_paper_citations("openalex:W4312223440")
+        result = await graph.get_paper_citations("openalex:W4312223440")
 
         assert seen == ["10.1234/x"]
         assert result["doi"] == "10.1234/x"
@@ -1417,7 +1417,7 @@ class TestGraphToolsAcceptWorkIds:
         )
         stub_async_fail(monkeypatch, opencitations, "get_citations", "must not reach OpenCitations")
 
-        result = await server.get_paper_citations("W4312223440")
+        result = await graph.get_paper_citations("W4312223440")
 
         assert result["not_found"] is True
 
@@ -1452,7 +1452,7 @@ class TestOpenAlexCitationsPaging:
 
         monkeypatch.setattr(openalex, "get_citing_works", fake_citing)
 
-        result = await server.get_paper_citations(
+        result = await graph.get_paper_citations(
             "10.1234/x", source="openalex", page=2, page_size=10, sort="publication_date"
         )
 
@@ -1492,7 +1492,7 @@ class TestOpenAlexCitationsPaging:
         )
         monkeypatch.setattr(openalex, "get_citing_works", fake_citing)
 
-        result = await server.get_paper_citations("W4312223440", source="openalex")
+        result = await graph.get_paper_citations("W4312223440", source="openalex")
         assert result["_source"] == "openalex"
         assert result["doi"] == "w4312223440"
         assert result["has_more"] is False
@@ -1508,5 +1508,5 @@ class TestOpenAlexCitationsPaging:
             {"error": "OpenCitations 504", "retryable": True},
         )
 
-        result = await server.get_paper_citations("10.1234/x")
+        result = await graph.get_paper_citations("10.1234/x")
         assert "source='openalex'" in result["suggestion"]

@@ -10,11 +10,11 @@ from pathlib import Path
 
 import pytest
 
-from academic_tools_mcp import app, imports, routing, server
+from academic_tools_mcp import app, imports, routing
 from academic_tools_mcp.net import clients
 from academic_tools_mcp.providers import acl, openalex
 from academic_tools_mcp.store import cache, stems
-from academic_tools_mcp.tools import formatting
+from academic_tools_mcp.tools import formatting, paper
 from tests.helpers.provider_fakes import make_acl_record, make_openalex_work, stub_async
 
 
@@ -84,7 +84,7 @@ class TestOpenalexArxivId:
             ),
         )
 
-        result = await server.get_paper_metadata("10.5555/3295222.3295349")
+        result = await paper.get_paper_metadata("10.5555/3295222.3295349")
 
         assert result["arxiv_id"] == "1706.03762"
 

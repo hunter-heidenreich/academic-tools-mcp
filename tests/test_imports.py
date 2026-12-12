@@ -249,12 +249,12 @@ class TestImportMarkdown:
 
         import uuid
 
-        from academic_tools_mcp import server
+        from academic_tools_mcp.tools import pipeline
 
         ident = f"headingless-{uuid.uuid4().hex[:8]}"
         assert "error" not in imports.import_markdown(str(md), ident)
 
-        result = await server.get_paper_sections(ident)
+        result = await pipeline.get_paper_sections(ident)
 
         assert result["sections_detected"] is False
         assert "sections_note" in result
@@ -514,7 +514,8 @@ class TestImportPaperToolDoesNotBlockTheLoop:
         import asyncio
         import time
 
-        from academic_tools_mcp import imports, server
+        from academic_tools_mcp import imports
+        from academic_tools_mcp.tools import pipeline
 
         pdf = tmp_path / "slow.pdf"
         pdf.write_bytes(b"%PDF-1.4 payload")
@@ -544,7 +545,7 @@ class TestImportPaperToolDoesNotBlockTheLoop:
 
         beat = asyncio.create_task(heartbeat())
         await asyncio.sleep(0.02)  # let it establish a baseline cadence
-        assert "error" not in await server.import_paper(str(pdf), "10.1234/slow-import")
+        assert "error" not in await pipeline.import_paper(str(pdf), "10.1234/slow-import")
         stop = True
         await beat
 
@@ -563,7 +564,8 @@ class TestImportPaperToolDoesNotBlockTheLoop:
     async def test_import_holds_the_sections_lock(self, tmp_path, filename, payload, ident):
         import asyncio
 
-        from academic_tools_mcp import papers, server
+        from academic_tools_mcp import papers
+        from academic_tools_mcp.tools import pipeline
 
         src = tmp_path / filename
         src.write_bytes(payload)
@@ -571,7 +573,7 @@ class TestImportPaperToolDoesNotBlockTheLoop:
 
         lock = papers.sections_lock(target["namespace"], target["canonical"])
         await lock.acquire()
-        task = asyncio.create_task(server.import_paper(str(src), ident))
+        task = asyncio.create_task(pipeline.import_paper(str(src), ident))
         try:
             await asyncio.sleep(0.05)
             assert not task.done(), "import_paper proceeded without the sections lock"
@@ -583,7 +585,7 @@ class TestImportPaperToolDoesNotBlockTheLoop:
 class TestImportPaperTool:
     @pytest.mark.asyncio
     async def test_force_refresh_replaces_and_cascades(self, tmp_path):
-        from academic_tools_mcp import server
+        from academic_tools_mcp.tools import pipeline
 
         v1 = tmp_path / "v1.pdf"
         v1.write_bytes(b"%PDF-1.4 ONE")
@@ -591,19 +593,19 @@ class TestImportPaperTool:
         v2.write_bytes(b"%PDF-1.4 TWO is longer")
         ident = "10.1234/tool-force-refresh"
 
-        first = await server.import_paper(str(v1), ident)
+        first = await pipeline.import_paper(str(v1), ident)
         assert first["cached"] is False
         # Tool boundary strips on-disk paths.
         assert "path" not in first
 
-        refreshed = await server.import_paper(str(v2), ident, force_refresh=True)
+        refreshed = await pipeline.import_paper(str(v2), ident, force_refresh=True)
         assert refreshed["cached"] is False
         assert refreshed["cascaded_invalidated"] == ["markdown", "sections"]
         assert routing.resolve_target(ident)["pdf_path"].read_bytes() == b"%PDF-1.4 TWO is longer"
 
     @pytest.mark.asyncio
     async def test_markdown_force_refresh_slims_to_section_count(self, tmp_path):
-        from academic_tools_mcp import server
+        from academic_tools_mcp.tools import pipeline
 
         md1 = tmp_path / "v1.md"
         md1.write_text("## A\n\nx.", encoding="utf-8")
@@ -611,8 +613,8 @@ class TestImportPaperTool:
         md2.write_text("## A\n\nx.\n\n## B\n\ny.", encoding="utf-8")
         ident = "10.1234/tool-md-refresh"
 
-        await server.import_paper(str(md1), ident)
-        result = await server.import_paper(str(md2), ident, force_refresh=True)
+        await pipeline.import_paper(str(md1), ident)
+        result = await pipeline.import_paper(str(md2), ident, force_refresh=True)
         assert result["cached"] is False
         assert result["section_count"] == 2
         assert "sections" not in result

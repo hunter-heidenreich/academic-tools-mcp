@@ -31,10 +31,10 @@ from typing import Any
 import pytest
 from hypothesis import HealthCheck, given, settings, strategies as st
 
-from academic_tools_mcp import corpus, routing, server
+from academic_tools_mcp import corpus, routing
 from academic_tools_mcp.providers import arxiv, crossref, openalex, wikipedia
 from academic_tools_mcp.store import stems
-from academic_tools_mcp.tools import search
+from academic_tools_mcp.tools import search, wikipedia as wiki_tools
 from tests.helpers.strategies import json_values
 from tests.test_corpus_properties import identifiers
 
@@ -169,7 +169,7 @@ def test_any_openalex_payload_triages_without_raising(
     """
     _serve_openalex(monkeypatch, items)
 
-    result = asyncio.run(server.search_openalex("anything", max_results=rows))
+    result = asyncio.run(search.search_openalex("anything", max_results=rows))
 
     dict_items = [i for i in items if isinstance(i, dict)]
     assert result["result_count"] == len(dict_items) == len(result["results"])
@@ -207,7 +207,7 @@ def test_any_openalex_author_payload_triages_without_raising(
     """
     _serve_openalex_authors(monkeypatch, items)
 
-    result = asyncio.run(server.search_authors("anything", max_results=rows))
+    result = asyncio.run(search.search_authors("anything", max_results=rows))
 
     dict_items = [i for i in items if isinstance(i, dict)]
     assert result["result_count"] == len(dict_items) == len(result["results"])
@@ -240,7 +240,7 @@ def test_any_crossref_payload_triages_without_raising(
     """
     _serve_crossref(monkeypatch, items)
 
-    result = asyncio.run(server.search_crossref_by_title("anything", max_results=rows))
+    result = asyncio.run(search.search_crossref_by_title("anything", max_results=rows))
 
     assert result["result_count"] == len(result["results"])
     for hit in result["results"]:
@@ -291,7 +291,7 @@ def test_any_arxiv_entry_list_triages_without_raising(
     """The slim hit is built for every entry or for none — never half of one."""
     _serve_arxiv(monkeypatch, entries, total=total)
 
-    result = asyncio.run(server.search_arxiv("anything", max_results=max_results))
+    result = asyncio.run(search.search_arxiv("anything", max_results=max_results))
 
     assert result["result_count"] == len(result["results"])
     for hit in result["results"]:
@@ -319,7 +319,7 @@ def test_every_search_error_carries_a_suggestion_that_matches_its_verdict(
     """
     _serve_error(monkeypatch, {**payload, "error": "upstream said no"})
 
-    result = asyncio.run(server.search_arxiv("anything"))
+    result = asyncio.run(search.search_arxiv("anything"))
 
     assert "suggestion" in result
     # An error response never leaks a partial result list.
@@ -352,7 +352,7 @@ def test_every_spelling_of_one_paper_echoes_one_identifier(
     md_path.parent.mkdir(parents=True, exist_ok=True)
     md_path.write_text("# T\n\n## Intro\n\nvariational dropout.\n", encoding="utf-8")
 
-    result = asyncio.run(server.find_in_paper(identifier, "dropout"))
+    result = asyncio.run(search.find_in_paper(identifier, "dropout"))
 
     assert result["paper_identifier"] == target["canonical"]
     assert result["result_count"] == len(result["results"])
@@ -392,11 +392,11 @@ def test_every_search_tool_reports_result_count_and_a_more_exist_signal(
 
     monkeypatch.setattr(wikipedia, "search", fake_wiki)
 
-    ax = asyncio.run(server.search_arxiv("anything"))
-    cr = asyncio.run(server.search_crossref_by_title("anything"))
-    oa = asyncio.run(server.search_openalex("anything"))
-    au = asyncio.run(server.search_authors("anything"))
-    wk = asyncio.run(server.search_wikipedia("anything"))
+    ax = asyncio.run(search.search_arxiv("anything"))
+    cr = asyncio.run(search.search_crossref_by_title("anything"))
+    oa = asyncio.run(search.search_openalex("anything"))
+    au = asyncio.run(search.search_authors("anything"))
+    wk = asyncio.run(wiki_tools.search_wikipedia("anything"))
 
     for response in (ax, cr, oa, au, wk):
         assert response["result_count"] == len(response["results"])

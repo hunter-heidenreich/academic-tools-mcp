@@ -60,12 +60,6 @@ def _error_dict(exc: Exception) -> dict[str, Any]:
     return result
 
 
-# 180 req/min documented. Concurrency of 2 so a graph traversal's references
-# and citations fetches overlap rather than serialise.
-_MAX_CONCURRENT = 2
-_MIN_REQUEST_GAP = 0.334
-_MAX_PENDING = 5
-
 _single_flight = singleflight.SingleFlight()
 
 # Incoming citations accrue continuously; a week bounds how stale a count gets.
@@ -75,9 +69,10 @@ _POSITIVE_TTL_SECONDS = 7 * 86400.0
 _throttle = Throttle(
     namespace=NAMESPACE,
     label=LABEL,
-    max_concurrent=_MAX_CONCURRENT,
-    min_gap_seconds=_MIN_REQUEST_GAP,
-    max_pending=_MAX_PENDING,
+    # 180 req/min documented; concurrency 2 lets references and citations overlap.
+    max_concurrent=2,
+    min_gap_seconds=0.334,
+    max_pending=5,
 )
 
 

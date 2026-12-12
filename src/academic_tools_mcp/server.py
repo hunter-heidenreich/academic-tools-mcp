@@ -1,45 +1,22 @@
 """Thin MCP server entry point.
 
-Importing a `tools/*` module runs its `@mcp.tool` decorators, so the import list
-below *is* the registration. `__all__` holds the tool callables, the provider
-modules tests patch, `mcp` and this module's debug gate. Invariant: never a tool
-module's internals.
+Importing each ``tools/*`` module runs its ``@mcp.tool`` decorators, registering
+the tool surface on :data:`mcp`.
 """
 
 from typing import Any
 
 from .app import READ_ONLY_LOCAL_ANNOTATIONS, mcp
 from .net import stats
-from .providers import (
-    arxiv as arxiv,
-    biorxiv as biorxiv,
-    crossref as crossref,
-    openalex as openalex,
-    opencitations as opencitations,
-    paperswithcode as paperswithcode,
-    pmc as pmc,
-    wikipedia as wikipedia,
-)
-from .tools import (
-    graph as _graph_mod,
-    paper as _paper_mod,
-    paperswithcode as _paperswithcode_mod,
-    pipeline as _pipeline_mod,
-    search as _search_mod,
-    wikipedia as _wikipedia_mod,
+from .tools import (  # noqa: F401 — side-effect import registers @mcp.tool handlers
+    graph,
+    paper,
+    paperswithcode,
+    pipeline,
+    search,
+    wikipedia,
 )
 from .util import config
-
-_PROVIDER_NAMES: tuple[str, ...] = (
-    "arxiv",
-    "biorxiv",
-    "crossref",
-    "openalex",
-    "opencitations",
-    "paperswithcode",
-    "pmc",
-    "wikipedia",
-)
 
 # Tool groups that operators can disable at startup via DISABLED_TOOL_GROUPS
 # (comma-separated, e.g. "paperswithcode,wikipedia") to trim the MCP tool catalog
@@ -90,22 +67,6 @@ TOOL_GROUPS: dict[str, tuple[str, ...]] = {
         "search_paperswithcode",
     ),
 }
-
-_TOOL_MODULES = {
-    "paper": _paper_mod,
-    "pipeline": _pipeline_mod,
-    "graph": _graph_mod,
-    "search": _search_mod,
-    "wikipedia": _wikipedia_mod,
-    "paperswithcode": _paperswithcode_mod,
-}
-__all__: list[str] = ["_DEBUG_TOOLS_ENABLED", "mcp"]
-__all__.extend(_PROVIDER_NAMES)
-for _group, _tools in TOOL_GROUPS.items():
-    _mod = _TOOL_MODULES[_group]
-    for _name in _tools:
-        globals()[_name] = getattr(_mod, _name)
-        __all__.append(_name)
 
 
 def resolve_disabled_tools(raw_groups: str | None) -> set[str]:

@@ -93,7 +93,7 @@ def test_a_non_pdf_body_never_reaches_disk(monkeypatch, body: bytes, content_typ
         return {"best_oa_location": {"pdf_url": "https://pub.example/p.pdf"}}
 
     monkeypatch.setattr(openalex, "get_work", fake_get_work)
-    monkeypatch.setattr(openaccess, "_request_slot", passthrough_slot)
+    monkeypatch.setattr(openaccess._throttle, "slot", passthrough_slot)
     install_stream(monkeypatch, mock_stream_response(chunks=[body], content_type=content_type))
 
     result = asyncio.run(openaccess.download_pdf(doi, force_refresh=True))

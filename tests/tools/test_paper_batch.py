@@ -12,10 +12,10 @@ from urllib.parse import parse_qs
 import httpx
 import pytest
 
-from academic_tools_mcp import openaccess, routing, server
+from academic_tools_mcp import openaccess, routing
 from academic_tools_mcp.download import streaming
 from academic_tools_mcp.providers import arxiv, biorxiv, openalex
-from academic_tools_mcp.tools import paper
+from academic_tools_mcp.tools import paper, pipeline, search
 from tests.helpers.json_transport import stub_transport
 from tests.helpers.provider_fakes import make_biorxiv_paper, make_openalex_work, stub_async
 
@@ -35,7 +35,7 @@ class TestBatchUncoveredBranches:
 
         monkeypatch.setattr(openalex, "get_works_batch", fake_batch)
 
-        result = await server.get_papers_metadata(identifiers=["10.1101/2024.01.01.123"])
+        result = await paper.get_papers_metadata(identifiers=["10.1101/2024.01.01.123"])
         entry = result["papers"][0]
         assert entry["_source"] == "biorxiv"
         assert entry["_input"] == "10.1101/2024.01.01.123"
@@ -53,7 +53,7 @@ class TestBatchUncoveredBranches:
             },
         )
 
-        result = await server.get_papers_metadata(identifiers=["10.1234/ok", "10.1234/bad"])
+        result = await paper.get_papers_metadata(identifiers=["10.1234/ok", "10.1234/bad"])
         ok, bad = result["papers"]
         assert ok["_source"] == "openalex"
         assert bad["_input"] == "10.1234/bad"
@@ -72,7 +72,7 @@ class TestBatchUncoveredBranches:
 
         monkeypatch.setattr(openalex, "get_works_batch", fake_batch)
 
-        await server.get_papers_metadata(identifiers=["10.1234/X", "doi:10.1234/x"])
+        await paper.get_papers_metadata(identifiers=["10.1234/X", "doi:10.1234/x"])
         assert "suggestion" not in shared
 
 
@@ -103,7 +103,7 @@ class TestBatchResolutionDisagreement:
             {"doi": "10.1101/2024.01.01.123", "title": "Preprint"},
         )
 
-        result = await server.get_papers_metadata(identifiers=["10.1101/2024.01.01.123"])
+        result = await paper.get_papers_metadata(identifiers=["10.1101/2024.01.01.123"])
         entry = result["papers"][0]
         assert entry["_input"] == "10.1101/2024.01.01.123"
         assert entry["_source"] == "biorxiv"
@@ -130,7 +130,7 @@ class TestArxivBatchThroughTheTool:
             provider=arxiv,
         )
 
-        result = await server.get_papers_metadata(identifiers=ids)
+        result = await paper.get_papers_metadata(identifiers=ids)
 
         assert len(requests) == 1
         papers_out = result["papers"]
@@ -191,7 +191,7 @@ class TestBatchBackpressureAndSearchChaining:
 
         requests = stub_transport(monkeypatch, respond, provider=openalex)
 
-        result = await server.get_papers_metadata(identifiers=identifiers)
+        result = await paper.get_papers_metadata(identifiers=identifiers)
 
         assert result["count"] == 20
         assert all("error" not in p and p["_source"] == "openalex" for p in result["papers"])
@@ -227,7 +227,7 @@ class TestBatchBackpressureAndSearchChaining:
         requests = stub_transport(monkeypatch, respond, provider=biorxiv)
 
         dois = [f"10.1101/2024.01.01.{100000 + i}" for i in range(20)]
-        result = await server.get_papers_metadata(identifiers=dois)
+        result = await paper.get_papers_metadata(identifiers=dois)
 
         assert result["count"] == 20
         assert all("error" not in p and p["_source"] == "biorxiv" for p in result["papers"])
@@ -266,9 +266,9 @@ class TestBatchBackpressureAndSearchChaining:
 
         requests = stub_transport(monkeypatch, respond, provider=openalex)
 
-        search_out = await server.search_openalex(title)
+        search_out = await search.search_openalex(title)
         hit = search_out["results"][0]
-        meta = await server.get_paper_metadata(hit["openalex_id"])
+        meta = await paper.get_paper_metadata(hit["openalex_id"])
 
         assert meta["_source"] == "openalex"
         assert meta["_canonical_id"] == expected_canonical
@@ -307,7 +307,7 @@ class TestBatchBackpressureAndSearchChaining:
         monkeypatch.setattr(streaming, "stream_to_file", fake_stream)
         monkeypatch.setattr(openaccess, "_get_client", object)
 
-        result = await server.download_pdf("W4312223440", allow_oa_url=True)
+        result = await pipeline.download_pdf("W4312223440", allow_oa_url=True)
 
         assert result["size_bytes"] == 26
         assert result["cached"] is False
@@ -321,7 +321,7 @@ def _batch_of(get_paper):
     """An ``arxiv.get_papers_batch`` stub answering each id as the singleton stub would."""
 
     async def batch(arxiv_ids, *, force_refresh=False):
-        return {server.arxiv.canonical_arxiv_id(i): await get_paper(i) for i in arxiv_ids}
+        return {arxiv.canonical_arxiv_id(i): await get_paper(i) for i in arxiv_ids}
 
     return batch
 
@@ -352,10 +352,10 @@ class TestGetPapersMetadataTool:
                 for d in dois
             }
 
-        monkeypatch.setattr(server.arxiv, "get_papers_batch", _batch_of(fake_arxiv))
-        monkeypatch.setattr(server.openalex, "get_works_batch", fake_batch)
+        monkeypatch.setattr(arxiv, "get_papers_batch", _batch_of(fake_arxiv))
+        monkeypatch.setattr(openalex, "get_works_batch", fake_batch)
 
-        result = await server.get_papers_metadata(
+        result = await paper.get_papers_metadata(
             identifiers=["2301.00001", "10.1234/foo", "10.5678/bar"]
         )
 
