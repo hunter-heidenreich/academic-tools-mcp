@@ -2,6 +2,7 @@
 
 import asyncio
 import sqlite3
+from collections.abc import Sequence
 from typing import Annotated, Any
 
 from pydantic import Field
@@ -27,17 +28,9 @@ SEARCH_YEAR_MIN = 1000
 SEARCH_YEAR_MAX = 2100
 
 
-def _author_summary(names: list[str]) -> dict[str, Any]:
-    """Return ``{first_author, author_count}`` for a list of author names."""
+def _author_summary(names: Sequence[str | None]) -> dict[str, Any]:
+    """Return ``{first_author, author_count}`` for a sequence of author names."""
     return {"first_author": names[0] if names else None, "author_count": len(names)}
-
-
-def _arxiv_author_summary(paper: dict[str, Any]) -> dict[str, Any]:
-    authors = dict_list(paper.get("authors"))
-    return {
-        "first_author": authors[0].get("name") if authors else None,
-        "author_count": len(authors),
-    }
 
 
 def _crossref_first_author(authors: list[dict[str, Any]]) -> str | None:
@@ -129,7 +122,7 @@ async def search_arxiv(
         {
             "arxiv_id": arxiv.id_from_entry(p),
             "title": p.get("title"),
-            **_arxiv_author_summary(p),
+            **_author_summary([a.get("name") for a in dict_list(p.get("authors"))]),
             "published_year": _published_year(p),
         }
         for p in dict_list(result.get("entries"))

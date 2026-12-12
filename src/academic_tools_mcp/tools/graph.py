@@ -128,7 +128,7 @@ def _page_envelope(
     page: int,
     page_size: int,
     total: int,
-    has_more: bool,
+    has_more: bool | None = None,
 ) -> dict[str, Any]:
     """Uniform paginated-list envelope shared by all graph tools."""
     return {
@@ -151,7 +151,6 @@ def _page(
     transform: Callable[[Any], Any] | None = None,
 ) -> dict[str, Any]:
     """Slice ``entries`` into the paginated-list response shape every graph tool returns."""
-    total = len(entries)
     start, end = page_bounds(page, page_size)
     sliced = entries[start:end]
     return _page_envelope(
@@ -161,8 +160,7 @@ def _page(
         doi=doi,
         page=page,
         page_size=page_size,
-        total=total,
-        has_more=end < total,
+        total=len(entries),
     )
 
 
@@ -333,7 +331,7 @@ async def _openalex_citations_page(
         return bad
 
     if openalex.is_work_id(resolved):
-        work_id = openalex.normalize_work_id(resolved)
+        work_id = resolved
         echoed_id = openalex.canonical_work_id(resolved)
     else:
         work = await openalex.get_work(resolved, force_refresh=force_refresh)

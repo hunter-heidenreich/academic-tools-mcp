@@ -7,7 +7,7 @@ import time
 from collections.abc import AsyncGenerator, Awaitable, Callable
 from contextlib import asynccontextmanager
 from pathlib import Path
-from typing import Annotated, Any, Literal
+from typing import Annotated, Any, Literal, cast
 
 from fastmcp import Context
 from fastmcp.utilities.types import Image
@@ -563,8 +563,8 @@ async def _run_pdf_inspect(
     *,
     error_suggestion: str,
     **kwargs: Any,
-) -> tuple[routing.Target, Any] | dict[str, Any]:
-    """Resolve a cached PDF, run ``fn`` off-thread, and enrich any returned error dict."""
+) -> Any:
+    """Resolve a cached PDF, run ``fn`` off-thread, and enrich errors or tag dict results."""
     resolved = await resolve_paper_target(identifier)
     if isinstance(resolved, dict):
         return resolved
@@ -573,9 +573,11 @@ async def _run_pdf_inspect(
     if not artifact.is_usable_pdf(pdf_path):
         return _pdf_not_cached_error(identifier)
     result = await asyncio.to_thread(fn, pdf_path, **kwargs)
-    if isinstance(result, dict) and "error" in result:
-        return enrich_error(result, error_suggestion)
-    return target, result
+    if isinstance(result, dict):
+        if "error" in result:
+            return enrich_error(result, error_suggestion)
+        return {"paper_identifier": target["canonical"], **result}
+    return result
 
 
 @mcp.tool(annotations=READ_ONLY_LOCAL_ANNOTATIONS)
@@ -604,17 +606,16 @@ async def get_paper_links(
     conversion drops hyperlinks or title-page URLs. Requires ``download_pdf`` or
     ``import_paper`` first (and the optional ``[fast]`` ``pymupdf`` extra).
     """
-    outcome = await _run_pdf_inspect(
-        identifier,
-        pdf_inspect.extract_pdf_links,
-        error_suggestion="Re-download or re-import the PDF if it is corrupt.",
-        include_citations=include_citations,
-        include_page1_text_urls=include_page1_text_urls,
+    return cast(
+        "dict[str, Any]",
+        await _run_pdf_inspect(
+            identifier,
+            pdf_inspect.extract_pdf_links,
+            error_suggestion="Re-download or re-import the PDF if it is corrupt.",
+            include_citations=include_citations,
+            include_page1_text_urls=include_page1_text_urls,
+        ),
     )
-    if isinstance(outcome, dict):
-        return outcome
-    target, result = outcome
-    return {"paper_identifier": target["canonical"], **result}
 
 
 @mcp.tool(annotations=READ_ONLY_LOCAL_ANNOTATIONS)
@@ -640,18 +641,17 @@ async def get_paper_page_text(
     truncated, text}``. Preserves title-page affiliations, footnotes, and raw
     appendix text that HTML/markdown conversions can drop. Requires a cached PDF.
     """
-    outcome = await _run_pdf_inspect(
-        identifier,
-        pdf_inspect.extract_pdf_pages_text,
-        error_suggestion="Check start_page/end_page bounds against the PDF page count.",
-        start_page=start_page,
-        end_page=end_page,
-        max_chars=max_chars,
+    return cast(
+        "dict[str, Any]",
+        await _run_pdf_inspect(
+            identifier,
+            pdf_inspect.extract_pdf_pages_text,
+            error_suggestion="Check start_page/end_page bounds against the PDF page count.",
+            start_page=start_page,
+            end_page=end_page,
+            max_chars=max_chars,
+        ),
     )
-    if isinstance(outcome, dict):
-        return outcome
-    target, result = outcome
-    return {"paper_identifier": target["canonical"], **result}
 
 
 @mcp.tool(annotations=READ_ONLY_LOCAL_ANNOTATIONS)
@@ -685,8 +685,7 @@ async def render_paper_page(
     )
     if isinstance(outcome, dict):
         return outcome
-    _target, rendered = outcome
-    png_bytes, _page_count, _width, _height = rendered
+    png_bytes, _page_count, _width, _height = outcome
     return Image(data=png_bytes, format="png")
 
 

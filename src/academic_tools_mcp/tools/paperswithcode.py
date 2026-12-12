@@ -11,6 +11,7 @@ from ..app import (
     mcp,
     openalex_arxiv_id,
     openalex_refresh_needed,
+    page_meta,
     resolve_paper_identifier,
 )
 from ..providers import arxiv, openalex, paperswithcode
@@ -210,10 +211,8 @@ async def get_paper_catalog(
 
 def _page_envelope(result: dict[str, Any], page: int, page_size: int) -> dict[str, Any]:
     return {
-        "page": page,
-        "page_size": page_size,
+        **page_meta(page, page_size, 0, has_more=result.get("next_page") is not None),
         "total_results": result.get("total_results") or 0,
-        "has_more": result.get("next_page") is not None,
     }
 
 
