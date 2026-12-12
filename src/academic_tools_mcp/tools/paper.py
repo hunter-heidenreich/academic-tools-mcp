@@ -33,7 +33,7 @@ from ..bibtex import (
 from ..net import http
 from ..providers import acl, arxiv, biorxiv, crossref, neurips, openalex, openreview, pmlr
 from ..util import doinorm
-from ..util.jsonshape import dict_list, unwrap_first
+from ..util.jsonshape import dict_list, omit, unwrap_first
 from .formatting import (
     PaperSource,
     format_author_profile,
@@ -253,48 +253,43 @@ def _flag_fallback(result: dict[str, Any], obj: dict[str, Any]) -> dict[str, Any
     return result
 
 
-async def _finish_paper_dispatch(
-    source: routing.MetadataSource,
-    canonical_id: str | None,
-    obj: dict[str, Any],
-    *,
-    force_refresh: bool,
-    fallback_crossref: bool,
-    on_source: Callable[[PaperSource, str | None, dict[str, Any]], dict[str, Any]],
-) -> dict[str, Any]:
-    """Run Crossref fallback, error enrichment, and formatting for a fetched paper."""
-    cr, cr_retryable = await _crossref_fallback(
-        source, canonical_id, obj, fallback_crossref=fallback_crossref, force_refresh=force_refresh
-    )
-    if cr is not None:
-        return on_source("crossref", canonical_id, cr)
-    if "error" in obj:
-        result = enrich_error(obj, _METADATA_HINT_BY_SOURCE[source])
-        if cr_retryable:
-            result["crossref_fallback_retryable"] = True
-        return result
-    return _flag_fallback(on_source(source, canonical_id, obj), obj)
-
-
 async def _dispatch_paper_tool(
     identifier: str,
     *,
     force_refresh: bool,
     fallback_crossref: bool,
-    on_source: Callable[[PaperSource, str | None, dict[str, Any]], dict[str, Any]],
+    on_source: Callable[[PaperSource, dict[str, Any], str | None], dict[str, Any]],
+    follow_published: bool = False,
 ) -> dict[str, Any]:
-    """Shared fetch, Crossref-fallback, and error-enrichment pipeline for paper tools."""
+    """Shared fetch, optional preprint follow, Crossref fallback, and error-enrichment pipeline."""
     source, canonical_id, obj = await _fetch_source(identifier, force_refresh=force_refresh)
     if source is None:
         return obj
-    return await _finish_paper_dispatch(
-        source,
-        canonical_id,
-        obj,
-        force_refresh=force_refresh,
-        fallback_crossref=fallback_crossref,
-        on_source=on_source,
+
+    if (
+        follow_published
+        and source in ("biorxiv", "arxiv")
+        and "error" not in obj
+        and (
+            followed := await _follow_published(
+                source, canonical_id, obj, force_refresh=force_refresh
+            )
+        )
+        is not None
+    ):
+        return followed
+
+    cr, cr_retryable = await _crossref_fallback(
+        source, canonical_id, obj, fallback_crossref=fallback_crossref, force_refresh=force_refresh
     )
+    if cr is not None:
+        return on_source("crossref", cr, canonical_id)
+    if "error" in obj:
+        result = enrich_error(obj, _METADATA_HINT_BY_SOURCE[source])
+        if cr_retryable:
+            result["crossref_fallback_retryable"] = True
+        return result
+    return _flag_fallback(on_source(source, obj, canonical_id), obj)
 
 
 @mcp.tool(annotations=READ_ONLY_NETWORK_ANNOTATIONS)
@@ -319,30 +314,12 @@ async def get_paper_metadata(
     ``arxiv_unavailable: true`` / ``biorxiv_unavailable: true``. Use
     ``get_papers_metadata`` for batches.
     """
-    source, canonical_id, obj = await _fetch_source(identifier, force_refresh=force_refresh)
-    if source is None:
-        return obj
-
-    if (
-        follow_published
-        and source in ("biorxiv", "arxiv")
-        and "error" not in obj
-        and (
-            followed := await _follow_published(
-                source, canonical_id, obj, force_refresh=force_refresh
-            )
-        )
-        is not None
-    ):
-        return followed
-
-    return await _finish_paper_dispatch(
-        source,
-        canonical_id,
-        obj,
+    return await _dispatch_paper_tool(
+        identifier,
         force_refresh=force_refresh,
         fallback_crossref=fallback_crossref,
-        on_source=lambda s, cid, o: format_metadata_by_source(s, o, cid),
+        follow_published=follow_published,
+        on_source=format_metadata_by_source,
     )
 
 
@@ -445,7 +422,7 @@ async def get_paper_reviews(
 
     reviews = dict_list(record.get("reviews"))
     if not include_text:
-        reviews = [{k: v for k, v in rev.items() if k not in _REVIEW_TEXT_KEYS} for rev in reviews]
+        reviews = [omit(rev, _REVIEW_TEXT_KEYS) for rev in reviews]
 
     result: dict[str, Any] = {
         "_source": "openreview",
@@ -465,13 +442,12 @@ async def get_paper_reviews(
 
 
 class _BatchPlan(NamedTuple):
-    """Per-provider batch fetch leg and pending ``(slot, routed_id, input)`` tuples."""
+    """Per-provider batch fetch leg and pending ``(slot, routed_id, canonical, input)`` tuples."""
 
     source: routing.MetadataSource
     fetch: Callable[[list[str]], Awaitable[dict[str, dict[str, Any]]]]
-    canonical: Callable[[str], str]
     missing: Callable[[str], str]
-    pending: list[tuple[int, str, str]]  # (slot, routed id, caller's input)
+    pending: list[tuple[int, str, str, str]]  # (slot, routed id, canonical, caller's input)
 
 
 def _format_batch_slot(
@@ -520,14 +496,12 @@ async def get_papers_metadata(
         _BatchPlan(
             "openalex",
             lambda ids: openalex.get_works_batch(ids, force_refresh=force_refresh),
-            openalex.canonical_doi,
             lambda routed: f"No work found for DOI: {routed}",
             [],
         ),
         _BatchPlan(
             "arxiv",
             lambda ids: arxiv.get_papers_batch(ids, force_refresh=force_refresh),
-            arxiv.canonical_arxiv_id,
             lambda routed: f"No paper found for arXiv ID: {routed}",
             [],
         ),
@@ -567,8 +541,8 @@ async def get_papers_metadata(
             if source is not None and not openalex.is_work_id(routed)
             else None
         )
-        if plan is not None:
-            plan.pending.append((i, routed, ident))
+        if plan is not None and canonical is not None:
+            plan.pending.append((i, routed, canonical, ident))
         elif source is not None and canonical is not None:
             sub_refresh = force_refresh and not openalex.is_work_id(routed)
             singleton_tasks.append(
@@ -586,10 +560,9 @@ async def get_papers_metadata(
     async def _run_batch(plan: _BatchPlan) -> None:
         if not plan.pending:
             return
-        batch = await plan.fetch([routed for _, routed, _ in plan.pending])
+        batch = await plan.fetch([routed for _, routed, _, _ in plan.pending])
         fallback_slots: list[tuple[int, str, str, dict[str, Any]]] = []
-        for slot, routed, ident in plan.pending:
-            canonical = plan.canonical(routed)
+        for slot, routed, canonical, ident in plan.pending:
             obj = batch.get(canonical)
             entry = obj if obj is not None else {"error": plan.missing(routed)}
             if plan.source == "arxiv" and "error" in entry and _is_upstream_transient(entry):
@@ -597,34 +570,21 @@ async def get_papers_metadata(
                 continue
             results[slot] = _format_batch_slot(plan.source, canonical, entry, ident)
 
-        if fallback_slots:
-
-            async def _run_fallback(
-                canonical: str, err: dict[str, Any]
-            ) -> tuple[routing.MetadataSource, str, dict[str, Any]]:
+        async def _fill_fallback(
+            slot: int, canonical: str, ident: str, err: dict[str, Any]
+        ) -> None:
+            async with singleton_sem:
                 final_source, entry = await _openalex_outage_fallback(
                     "arxiv", canonical, err, force_refresh=force_refresh
                 )
-                return final_source, canonical, entry
+            results[slot] = _format_batch_slot(final_source, canonical, entry, ident)
 
-            await asyncio.gather(
-                *(
-                    _fill_slot(slot, ident, _run_fallback(canonical, err))
-                    for slot, canonical, ident, err in fallback_slots
-                )
-            )
+        if fallback_slots:
+            await asyncio.gather(*(_fill_fallback(*item) for item in fallback_slots))
 
     await asyncio.gather(*singleton_tasks, *(_run_batch(plan) for plan in plans))
 
-    return {
-        "count": n,
-        "papers": [
-            r
-            if r is not None
-            else {"_input": ident, "error": "Internal: no result produced for this identifier."}
-            for ident, r in zip(identifiers, results, strict=True)
-        ],
-    }
+    return {"count": n, "papers": [r for r in results if r is not None]}
 
 
 @mcp.tool(annotations=READ_ONLY_NETWORK_ANNOTATIONS)
@@ -646,7 +606,7 @@ async def get_paper_authors(
         identifier,
         force_refresh=force_refresh,
         fallback_crossref=fallback_crossref,
-        on_source=lambda source, cid, obj: format_authors_by_source(
+        on_source=lambda source, obj, cid: format_authors_by_source(
             source, obj, cid, page, page_size
         ),
     )
@@ -665,7 +625,7 @@ async def get_paper_abstract(
     """
 
     def _on_source(
-        source: PaperSource, canonical_id: str | None, obj: dict[str, Any]
+        source: PaperSource, obj: dict[str, Any], canonical_id: str | None
     ) -> dict[str, Any]:
         if source == "crossref":
             title = unwrap_first(obj.get("title"))
@@ -707,7 +667,7 @@ async def get_paper_bibtex(
         identifier,
         force_refresh=force_refresh,
         fallback_crossref=fallback_crossref,
-        on_source=lambda source, cid, obj: {
+        on_source=lambda source, obj, cid: {
             "_source": source,
             "_canonical_id": cid,
             "bibtex": _BIBTEX_GENERATORS[source](obj),

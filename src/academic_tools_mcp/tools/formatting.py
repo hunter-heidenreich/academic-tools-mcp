@@ -7,7 +7,7 @@ from .. import routing
 from ..app import openalex_arxiv_id, page_bounds, page_meta
 from ..providers import arxiv, crossref, openalex
 from ..util import doinorm
-from ..util.jsonshape import as_dict, as_int, dict_list, non_empty_str, str_list, unwrap_first
+from ..util.jsonshape import as_dict, as_int, dict_list, non_empty_str, pick, str_list, unwrap_first
 
 PaperSource = routing.MetadataSource | Literal["crossref"]
 
@@ -43,7 +43,7 @@ def arxiv_pdf_url(paper: dict[str, Any]) -> str | None:
 
 
 def _pick(data: dict[str, Any], keys: tuple[str, ...]) -> dict[str, Any]:
-    return {k: data.get(k) for k in keys}
+    return pick(data, keys, include_missing=True)
 
 
 _ARXIV_KEYS = (
@@ -331,6 +331,13 @@ def format_openalex_authors(work: dict[str, Any], start: int, end: int) -> dict[
     return authors_page(dict_list(work.get("authorships")), start, end, build=build)
 
 
+_AUTHOR_FORMATTERS: dict[PaperSource, Callable[[dict[str, Any], int, int], dict[str, Any]]] = {
+    "crossref": format_crossref_authors,
+    "openalex": format_openalex_authors,
+    "openreview": format_openreview_authors,
+}
+
+
 def format_authors_by_source(
     source: PaperSource,
     obj: dict[str, Any],
@@ -340,14 +347,12 @@ def format_authors_by_source(
 ) -> dict[str, Any]:
     """Dispatch author paging and wrap in the shared paginated response envelope."""
     start, end = page_bounds(page, page_size)
-    if source == "crossref":
-        page_slice = format_crossref_authors(obj, start, end)
-    elif source == "openalex":
-        page_slice = format_openalex_authors(obj, start, end)
-    elif source == "openreview":
-        page_slice = format_openreview_authors(obj, start, end)
-    else:
-        page_slice = authors_page(dict_list(obj.get("authors")), start, end)
+    formatter = _AUTHOR_FORMATTERS.get(source)
+    page_slice = (
+        formatter(obj, start, end)
+        if formatter is not None
+        else authors_page(dict_list(obj.get("authors")), start, end)
+    )
     result: dict[str, Any] = {
         "_source": source,
         "_canonical_id": canonical_id,
