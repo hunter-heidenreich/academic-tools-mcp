@@ -6,13 +6,15 @@ every synchronous dict transformation can be unit-tested without async fixtures.
 """
 
 from collections.abc import Callable
-from typing import Any
+from typing import Any, Literal
 
 from .. import routing
 from ..app import openalex_arxiv_id
 from ..providers import arxiv, crossref, openalex
 from ..util import doinorm
-from ..util.jsonshape import as_dict, as_int, dict_list, str_list, unwrap_first
+from ..util.jsonshape import as_dict, as_int, dict_list, non_empty_str, str_list, unwrap_first
+
+PaperSource = routing.MetadataSource | Literal["crossref"]
 
 
 def format_openalex_work_triage(work: dict[str, Any]) -> dict[str, Any]:
@@ -119,6 +121,27 @@ def format_acl_metadata(paper: dict[str, Any], canonical_id: str | None) -> dict
     return {"_source": "acl_anthology", "_canonical_id": canonical_id, **_pick(paper, _ACL_KEYS)}
 
 
+_UNIFIED_METADATA_NULLS: dict[str, None] = {
+    "pmid": None,
+    "pmcid": None,
+    "arxiv_id": None,
+    "is_oa": None,
+    "oa_status": None,
+    "oa_url": None,
+    "pdf_url": None,
+}
+_OPENALEX_WORK_KEYS = (
+    "title",
+    "doi",
+    "publication_year",
+    "publication_date",
+    "type",
+    "language",
+    "cited_by_count",
+)
+_OPENALEX_OA_KEYS = ("is_oa", "oa_status", "oa_url")
+
+
 def format_openalex_metadata(work: dict[str, Any], canonical_id: str | None) -> dict[str, Any]:
     """Shape an OpenAlex work into the ``get_paper_metadata`` response envelope."""
     primary_location = as_dict(work.get("primary_location"))
@@ -127,20 +150,12 @@ def format_openalex_metadata(work: dict[str, Any], canonical_id: str | None) -> 
     return {
         "_source": "openalex",
         "_canonical_id": canonical_id,
-        "title": work.get("title"),
-        "doi": work.get("doi"),
+        **_pick(work, _OPENALEX_WORK_KEYS),
         "pmid": openalex.work_pmid(work),
         "pmcid": openalex.work_pmcid(work),
         "arxiv_id": openalex_arxiv_id(work),
-        "publication_year": work.get("publication_year"),
-        "publication_date": work.get("publication_date"),
-        "type": work.get("type"),
-        "language": work.get("language"),
         "venue": source_obj.get("display_name"),
-        "cited_by_count": work.get("cited_by_count"),
-        "is_oa": oa.get("is_oa"),
-        "oa_status": oa.get("oa_status"),
-        "oa_url": oa.get("oa_url"),
+        **_pick(oa, _OPENALEX_OA_KEYS),
         "pdf_url": openalex.best_pdf_url(work),
     }
 
@@ -164,18 +179,16 @@ def format_openalex_via_preprint(
 def format_crossref_metadata(work: dict[str, Any], canonical_id: str | None) -> dict[str, Any]:
     """Crossref work → the unified metadata shape.
 
-    Mirrors :func:`format_openalex_metadata`'s key set, with ``pmid`` / ``arxiv_id`` /
-    ``is_oa`` / ``oa_status`` / ``oa_url`` / ``pdf_url`` always null.
+    Mirrors :func:`format_openalex_metadata`'s key set, with ``pmid`` / ``pmcid`` /
+    ``arxiv_id`` / ``is_oa`` / ``oa_status`` / ``oa_url`` / ``pdf_url`` always null.
     """
     year, date = crossref.work_date(work)
     return {
         "_source": "crossref",
         "_canonical_id": canonical_id,
+        **_UNIFIED_METADATA_NULLS,
         "title": unwrap_first(work.get("title")),
         "doi": work.get("DOI"),
-        "pmid": None,
-        "pmcid": None,
-        "arxiv_id": None,
         "publication_year": year,
         "publication_date": date,
         "type": work.get("type"),
@@ -183,25 +196,20 @@ def format_crossref_metadata(work: dict[str, Any], canonical_id: str | None) -> 
         "venue": unwrap_first(work.get("container-title")),
         # Crossref's own name for the same number; int-guarded, the value is untyped JSON.
         "cited_by_count": as_int(work.get("is-referenced-by-count")),
-        "is_oa": None,
-        "oa_status": None,
-        "oa_url": None,
-        "pdf_url": None,
     }
 
 
-_METADATA_FORMATTERS: dict[
-    routing.MetadataSource, Callable[[dict[str, Any], str | None], dict[str, Any]]
-] = {
+_METADATA_FORMATTERS: dict[PaperSource, Callable[[dict[str, Any], str | None], dict[str, Any]]] = {
     "arxiv": format_arxiv_metadata,
     "biorxiv": format_biorxiv_metadata,
     "acl_anthology": format_acl_metadata,
     "openalex": format_openalex_metadata,
+    "crossref": format_crossref_metadata,
 }
 
 
 def format_metadata_by_source(
-    source: routing.MetadataSource, obj: dict[str, Any], canonical_id: str | None
+    source: PaperSource, obj: dict[str, Any], canonical_id: str | None
 ) -> dict[str, Any]:
     """Dispatch a raw provider object to its per-source formatter."""
     return _METADATA_FORMATTERS.get(source, format_openalex_metadata)(obj, canonical_id)
@@ -209,7 +217,7 @@ def format_metadata_by_source(
 
 def institution_names(items: Any, key: str) -> list[str]:
     """The non-empty string values of *key* across untyped institution rows."""
-    return [name for inst in dict_list(items) if isinstance(name := inst.get(key), str) and name]
+    return [name for inst in dict_list(items) if (name := non_empty_str(inst.get(key))) is not None]
 
 
 def authors_page(
@@ -217,18 +225,21 @@ def authors_page(
     start: int,
     end: int,
     *,
-    build: Callable[[dict[str, Any]], tuple[dict[str, Any], list[str]]],
+    build: Callable[[dict[str, Any]], tuple[dict[str, Any], list[str]]] | None = None,
 ) -> dict[str, Any]:
     """One page of authors plus that page's deduped institution roll-up.
 
-    ``build`` turns one provider row into ``(author, institution names)``; the slice,
-    the order-preserving dedupe and the key set are shared, so the Crossref and
-    OpenAlex pages cannot drift into two shapes. ``author_count`` is the **whole**
-    list the page was sliced from, never the page.
+    ``build`` turns one provider row into ``(author, institution names)`` (defaults
+    to returning the row as-is with no institutions); the slice, the order-preserving
+    dedupe and the key set are shared across all sources. ``author_count`` is the
+    **whole** list the page was sliced from, never the page.
     """
     page_authors: list[dict[str, Any]] = []
     page_institutions: list[str] = []
     for row in rows[start:end]:
+        if build is None:
+            page_authors.append(row)
+            continue
         author, inst_names = build(row)
         for name in inst_names:
             if name not in page_institutions:
@@ -310,9 +321,21 @@ def authors_envelope(
     }
 
 
+def _openalex_entity_base(entity: dict[str, Any]) -> dict[str, Any]:
+    """Shared summary fields common to OpenAlex author and institution profiles."""
+    stats = as_dict(entity.get("summary_stats"))
+    return {
+        "name": entity.get("display_name"),
+        "openalex_id": entity.get("id"),
+        "works_count": entity.get("works_count"),
+        "cited_by_count": entity.get("cited_by_count"),
+        "h_index": stats.get("h_index"),
+        "i10_index": stats.get("i10_index"),
+    }
+
+
 def format_author_profile(author: dict[str, Any]) -> dict[str, Any]:
     """Shape an OpenAlex author object into ``get_author``'s response envelope."""
-    stats = as_dict(author.get("summary_stats"))
     current_institutions = institution_names(author.get("last_known_institutions"), "display_name")
     top_topics = [
         {"name": t.get("display_name"), "count": t.get("count")}
@@ -333,13 +356,8 @@ def format_author_profile(author: dict[str, Any]) -> dict[str, Any]:
         )
 
     return {
-        "name": author.get("display_name"),
-        "openalex_id": author.get("id"),
+        **_openalex_entity_base(author),
         "orcid": author.get("orcid"),
-        "works_count": author.get("works_count"),
-        "cited_by_count": author.get("cited_by_count"),
-        "h_index": stats.get("h_index"),
-        "i10_index": stats.get("i10_index"),
         "current_institutions": current_institutions,
         "top_topics": top_topics,
         "affiliations": affiliations,
@@ -348,7 +366,6 @@ def format_author_profile(author: dict[str, Any]) -> dict[str, Any]:
 
 def format_institution_profile(institution: dict[str, Any]) -> dict[str, Any]:
     """Shape an OpenAlex institution object into ``get_institution``'s response envelope."""
-    stats = as_dict(institution.get("summary_stats"))
     geo = as_dict(institution.get("geo"))
     alternative_names = str_list(institution.get("display_name_acronyms")) + str_list(
         institution.get("display_name_alternatives")
@@ -360,16 +377,11 @@ def format_institution_profile(institution: dict[str, Any]) -> dict[str, Any]:
     ]
 
     return {
-        "name": institution.get("display_name"),
-        "openalex_id": self_id,
+        **_openalex_entity_base(institution),
         "ror": institution.get("ror"),
         "country_code": institution.get("country_code"),
         "type": institution.get("type"),
         "homepage_url": institution.get("homepage_url"),
-        "works_count": institution.get("works_count"),
-        "cited_by_count": institution.get("cited_by_count"),
-        "h_index": stats.get("h_index"),
-        "i10_index": stats.get("i10_index"),
         "city": geo.get("city"),
         "region": geo.get("region"),
         "alternative_names": alternative_names[:10],

@@ -20,7 +20,7 @@ from ..app import (
 )
 from ..providers import arxiv, crossref, openalex
 from ..util.jsonshape import as_dict, dict_list, non_empty_str, unwrap_first
-from .formatting import format_openalex_work_triage
+from .formatting import format_openalex_work_triage, institution_names
 
 # Publication-year bounds: reject negatives, zero, or pasted IDs before costing a 400.
 SEARCH_YEAR_MIN = 1000
@@ -277,15 +277,10 @@ async def search_openalex(
 
 
 def _last_known_institution(author: dict[str, Any]) -> str | None:
-    """The first of an OpenAlex author's last-known institutions, or None.
-
-    Singular where ``get_author`` returns the whole list: enough to tell two
-    same-named people apart, and no shared helper between the two tools.
-    """
-    for inst in dict_list(author.get("last_known_institutions")):
-        if name := non_empty_str(inst.get("display_name")):
-            return name
-    return None
+    """The first of an OpenAlex author's last-known institutions, or None."""
+    return next(
+        iter(institution_names(author.get("last_known_institutions"), "display_name")), None
+    )
 
 
 @mcp.tool(annotations=READ_ONLY_NETWORK_ANNOTATIONS)
