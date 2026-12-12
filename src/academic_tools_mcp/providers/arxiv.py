@@ -165,14 +165,14 @@ async def _fetch_xml_root(
     url: str,
     params: dict[str, str],
     *,
-    on_404: Callable[[], dict[str, Any]] | None = None,
+    none_on_404: bool = False,
     check_atom_rejection: bool = True,
-) -> ET.Element | dict[str, Any]:
-    """GET an arXiv XML endpoint and parse its root, or return a structured error dict."""
+) -> ET.Element | dict[str, Any] | None:
+    """GET an arXiv XML endpoint and parse its root, or return an error dict / ``None`` on 404."""
     try:
         response = await _throttled_get(url, params=params)
-        if on_404 is not None and response.status_code == 404:
-            return on_404()
+        if none_on_404 and response.status_code == 404:
+            return None
         if _is_edge_rejection(response):
             return _edge_rejection_dict(response.status_code)
         root = _rejection_root(response) if check_atom_rejection else None
@@ -199,37 +199,30 @@ async def get_paper(arxiv_id: str, *, force_refresh: bool = False) -> dict[str, 
     """
     canonical = canonical_arxiv_id(arxiv_id)
 
-    async def _fetch() -> dict[str, Any]:
-        def _not_found() -> dict[str, Any]:
-            """Definitive absence — arXiv spells it three ways, all cached here."""
-            err = http.not_found(f"No paper found for arXiv ID: {arxiv_id}")
-            cache.put_negative(NAMESPACE, "papers", canonical, err, ttl_seconds=_NEG_TTL_SECONDS)
-            return err
-
+    async def _fetch_record() -> dict[str, Any] | None:
         root = await _fetch_xml_root(
             ARXIV_BASE_URL,
             {"id_list": normalize_arxiv_id(arxiv_id)},
-            on_404=_not_found,
+            none_on_404=True,
         )
-        if isinstance(root, dict):
+        if root is None or isinstance(root, dict):
             return root
 
         entries = root.findall(f"{{{_ATOM_NS}}}entry")
-
         if not entries or _is_error_entry(entries[0]):
-            return _not_found()
+            return None
+        return _parse_entry(entries[0])
 
-        data = _parse_entry(entries[0])
-        cache.put(NAMESPACE, "papers", canonical, data)
-        return data
-
-    return await cache.cached_lookup(
+    return await fetch.cached_record_fetch(
         single_flight=_single_flight,
         namespace=NAMESPACE,
+        label=LABEL,
         entity="papers",
         canonical=canonical,
         positive_ttl=_POSITIVE_TTL_SECONDS,
-        fetch=_fetch,
+        neg_ttl=_NEG_TTL_SECONDS,
+        fetch_record=_fetch_record,
+        not_found_error=f"No paper found for arXiv ID: {arxiv_id}",
         force_refresh=force_refresh,
     )
 
@@ -273,8 +266,8 @@ async def search_papers(
             "sortOrder": sort_order,
         },
     )
-    if isinstance(root, dict):
-        return root
+    if not isinstance(root, ET.Element):
+        return root if root is not None else _parse_error_dict()
 
     entries = root.findall(f"{{{_ATOM_NS}}}entry")
 
@@ -443,7 +436,7 @@ async def get_versions(arxiv_id: str, *, force_refresh: bool = False) -> dict[st
     """
     canonical = base_arxiv_id(arxiv_id)
 
-    async def _fetch() -> dict[str, Any]:
+    async def _fetch_record() -> dict[str, Any] | None:
         # Shape-gated: only a grammar-valid id is interpolated into the OAI identifier.
         if not _is_arxiv_shape(canonical):
             return http.not_found(f"Not an arXiv ID: {arxiv_id}")
@@ -457,18 +450,14 @@ async def get_versions(arxiv_id: str, *, force_refresh: bool = False) -> dict[st
             },
             check_atom_rejection=False,
         )
-        if isinstance(root, dict):
+        if root is None or isinstance(root, dict):
             return root
 
         # OAI-PMH reports errors in a 200 body.
         error_el = root.find(f"{{{_OAI_NS}}}error")
         if error_el is not None:
             if error_el.get("code") == "idDoesNotExist":
-                err = http.not_found(f"No paper found for arXiv ID: {arxiv_id}")
-                cache.put_negative(
-                    NAMESPACE, "versions", canonical, err, ttl_seconds=_NEG_TTL_SECONDS
-                )
-                return err
+                return None
             detail = " ".join((error_el.text or "").split())
             return {
                 "error": f"{LABEL} OAI-PMH rejected the request ({error_el.get('code')}): {detail}",
@@ -476,18 +465,18 @@ async def get_versions(arxiv_id: str, *, force_refresh: bool = False) -> dict[st
             }
 
         record = _parse_versions(root)
-        if record is None:
-            return _parse_error_dict()
-        cache.put(NAMESPACE, "versions", canonical, record)
-        return record
+        return record if record is not None else _parse_error_dict()
 
-    return await cache.cached_lookup(
+    return await fetch.cached_record_fetch(
         single_flight=_single_flight,
         namespace=NAMESPACE,
+        label=LABEL,
         entity="versions",
         canonical=canonical,
         positive_ttl=_VERSIONS_TTL_SECONDS,
-        fetch=_fetch,
+        neg_ttl=_NEG_TTL_SECONDS,
+        fetch_record=_fetch_record,
+        not_found_error=f"No paper found for arXiv ID: {arxiv_id}",
         force_refresh=force_refresh,
         sf_key=("versions", canonical),
     )

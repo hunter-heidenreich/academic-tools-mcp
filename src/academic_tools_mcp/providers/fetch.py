@@ -49,15 +49,6 @@ async def json_get(
     return decode_json(response, label=label, error_fn=error_fn)
 
 
-def _put_negative(
-    namespace: str, entity: str, canonical: str, err: dict[str, Any], neg_ttl: float | None
-) -> None:
-    if neg_ttl is None:
-        cache.put_negative(namespace, entity, canonical, err)
-    else:
-        cache.put_negative(namespace, entity, canonical, err, ttl_seconds=neg_ttl)
-
-
 async def _cached_response_get(
     *,
     single_flight: singleflight.SingleFlight,
@@ -88,7 +79,7 @@ async def _cached_response_get(
             if response.status_code == 404:
                 msg = await on_404() if on_404 is not None else not_found_error
                 err = http.not_found(msg)
-                _put_negative(namespace, entity, canonical, err, neg_ttl)
+                cache.put_negative(namespace, entity, canonical, err, ttl_seconds=neg_ttl)
                 return err
             response.raise_for_status()
             data = decode(response)
@@ -149,7 +140,7 @@ async def cached_record_fetch(
 
         if record is None:
             err = http.not_found(not_found_error)
-            _put_negative(namespace, entity, canonical, err, neg_ttl)
+            cache.put_negative(namespace, entity, canonical, err, ttl_seconds=neg_ttl)
             return err
         if "error" in record:
             return record
@@ -302,7 +293,7 @@ def account_batch_misses(
             continue
         err = http.not_found(not_found_message(canonical))
         if trustworthy:
-            _put_negative(namespace, entity, canonical, err, neg_ttl)
+            cache.put_negative(namespace, entity, canonical, err, ttl_seconds=neg_ttl)
         else:
             err = {"error": err["error"], "retryable": True}
         out[canonical] = err

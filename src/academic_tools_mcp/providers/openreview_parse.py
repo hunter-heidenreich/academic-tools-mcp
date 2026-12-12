@@ -46,8 +46,6 @@ def extract_openreview_id(identifier: str) -> str | None:
         candidate = match.group(1).strip()
         return candidate if _ID_RE.match(candidate) else None
 
-    if "openreview.net" not in text.lower():
-        return None
     parts = proceedings.parse_host_url(text, _OPENREVIEW_HOSTS)
     if parts is None:
         return None
@@ -111,11 +109,6 @@ def _datetime_from_epoch_ms(value: Any) -> datetime | None:
     return datetime.fromtimestamp(ms / 1000.0, tz=UTC)
 
 
-def _year_from_epoch_ms(value: Any) -> int | None:
-    dt = _datetime_from_epoch_ms(value)
-    return dt.year if dt is not None else None
-
-
 def extract_year(
     note: dict[str, Any],
     venue: str | None = None,
@@ -130,8 +123,8 @@ def extract_year(
         if (year := _year_from_text(candidate)) is not None:
             return year
     for ts_key in ("pdate", "odate", "cdate"):
-        if (year := _year_from_epoch_ms(note.get(ts_key))) is not None:
-            return year
+        if (dt := _datetime_from_epoch_ms(note.get(ts_key))) is not None:
+            return dt.year
     return None
 
 
@@ -184,11 +177,6 @@ def parse_search_response(data: Any) -> dict[str, Any] | None:
     }
 
 
-def _iso_date_from_epoch_ms(value: Any) -> str | None:
-    dt = _datetime_from_epoch_ms(value)
-    return dt.strftime("%Y-%m-%d") if dt is not None else None
-
-
 def _note_invitations(note: dict[str, Any]) -> list[str]:
     invs = str_list(note.get("invitations"))
     if (single := non_empty_str(note.get("invitation"))) is not None:
@@ -222,9 +210,10 @@ def _first_str(content: dict[str, Any], *keys: str) -> str | None:
 
 def _parse_review_note(note: dict[str, Any]) -> dict[str, Any]:
     content = as_dict(note.get("content"))
+    dt = _datetime_from_epoch_ms(note.get("cdate"))
     return {
         "review_id": non_empty_str(note.get("id")),
-        "date": _iso_date_from_epoch_ms(note.get("cdate")),
+        "date": dt.strftime("%Y-%m-%d") if dt is not None else None,
         "rating": _score_value(content, "rating", "recommendation", "overall_recommendation"),
         "confidence": _score_value(content, "confidence"),
         "soundness": _score_value(content, "soundness"),

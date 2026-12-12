@@ -52,21 +52,13 @@ _AUTHORS_RE = re.compile(
 
 def extract_neurips_id(identifier: str) -> str | None:
     """Extract canonical ``'<year>/<hash>'`` from ``neurips:...`` or a NeurIPS URL, or ``None``."""
-    text = identifier.strip()
-    if not text:
-        return None
-    if match := _PREFIX_RE.match(text):
-        return f"{match.group(1)}/{match.group(2).lower()}"
-
-    low = text.lower()
-    if "neurips.cc" not in low and "nips.cc" not in low:
-        return None
-    parts = proceedings.parse_host_url(text, _NEURIPS_HOSTS)
-    if parts is None:
-        return None
-    if match := _URL_PATH_RE.match(parts.path):
-        return f"{match.group(1)}/{match.group(2).lower()}"
-    return None
+    return proceedings.extract_prefixed_or_url_id(
+        identifier,
+        prefix_re=_PREFIX_RE,
+        hosts=_NEURIPS_HOSTS,
+        path_re=_URL_PATH_RE,
+        format_match=lambda m: f"{m.group(1)}/{m.group(2).lower()}",
+    )
 
 
 def is_neurips_id(identifier: str) -> bool:

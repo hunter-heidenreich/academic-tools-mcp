@@ -25,11 +25,9 @@ from ..util import config, useragent
 from ..util.jsonshape import as_int, non_empty_str
 from . import fetch
 from .openreview_parse import (
-    FORUM_URL as FORUM_URL,
     canonical_key as canonical_key,
     extract_openreview_id as extract_openreview_id,
     extract_year as extract_year,
-    is_dblp_note as is_dblp_note,
     is_openreview_id as is_openreview_id,
     parse_forum_reviews as parse_forum_reviews,
     parse_note as parse_note,
@@ -162,15 +160,15 @@ async def _stream_pdf_from(
             headers={"Authorization": f"Bearer {bearer}"},
         )
 
-    result, err = await _with_bearer_retry(
+    match await _with_bearer_retry(
         api_version,
         _attempt,
         lambda res: "error" in res and f"{LABEL} HTTP 401:" in str(res["error"]),
-    )
-    if err is not None or result is None:
-        return err or _missing_credentials_error(), False
-
-    return result, result.get("error") == not_found_msg
+    ):
+        case (None, err):
+            return err, False
+        case (result, None):
+            return result, result.get("error") == not_found_msg
 
 
 async def download_pdf(identifier: str, *, force_refresh: bool = False) -> dict[str, Any]:
@@ -223,7 +221,7 @@ def _base_url(api_version: ApiVersion) -> str:
     return _V2_BASE_URL if api_version == "v2" else _V1_BASE_URL
 
 
-async def _login(api_version: ApiVersion) -> tuple[str | None, dict[str, Any] | None]:
+async def _login(api_version: ApiVersion) -> tuple[str, None] | tuple[None, dict[str, Any]]:
     """Authenticate via ``POST /login`` on *api_version* and cache the bearer token."""
     username = config.get("OPENREVIEW_USERNAME")
     password = config.get("OPENREVIEW_PASSWORD")
@@ -273,7 +271,7 @@ def _valid_token(api_version: ApiVersion) -> str | None:
 
 async def _get_token(
     api_version: ApiVersion, *, force_refresh: bool = False
-) -> tuple[str | None, dict[str, Any] | None]:
+) -> tuple[str, None] | tuple[None, dict[str, Any]]:
     """Return a valid bearer token for *api_version*, logging in under a per-version lock."""
     if not force_refresh and (token := _valid_token(api_version)) is not None:
         return token, None
@@ -290,17 +288,20 @@ async def _with_bearer_retry(
     is_unauthorized: Callable[[_T], bool],
 ) -> tuple[_T, None] | tuple[None, dict[str, Any]]:
     """Run ``attempt(bearer)`` with a cached token and transparently re-login once on 401."""
-    token, err = await _get_token(api_version)
-    if err is not None or token is None:
-        return None, err or _missing_credentials_error()
+    match await _get_token(api_version):
+        case (None, err):
+            return None, err
+        case (token, None):
+            pass
 
     result = await attempt(token)
     if is_unauthorized(result):
         _tokens.pop(api_version, None)
-        new_token, relogin_err = await _get_token(api_version, force_refresh=True)
-        if relogin_err is not None or new_token is None:
-            return None, relogin_err or _missing_credentials_error()
-        result = await attempt(new_token)
+        match await _get_token(api_version, force_refresh=True):
+            case (None, relogin_err):
+                return None, relogin_err
+            case (new_token, None):
+                result = await attempt(new_token)
     return result, None
 
 
@@ -329,42 +330,40 @@ async def _authenticated_get(
 async def _fetch_notes_v(
     api_version: ApiVersion,
     params: dict[str, str | int],
-    parse: Callable[[Any], tuple[dict[str, Any] | None, dict[str, Any] | None]],
-) -> tuple[dict[str, Any] | None, dict[str, Any] | None]:
+    parse: Callable[[Any], dict[str, Any] | None],
+) -> dict[str, Any] | None:
     """Fetch ``/notes`` from *api_version* and parse the JSON payload.
 
-    Returns ``(record, None)`` when found, ``(None, None)`` on a definitive miss
-    (404 or empty result), or ``(None, error_dict)`` on auth/transport/parse failure.
+    Returns a parsed record, an ``{"error": ...}`` dict on auth/transport/parse
+    failure, or ``None`` on a definitive miss (404 or empty result).
     """
     response, err = await _authenticated_get(api_version, "/notes", params=params)
     if err is not None or response is None:
-        return None, err
+        return err
     if response.status_code == 404:
-        return None, None
+        return None
     data, err = fetch.decode_json(response, label=LABEL)
     if err is not None:
-        return None, err
+        return err
     return parse(data)
 
 
-def _parse_single_note_payload(data: Any) -> tuple[dict[str, Any] | None, dict[str, Any] | None]:
+def _parse_single_note_payload(data: Any) -> dict[str, Any] | None:
     parsed = parse_search_response(data)
     if parsed is None:
-        return None, http.parse_error_dict(LABEL)
+        return http.parse_error_dict(LABEL)
     notes = parsed["notes"]
-    return (notes[0], None) if notes else (None, None)
+    return notes[0] if notes else None
 
 
-def _parse_forum_reviews_payload(
-    data: Any, canonical: str
-) -> tuple[dict[str, Any] | None, dict[str, Any] | None]:
+def _parse_forum_reviews_payload(data: Any, canonical: str) -> dict[str, Any] | None:
     if not isinstance(data, dict) or not isinstance(data.get("notes"), list):
-        return None, http.parse_error_dict(LABEL)
+        return http.parse_error_dict(LABEL)
     raw_notes = data["notes"]
     if not raw_notes:
-        return None, None
+        return None
     parsed = parse_forum_reviews(raw_notes, canonical)
-    return (parsed, None) if parsed is not None else (None, http.parse_error_dict(LABEL))
+    return parsed if parsed is not None else http.parse_error_dict(LABEL)
 
 
 async def _get_authenticated_entity(
@@ -373,7 +372,7 @@ async def _get_authenticated_entity(
     entity: str,
     positive_ttl: float,
     params: Callable[[str], dict[str, str | int]],
-    parse: Callable[[Any, str], tuple[dict[str, Any] | None, dict[str, Any] | None]],
+    parse: Callable[[Any, str], dict[str, Any] | None],
     not_found_label: str,
     force_refresh: bool = False,
 ) -> dict[str, Any]:
@@ -387,13 +386,9 @@ async def _get_authenticated_entity(
 
         req_params = params(canonical)
         for version in ("v2", "v1"):
-            record, err = await _fetch_notes_v(
-                version, req_params, lambda data: parse(data, canonical)
-            )
-            if err is not None:
-                return err
-            if record is not None:
-                return record
+            result = await _fetch_notes_v(version, req_params, lambda data: parse(data, canonical))
+            if result is not None:
+                return result
         return None
 
     return await fetch.cached_record_fetch(

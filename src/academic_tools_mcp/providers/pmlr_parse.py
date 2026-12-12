@@ -61,22 +61,13 @@ def normalize_volume(volume: str) -> str | None:
 
 def extract_pmlr_id(identifier: str) -> str | None:
     """Extract canonical ``'v<num>/<slug>'`` from ``pmlr:...`` or a PMLR URL, or ``None``."""
-    text = identifier.strip()
-    if not text:
-        return None
-    if match := _PREFIX_RE.match(text):
-        vol, slug = match.group(1), match.group(2).lower().removesuffix(".html")
-        return f"v{vol}/{slug}"
-
-    if "proceedings.mlr.press" not in text.lower():
-        return None
-    parts = proceedings.parse_host_url(text, _PMLR_HOSTS)
-    if parts is None:
-        return None
-    if match := _URL_PATH_RE.match(parts.path):
-        slug = match.group(2).lower().removesuffix(".html")
-        return f"v{match.group(1)}/{slug}"
-    return None
+    return proceedings.extract_prefixed_or_url_id(
+        identifier,
+        prefix_re=_PREFIX_RE,
+        hosts=_PMLR_HOSTS,
+        path_re=_URL_PATH_RE,
+        format_match=lambda m: f"v{m.group(1)}/{m.group(2).lower().removesuffix('.html')}",
+    )
 
 
 def is_pmlr_id(identifier: str) -> bool:

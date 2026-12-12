@@ -16,16 +16,15 @@ from ..store import singleflight
 from ..util import useragent
 from . import fetch, proceedings
 from .neurips_parse import (
-    ABSTRACT_URL_TEMPLATES as ABSTRACT_URL_TEMPLATES,
-    BASE_URL as BASE_URL,
-    BIBTEX_URL as BIBTEX_URL,
-    DEFAULT_PDF_URL as DEFAULT_PDF_URL,
-    YEAR_INDEX_URL as YEAR_INDEX_URL,
+    ABSTRACT_URL_TEMPLATES,
+    BIBTEX_URL,
+    DEFAULT_PDF_URL,
+    YEAR_INDEX_URL,
     canonical_key as canonical_key,
-    extract_neurips_id as extract_neurips_id,
+    extract_neurips_id,
     is_neurips_id as is_neurips_id,
     parse_paper_page as parse_paper_page,
-    parse_year_index as parse_year_index,
+    parse_year_index,
 )
 
 NAMESPACE = "neurips"
