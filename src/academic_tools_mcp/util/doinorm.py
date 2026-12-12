@@ -23,16 +23,10 @@ _DOI_RE = re.compile(rf"^{REGISTRANT_PATTERN}/\S+$")
 
 
 def normalize(doi: str) -> str:
-    """Normalize a DOI to bare form (``10.1234/example``).
+    """Normalize a DOI to bare form (``10.1234/example``), stripping ``doi:`` prefixes and resolver URLs.
 
-    Accepts a bare DOI, an any-case ``doi:`` prefix, and a resolver URL (hosts and
-    schemes per ``_DOI_URL_RE``). A URL's query and fragment are cut; a bare DOI keeps
-    a literal ``?``/``#`` — legal suffix characters, so cutting would key another paper.
-
-    Anything unrecognised comes back stripped of whitespace and any ``doi:``
-    prefix; the caller decides whether that's an error.
-
-    Idempotent: ``normalize(normalize(s)) == normalize(s)`` for every input.
+    Strips query/fragment from resolver URLs only (bare DOIs may legally contain ``?``/``#``).
+    Unrecognized inputs return stripped of whitespace and any ``doi:`` prefix. Idempotent.
     """
     doi = doi.strip()
 
@@ -46,11 +40,7 @@ def normalize(doi: str) -> str:
 
 
 def canonical(doi: str) -> str:
-    """Cache-key form: ``normalize`` plus a case fold.
-
-    DOIs are case-insensitive by spec; ``normalize`` doesn't fold because the
-    request keeps the caller's case.
-    """
+    """Lowercased cache-key form of ``normalize(doi)`` (DOIs are case-insensitive)."""
     return normalize(doi).lower()
 
 

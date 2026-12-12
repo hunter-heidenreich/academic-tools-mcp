@@ -17,7 +17,6 @@ from . import fetch
 
 NAMESPACE = "biorxiv"
 
-# Agent-facing provider name; every site that names us reads it.
 LABEL = "bioRxiv"
 _BASE_URL = "https://api.biorxiv.org"
 
@@ -27,9 +26,7 @@ def _get_client() -> httpx.AsyncClient:
     return clients.get_client(NAMESPACE, headers=useragent.headers(), timeout=30.0)
 
 
-# Shared by both servers. Exported for the reason ``doinorm`` exports
-# ``REGISTRANT_PATTERN``: ``corpus`` inverts a stored stem and needs the prefix,
-# not the function.
+# Shared by bioRxiv and medRxiv.
 DOI_PREFIX = "10.1101/"
 
 _single_flight = singleflight.SingleFlight()
@@ -70,41 +67,19 @@ async def _throttled_get(url: str, **kwargs: Any) -> httpx.Response:
 # DOI normalization
 # ---------------------------------------------------------------------------
 
-# As permissive as ``doinorm._DOI_URL_RE``, and for the same reason: a spelling this
-# misses is one ``manual`` files the same paper under a second time. The capture is the
-# path after ``/content/``, minus query, fragment and trailing slash; ``_RENDER_TAIL_RE``
-# trims its tail.
 _BIORXIV_URL_RE = re.compile(
     r"(?:https?://)?(?:www\.)?(?:bio|med)rxiv\.org/content/([^\s?#]+?)/?(?:[?#].*)?$",
     re.IGNORECASE,
 )
 
-# A rendering of the paper rather than the paper: a version suffix and anything after
-# it (``v2``, ``v2.full.pdf``), or a trailing dotted *word* segment (``.full``,
-# ``.abstract``, ``.supplementary-material``). The word alternative's non-digit first
-# character is what keeps it off the DOI's own dotted suffix — every segment of
-# ``2024.01.01.573838`` is numeric.
-#
-# Invariant: the version is not identity here, deliberately the opposite of ``arxiv``.
-# bioRxiv mints one DOI for all versions, the details API is only ever asked for the
-# whole set (``/na/``) and ``_pick_latest_version`` takes the newest; a suffixed key
-# names no record and upstream rejects it ("DOI not recognizable") as a well-formed
-# empty collection, which this module would negative-cache as a definitive miss.
+# Strips version suffixes (``v2``, ``v2.full.pdf``) and dotted rendering tails (``.full``,
+# ``.abstract``); non-digit first char avoids matching numeric DOI segments.
+# Unlike arXiv, bioRxiv mints one DOI across all versions and rejects versioned DOIs.
 _RENDER_TAIL_RE = re.compile(r"(?:v\d+[^/]*|(?:\.[^./\d][^./]*)+)/?$", re.IGNORECASE)
 
 
 def _normalize_doi(doi: str) -> str:
-    """Normalize a bioRxiv/medRxiv DOI to bare, versionless form.
-
-    Generic spellings (bare, ``doi:``, doi.org URL) are :mod:`doinorm`'s; bioRxiv's own
-    is the content URL, any case, with or without scheme, version suffix and rendering
-    tail::
-
-        www.biorxiv.org/content/10.1101/2024.01.01.573838v1.abstract
-        https://www.medrxiv.org/content/10.1101/2020.01.01.12345v2.full.pdf
-
-    Idempotent.
-    """
+    """Normalize a bioRxiv/medRxiv DOI or content URL to bare, versionless form."""
     doi = doinorm.normalize(doi)
 
     if m := _BIORXIV_URL_RE.match(doi):
@@ -133,12 +108,7 @@ def is_biorxiv_doi(doi: str) -> bool:
 
 
 def _parse_authors(author_str: Any) -> list[dict[str, str]]:
-    """Parse bioRxiv's ``"Last, First; Last, First; ..."`` into structured dicts.
-
-    ``Any``, not ``str``: the value arrives from untyped JSON, where a list reaches
-    ``.split`` as an ``AttributeError`` that is in neither ``_PARSE_ERRORS`` nor
-    ``HTTPX_ERRORS`` — so it would escape the provider instead of surfacing as an error.
-    """
+    """Parse bioRxiv's ``"Last, First; ..."`` string into ``[{"name": ...}]``."""
     authors: list[dict[str, str]] = []
     if not isinstance(author_str, str) or not author_str:
         return authors
@@ -159,11 +129,7 @@ def _parse_authors(author_str: Any) -> list[dict[str, str]]:
 
 
 def _safe_version(entry: dict[str, Any]) -> int:
-    """Parse a collection entry's version as int, treating junk as 0.
-
-    A malformed entry must not crash ``_pick_latest_version`` (and with it the
-    whole ``get_paper`` call) — an unparseable version just sorts to the bottom.
-    """
+    """Parse a collection entry's version as int, falling back to 0 when unparseable."""
     return jsonshape.coerce_int(entry.get("version")) or 0
 
 
@@ -208,12 +174,7 @@ def _parse_funding(raw: dict[str, Any]) -> list[dict[str, str | None]]:
 
 
 def _pdf_url(server: str, doi: str, version: str) -> str | None:
-    """The content host's PDF URL for one revision, or ``None`` when it wouldn't name one.
-
-    The identifier here is an upstream *body* field, not the caller's argument, and this
-    URL goes straight to ``stream_to_file`` — so it is encoded and re-checked exactly as
-    ``_get_details`` does for the API path, rather than interpolated raw.
-    """
+    """Build and validate the content host's PDF URL for one revision, or ``None``."""
     if not doi or "" in doi.split("/"):
         return None
     path = f"{quote(doi, safe='/')}v{quote(version, safe='')}.full.pdf"
@@ -234,12 +195,7 @@ def _parse_versions(collection: list[dict[str, Any]]) -> list[dict[str, Any]]:
 
 
 def _parse_paper(raw: dict[str, Any], requested_doi: str = "") -> dict[str, Any]:
-    """Convert a raw bioRxiv API entry into a normalized paper dict.
-
-    A key present as JSON ``null`` defeats ``.get(k, default)``, so every field read here
-    goes through ``_text_or_none``: it folds ``null``, a blank and a wrong type alike, and
-    the fields the PDF URL is built from must be strings before they reach it.
-    """
+    """Convert a raw bioRxiv API entry into a normalized paper dict."""
     server = "medrxiv" if "medrxiv" in (_text_or_none(raw, "server") or "").lower() else "biorxiv"
     version = _text_or_none(raw, "version") or "1"
     doi = _text_or_none(raw, "doi") or requested_doi
@@ -274,14 +230,10 @@ def _parse_paper(raw: dict[str, Any], requested_doi: str = "") -> dict[str, Any]
 
 
 async def get_paper(doi: str, *, force_refresh: bool = False) -> dict[str, Any]:
-    """Fetch a paper by bioRxiv/medRxiv DOI, with its journal version's name and date.
+    """Fetch a bioRxiv/medRxiv paper by DOI, merged with journal publication info.
 
-    ``published_journal`` / ``published_date`` come from ``get_publication``: ``None``
-    when unpublished or that lookup fails. Merged outside the details cache, so a
-    ``/pubs`` failure is not kept for the record's TTL.
-
-    ``force_refresh=True`` drops every cache half before fetching — how the agent picks
-    up a ``published_doi`` that has just appeared.
+    ``published_journal`` and ``published_date`` are fetched outside the details cache
+    so a ``/pubs`` failure is not cached for the record's TTL.
     """
     paper = await _get_details(doi, force_refresh=force_refresh)
     if "error" in paper:
@@ -395,11 +347,7 @@ def _servers_for(bare: str) -> tuple[str, str]:
 
 
 async def _get_details(doi: str, *, force_refresh: bool = False) -> dict[str, Any]:
-    """The ``/details`` record for a bioRxiv/medRxiv DOI, using cache when available.
-
-    Asks the likelier server first, then the other unless the first returned a
-    non-empty well-formed collection. Concurrent callers share a fetch.
-    """
+    """Fetch the cached ``/details`` record, probing the likelier server first."""
     bare = _normalize_doi(doi)
     canonical = bare.lower()
     not_found_error = f"No paper found for DOI: {doi}"
@@ -492,12 +440,7 @@ def pdf_path(doi: str) -> Path:
 
 
 async def download_pdf(doi: str, *, force_refresh: bool = False) -> dict[str, Any]:
-    """Download the PDF for a bioRxiv/medRxiv paper and cache it locally.
-
-    Returns the file path and size, or an error. ``force_refresh=True`` re-downloads
-    and atomically replaces the cached file — one DOI covers every version, so a revision
-    lands under the same key. Concurrent callers for one DOI share a download.
-    """
+    """Download and locally cache the PDF for a bioRxiv/medRxiv paper."""
     canonical = canonical_key(doi)
 
     async def _resolve_url() -> str | dict[str, Any]:

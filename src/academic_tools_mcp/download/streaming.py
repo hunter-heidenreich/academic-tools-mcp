@@ -28,11 +28,7 @@ _CHUNK_SIZE = 64 * 1024
 
 
 async def _error_snippet(response: httpx.Response) -> str:
-    """The head of an error body, without buffering the rest.
-
-    No chunk_size: a size makes httpx materialise every slice first. No
-    `aclosing` either — `client.stream`'s own `finally` closes the response.
-    """
+    """Read and decode the first chunk prefix of an error body without buffering the rest."""
     async for chunk in response.aiter_bytes():
         return chunk[: http.ERROR_SNIPPET_BYTES].decode("utf-8", "replace")
     return ""
@@ -60,14 +56,7 @@ async def _require_public_url(request: httpx.Request) -> None:
 
 
 def resolve_max_pdf_bytes() -> int | None:
-    """Resolve the ``MAX_PDF_BYTES`` env var.
-
-    Returns the cap in bytes, or None when ``config._DISABLE_VALUES`` disables
-    it. Everything else — unset, empty, unparseable, or a parsed value ``<= 0``
-    — falls back to the default, so a mistyped cap can't silently drop the disk
-    guard: ``on_nonpositive="default"`` reads "-1" as a typo, not as the
-    unlimited idiom it is elsewhere.
-    """
+    """Resolve ``MAX_PDF_BYTES`` (``None`` when disabled; unset/invalid/non-positive uses default)."""
     return config.number(
         "MAX_PDF_BYTES",
         _DEFAULT_MAX_PDF_BYTES,
@@ -109,32 +98,12 @@ async def stream_to_file(
     not_found_message: str | None = None,
     require_pdf: bool = False,
 ) -> dict[str, Any]:
-    """Stream a GET response to ``dest``, atomically, with a size cap.
+    """Stream a GET response atomically to ``dest`` while holding ``slot_factory()``.
 
-    ``slot_factory()`` returns an async context manager holding the
-    provider's rate-limit slot on entry. It is held for the whole download:
-    an open connection counts toward the concurrency cap, so releasing early
-    would let a fan-out exceed documented limits.
-
-    ``namespace`` is the provider's cache namespace and ``provider_label`` its
-    human-facing name — the same split as ``Throttle``: the label reaches the
-    agent in the error message, the namespace files a disk failure under the
-    row that already holds this provider's cache counters.
-
-    ``require_pdf=True`` rejects a non-PDF before anything is written — the
-    open-access path's URL can resolve to a publisher landing page.
-    Content-Type is an advisory early-out only (publishers mislabel both
-    ways); the ``%PDF-`` magic bytes are authoritative, so an
-    ``octet-stream`` PDF still passes. Native providers leave it ``False``.
-
-    Returns ``{path, size_bytes, cached: False}``, or an error dict: a 404, a
-    not-a-PDF rejection or an invalid/unsupported URL → ``retryable: False``; over
-    the cap adds ``max_bytes``; an empty body or a disk failure → ``retryable:
-    True``, never a raised ``OSError``. Any other non-2xx is
-    ``http.response_error_dict``'s verdict on a bounded body prefix, which leaves
-    an unclassified 4xx unflagged; a transport failure is ``http.error_dict``'s.
-    A prefix read costs the connection — httpcore drops one left unread — which
-    beats an unbounded buffer.
+    Enforces ``MAX_PDF_BYTES`` and public-host URL checks (including redirects).
+    When ``require_pdf=True``, rejects ``text/html``/``text/plain`` early and
+    requires a ``%PDF-`` header in the first chunk. Returns
+    ``{path, size_bytes, cached: False}`` or a structured error dict.
     """
 
     def _err(message: str, *, retryable: bool = False, **extra: Any) -> dict[str, Any]:

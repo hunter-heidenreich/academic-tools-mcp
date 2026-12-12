@@ -1,9 +1,4 @@
-"""Pure payload shapers for paper metadata, author pages, and entity profiles.
-
-Separated from :mod:`.paper` so the MCP tool module owns only identifier
-resolution, provider/fallback orchestration, and ``@mcp.tool`` docstrings, while
-every synchronous dict transformation can be unit-tested without async fixtures.
-"""
+"""Pure payload shapers for paper metadata, author pages, and entity profiles."""
 
 from collections.abc import Callable
 from typing import Any, Literal
@@ -172,16 +167,12 @@ def format_openalex_via_preprint(
     base = format_openalex_metadata(work, journal_canonical)
     base["_source"] = source
     base[preprint_key] = preprint
-    base["followed_published"] = True  # symmetric with the False on fall-through
+    base["followed_published"] = True
     return base
 
 
 def format_crossref_metadata(work: dict[str, Any], canonical_id: str | None) -> dict[str, Any]:
-    """Crossref work → the unified metadata shape.
-
-    Mirrors :func:`format_openalex_metadata`'s key set, with ``pmid`` / ``pmcid`` /
-    ``arxiv_id`` / ``is_oa`` / ``oa_status`` / ``oa_url`` / ``pdf_url`` always null.
-    """
+    """Shape a Crossref work into the unified metadata envelope (OA/ID fields null)."""
     year, date = crossref.work_date(work)
     return {
         "_source": "crossref",
@@ -194,7 +185,6 @@ def format_crossref_metadata(work: dict[str, Any], canonical_id: str | None) -> 
         "type": work.get("type"),
         "language": work.get("language"),
         "venue": unwrap_first(work.get("container-title")),
-        # Crossref's own name for the same number; int-guarded, the value is untyped JSON.
         "cited_by_count": as_int(work.get("is-referenced-by-count")),
     }
 
@@ -227,13 +217,7 @@ def authors_page(
     *,
     build: Callable[[dict[str, Any]], tuple[dict[str, Any], list[str]]] | None = None,
 ) -> dict[str, Any]:
-    """One page of authors plus that page's deduped institution roll-up.
-
-    ``build`` turns one provider row into ``(author, institution names)`` (defaults
-    to returning the row as-is with no institutions); the slice, the order-preserving
-    dedupe and the key set are shared across all sources. ``author_count`` is the
-    **whole** list the page was sliced from, never the page.
-    """
+    """Slice ``rows[start:end]`` into a page of authors with a deduped institution roll-up."""
     page_authors: list[dict[str, Any]] = []
     page_institutions: list[str] = []
     for row in rows[start:end]:
@@ -254,14 +238,7 @@ def authors_page(
 
 
 def format_crossref_authors(work: dict[str, Any], start: int, end: int) -> dict[str, Any]:
-    """One page of Crossref authors, in :func:`format_openalex_authors`' shape.
-
-    ``institutions`` is real here — Crossref carries a per-author ``affiliation``
-    — but usually empty, since most publishers do not deposit it; the
-    ``page_institutions`` keys are emitted either way, so a paginating agent
-    never feature-detects. ``author_count`` counts the **filtered** list the page
-    was sliced from, never the raw one.
-    """
+    """Format one page of Crossref authors in :func:`format_openalex_authors`' shape."""
 
     def build(a: dict[str, Any]) -> tuple[dict[str, Any], list[str]]:
         inst_names = institution_names(a.get("affiliation"), "name")
@@ -277,11 +254,7 @@ def format_crossref_authors(work: dict[str, Any], start: int, end: int) -> dict[
 
 
 def format_openalex_authors(work: dict[str, Any], start: int, end: int) -> dict[str, Any]:
-    """One page of OpenAlex authors, plus that page's deduped institution roll-up.
-
-    Returns ``{author_count, authors, page_institutions, page_institution_count}``,
-    ``author_count`` being the whole list; the caller adds the shared envelope.
-    """
+    """Format one page of OpenAlex authors and their deduped institutions."""
 
     def build(a: dict[str, Any]) -> tuple[dict[str, Any], list[str]]:
         author_info = as_dict(a.get("author"))
@@ -305,12 +278,7 @@ def authors_envelope(
     end: int,
     page_slice: dict[str, Any],
 ) -> dict[str, Any]:
-    """The shared envelope around one author page.
-
-    One home for the key set and for ``has_more``, which is the page's end against
-    the *whole* list — so the Crossref branch and the provider branch cannot answer
-    the "is there more?" question differently for the same paper.
-    """
+    """Wrap a sliced author page in the shared paginated response envelope."""
     return {
         "_source": source,
         "_canonical_id": canonical_id,
@@ -350,7 +318,6 @@ def format_author_profile(author: dict[str, Any]) -> dict[str, Any]:
             {
                 "institution": inst.get("display_name"),
                 "country_code": inst.get("country_code"),
-                # Ints or nothing, so a mixed list can't make ``sorted`` raise.
                 "years": sorted(y for y in years if as_int(y) is not None),
             }
         )

@@ -24,8 +24,7 @@ _ARXIV_URL_RE = re.compile(
     re.IGNORECASE,
 )
 
-# arXiv's DataCite registrant prefix, public as ``acl.ACL_DOI_PREFIX`` is: one
-# spelling, not two.
+# arXiv's DataCite DOI prefix.
 ARXIV_DOI_PREFIX = "10.48550/arXiv."
 _ARXIV_DOI_RE = re.compile(rf"^{re.escape(ARXIV_DOI_PREFIX)}(.+)$", re.IGNORECASE)
 
@@ -48,18 +47,9 @@ def _is_arxiv_shape(candidate: str) -> bool:
 
 
 def normalize_arxiv_id(arxiv_id: str) -> str:
-    """Normalize an arXiv identifier to a bare ID (with version if present).
+    """Normalize an arXiv ID, ``arXiv:`` prefix, arXiv URL, or DataCite DOI to bare form.
 
-    Accepts:
-      - bare ID: 2301.00001, 2301.00001v2, hep-th/9901001
-      - ``arXiv:`` prefix in any case, with or without a space
-      - an ``abs``/``pdf``/``html`` URL, either scheme (or none), optional ``www.`` /
-        ``export.`` host label, optional ``.pdf`` extension and trailing slash
-      - arXiv's DataCite DOI (``10.48550/arXiv.…``), in any spelling ``doinorm.normalize`` takes
-
-    Case is preserved (``canonical_arxiv_id`` owns the fold); an unrecognised string
-    comes back stripped of whitespace and any ``arXiv:`` prefix. **Idempotent for every
-    input** — the step order below is what keeps it that way.
+    Preserves case and version suffix; idempotent for every input.
     """
     arxiv_id = arxiv_id.strip()
 
@@ -88,11 +78,7 @@ def canonical_arxiv_id(arxiv_id: str) -> str:
 
 
 def is_arxiv_id(identifier: str) -> bool:
-    """The shape test ``routing.resolve_target`` routes on, over the canonical form.
-
-    An id this rejects lands in ``manual`` under a key already arXiv's, so the
-    same paper caches, downloads and converts twice.
-    """
+    """Return True if ``identifier`` normalizes to a valid new- or old-style arXiv ID."""
     return _is_arxiv_shape(canonical_arxiv_id(identifier))
 
 
@@ -113,11 +99,7 @@ def _version_number(arxiv_id: str) -> int:
 
 
 def id_from_entry(paper: dict[str, Any]) -> str:
-    """The bare, versioned ID from an Atom entry's ``id`` URL. Never a local ``split``.
-
-    ``isinstance``, not truthiness: a non-string ``id`` degrades to ``""`` instead of
-    reaching ``.strip()`` as an AttributeError.
-    """
+    """Extract the bare, versioned arXiv ID from an Atom entry's ``id`` URL, or ``""``."""
     raw = paper.get("id")
     return normalize_arxiv_id(raw) if isinstance(raw, str) else ""
 
@@ -128,10 +110,7 @@ def id_from_entry(paper: dict[str, Any]) -> str:
 
 
 def _is_error_entry(entry: ET.Element) -> bool:
-    """arXiv answers a bad id *or* a bad query with an ``api/errors`` entry, under 400 or 200.
-
-    Shared so ``search_papers`` classifies it the way ``get_paper`` does.
-    """
+    """Return True if an Atom entry is arXiv's ``api/errors`` error record."""
     id_el = entry.find(f"{{{_ATOM_NS}}}id")
     return id_el is not None and "api/errors" in (id_el.text or "")
 

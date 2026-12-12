@@ -11,7 +11,7 @@ bioRxiv: `2301.00001` means "whatever is current", `2301.00001v2` that revision.
 Do not "normalize" it away.
 
 **`_ARXIV_URL_RE` is permissive on purpose.** A spelling `normalize_arxiv_id`
-rejects is not an arXiv *shape* either, so `manual.resolve_target` files the paper
+rejects is not an arXiv *shape* either, so `routing.resolve_target` files the paper
 under `manual` and the same paper caches, downloads and converts twice. That cost
 is what buys the latitude.
 

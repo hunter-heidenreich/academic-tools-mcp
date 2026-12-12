@@ -127,13 +127,13 @@ can pass `page=0`, so constrain the test domain rather than clamping.
 ## Search tools
 
 - **Search hits warm the *provider's own* cache, not the dispatcher's.**
-  `manual.resolve_metadata_source()` sends every plain DOI to **OpenAlex**, so a
+  `routing.resolve_metadata()` sends every plain DOI to **OpenAlex**, so a
   `search_crossref_by_title` hit is free only for the reference tools and the
   `fallback_crossref` path — never for `get_paper_metadata`. `openalex.search_works`
   is the one that lands where the dispatcher looks. **This file is the authority**;
   a docstring, `README.md` or `app.py`'s `instructions=` string that says otherwise
   is the one to fix.
-- **Date extraction is single-homed** in `app.crossref_date` / `_CROSSREF_DATE_KEYS`.
+- **Date extraction is single-homed** in `crossref.work_date` (`providers/crossref_parse.py`).
   Don't add a second walker.
 - **Nothing below a Crossref item is typed, so every read of one is shape-guarded**
   — `jsonshape.as_dict` / `jsonshape.dict_list` are the shared guards for both

@@ -14,13 +14,7 @@ from . import atomic, singleflight
 
 
 def _resolve_cache_root() -> Path:
-    """Resolve the on-disk cache root.
-
-    ``CACHE_DIR`` wins — an installed wheel's project tree isn't writable —
-    otherwise ``.cache/`` under ``config.project_root()``, which finds the root
-    *by name*: a ``parents[n]`` here counts from this module's depth and would be
-    right for at most one of the two modules that need the root.
-    """
+    """Resolve the on-disk cache root: ``CACHE_DIR`` if set, else ``project_root() / '.cache'``."""
     configured = config.get("CACHE_DIR")
     if configured:
         return Path(configured).expanduser()
@@ -49,28 +43,17 @@ _UNBOUNDED_JSON_ENTITIES = frozenset({"sections", "doi_index"})
 _NEG_SUBDIR = "_neg"
 
 
-# Well past any legitimate write (mkstemp -> os.replace is milliseconds), short
-# enough that an operator watching leakage doesn't wait it out.
+# Well past any legitimate write (NamedTemporaryFile -> os.replace is milliseconds).
 _ORPHAN_TMP_AGE_SECONDS = 3600.0
 
 
 def cache_dir(namespace: str, entity: str) -> Path:
-    """Build the directory for a namespace/entity pair. Creates nothing.
-
-    e.g. ``openalex``/``works`` -> ``.cache/openalex/works/``. Public because the
-    path builders live elsewhere (``stems``). Reads ``CACHE_ROOT`` per call — tests
-    redirect that attribute; don't capture it.
-    """
+    """Return ``CACHE_ROOT / namespace / entity`` without creating it (reads ``CACHE_ROOT`` per call)."""
     return CACHE_ROOT / namespace / entity
 
 
 def _cache_key(identifier: str) -> str:
-    """Hash an arbitrary identifier into a safe, exact filename.
-
-    Exact, never normalizing: canonicalize first (``doinorm.canonical``). Hashing
-    also keeps case-variant identifiers apart on a case-insensitive filesystem, so
-    macOS and Linux agree on what is one entry.
-    """
+    """SHA-256 hex digest of ``identifier`` (exact, no normalization; case-safe on macOS/Linux)."""
     return hashlib.sha256(identifier.encode("utf-8")).hexdigest()
 
 
@@ -92,13 +75,7 @@ def _unlink_quietly(path: Path) -> bool:
 
 
 def _read_entry(path: Path, *, max_age_seconds: float | None = None) -> dict[str, Any] | None:
-    """Read a cache file, or heal it away. The one home for that bargain.
-
-    Returns None for anything not a live, well-formed dict — over-age by mtime,
-    unparseable, not a dict — unlinking it so the next put writes cleanly. A failed
-    ``stat`` unlinks nothing: absent, or unreachable anyway. Skipping fsync on write
-    is survivable only because every read comes through here.
-    """
+    """Read a JSON dict entry, unlinking it on expiry, corruption, or wrong JSON type."""
     try:
         mtime = path.stat().st_mtime
     except OSError:
@@ -119,13 +96,7 @@ def _read_entry(path: Path, *, max_age_seconds: float | None = None) -> dict[str
 
 
 def _write_entry(namespace: str, path: Path, entry: dict[str, Any]) -> bool:
-    """Serialise ``entry`` to ``path`` atomically; report whether it landed.
-
-    ``indent=2`` trades bytes for a record an operator can read unaided, and
-    ``ensure_ascii=False`` is what keeps it readable — at the cost of the second
-    absorbed error below. A payload that won't serialise at all (a ``TypeError``,
-    a circular reference) is a programming error and still propagates.
-    """
+    """Atomically write ``entry`` as UTF-8 JSON; return False on OS/encoding failure."""
     payload = json.dumps(entry, ensure_ascii=False, indent=2)
     try:
         atomic.write_text(path, payload)
@@ -146,20 +117,11 @@ def get(
     max_age_seconds: float | None = None,
     count: bool = True,
 ) -> dict[str, Any] | None:
-    """Retrieve a cached response, or None if there isn't a live one.
+    """Retrieve a cached response, or None if missing/expired.
 
-    ``max_age_seconds`` evicts entries older than that (by mtime) and returns
-    None; exactly that age still serves. Pass it for data that drifts — citation
-    counts, bioRxiv's late ``published_doi``, the OpenCitations graph — and omit it
-    for data immutable once written.
-
-    **Eviction is destructive, so a TTL belongs to the ``(namespace, entity)``
-    pair, not to the call site.** A reader passing a shorter one unlinks the entry
-    for everyone, including the reader that would still have served it.
-
-    Only a serve moves a counter, and only ``cache_hits``; ``cache_misses`` means
-    "went upstream" and is booked on the fetch side. ``count=False`` for a read
-    that isn't a lookup being served — ``warm``, ``papers``' sections reads.
+    Eviction is destructive: ``max_age_seconds`` belongs to the ``(namespace, entity)``
+    pair, not the call site, because a shorter TTL unlinks the entry for all readers.
+    Pass ``count=False`` for internal reads that do not serve a lookup.
     """
     data = _read_entry(_entry_path(namespace, entity, identifier), max_age_seconds=max_age_seconds)
     if count and data is not None:
@@ -184,30 +146,13 @@ def warm(
     *,
     max_age_seconds: float,
 ) -> None:
-    """Opportunistically cache a record a *search* returned, never clobbering a live one.
-
-    TTL-aware rather than a presence test: fresher search data replaces an entry
-    already past ``max_age_seconds``. Pass the same TTL the provider's reader uses,
-    or the two disagree about what "fresh" means. ``count=False``: warming is not a
-    lookup being served.
-
-    Which keys a hit warms is provider policy and stays there — crossref derives
-    one from ``item["DOI"]``, arxiv a versioned/bare pair.
-    """
+    """Cache a search-returned record without clobbering a live entry (use the reader's TTL)."""
     if get(namespace, entity, identifier, max_age_seconds=max_age_seconds, count=False) is None:
         put(namespace, entity, identifier, data)
 
 
-# ---------------------------------------------------------------------------
-# Negative cache (TTL-bounded)
-# ---------------------------------------------------------------------------
-
-# A negative entry records a *definitive* "not found" (404 or equivalent), never
-# a transient failure — those stay retryable.
-#
-# These expire by an ``_expires_at`` stamped into the entry, not by mtime the way
-# positives do: ``put_negative`` takes a per-call TTL, and a reader has no way to
-# recover which one the writer chose.
+# Negative cache: definitive "not found" entries, expired via an embedded ``_expires_at``
+# timestamp because ``put_negative`` accepts a per-call TTL.
 
 
 def _is_expired_negative(entry: dict[str, Any], now: float) -> bool:
@@ -220,12 +165,7 @@ def _is_expired_negative(entry: dict[str, Any], now: float) -> bool:
 
 
 def get_negative(namespace: str, entity: str, identifier: str) -> dict[str, Any] | None:
-    """Return the cached negative result if present and unexpired, else None.
-
-    The caller can return it as-is: ``_expires_at`` is stripped, so the agent
-    sees the shape it would get from a fresh 404. Expired entries unlink on
-    read; :func:`_read_entry` handles the rest.
-    """
+    """Return an unexpired negative entry (with ``_expires_at`` stripped), or None."""
     path = _neg_path(namespace, entity, identifier)
     entry = _read_entry(path)
     if entry is None:
@@ -247,23 +187,13 @@ def put_negative(
     *,
     ttl_seconds: float = _DEFAULT_NEG_TTL_SECONDS,
 ) -> bool:
-    """Store a negative result with a TTL. Returns whether the write landed.
-
-    ``data`` is the error payload the caller would otherwise return directly
-    (``{"error": "No paper found for arXiv ID: X"}``). Every key round-trips
-    except ``_expires_at``, which is reserved: added here, stripped on read.
-    """
+    """Store a negative result with a TTL (reserves ``_expires_at``). Returns whether it landed."""
     entry = {**data, "_expires_at": time.time() + ttl_seconds}
     return _write_entry(namespace, _neg_path(namespace, entity, identifier), entry)
 
 
 def invalidate(namespace: str, entity: str, identifier: str) -> None:
-    """Drop both cache halves for one identifier.
-
-    Both together, so a forced refresh of a previously-404'd identifier stops
-    serving the cached error. Also the way a stale sections index is dropped
-    when a paper's markdown is replaced.
-    """
+    """Unlink both positive and negative cache entries for an identifier."""
     _unlink_quietly(_entry_path(namespace, entity, identifier))
     _unlink_quietly(_neg_path(namespace, entity, identifier))
 

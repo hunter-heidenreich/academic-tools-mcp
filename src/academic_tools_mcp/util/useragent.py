@@ -25,10 +25,7 @@ _MAILTO_PREFIX = "mailto:"
 
 @cache
 def package_version() -> str:
-    """Version of the installed distribution, or a clear placeholder.
-
-    Cached because every ``_get_client`` rebuilds its headers per request.
-    """
+    """Return the installed distribution version, or ``_UNKNOWN_VERSION`` (cached)."""
     try:
         return version(_DISTRIBUTION)
     except PackageNotFoundError:

@@ -1,25 +1,8 @@
-"""Shared HTTP error normalization, transparent retry and quota accounting.
+"""Shared HTTP error normalization, transparent retry, and quota accounting.
 
-Every client wraps its request block in ``try/except HTTPX_ERRORS`` and returns
-``error_dict(provider, exc)``, so a transient failure (``_RETRYABLE_STATUSES``, timeout,
-network, backpressure) reaches the agent as the same ``{error, ...}`` dict a per-paper /
-per-author lookup miss does — one error contract regardless of why the call failed.
-
-Usage. The client is the provider's pooled singleton and the GET goes through its throttle
-— never a bare ``httpx.AsyncClient``, which bypasses pooling, rate limiting, retry and stats::
-
-    from ..net import http
-
-    try:
-        response = await _throttled_get(url, params=params)
-        if response.status_code == 404:
-            return http.not_found("No paper found for ...")
-        response.raise_for_status()
-        # ... parse and return success
-    except _PARSE_ERRORS:
-        return _parse_error_dict()
-    except http.HTTPX_ERRORS as e:
-        return http.error_dict("OpenAlex", e)
+Clients wrap requests in ``try/except HTTPX_ERRORS`` and return ``error_dict(provider, exc)``,
+normalizing transient failures (retryable statuses, timeouts, network errors, backpressure,
+and exhausted quotas) into a uniform ``{error, ...}`` contract.
 """
 
 import asyncio
@@ -41,13 +24,7 @@ ERROR_SNIPPET_BYTES = 200
 
 
 class LocalBackpressureError(Exception):
-    """Raised when a throttle has too many requests already queued.
-
-    Not a server-side 429: the client is refusing to stack more work behind its own rate
-    limiter. It is in ``HTTPX_ERRORS``, so it reaches the agent through ``error_dict`` like
-    any upstream failure, and ``provider`` is the throttle's ``label`` — the agent-facing
-    name, which ``error_dict`` prefers over its own argument.
-    """
+    """Raised when a throttle's queue is full; caught via ``HTTPX_ERRORS``."""
 
     def __init__(
         self,
@@ -204,13 +181,7 @@ def parse_error_dict(provider: str, *, detail: str = "could not be parsed") -> d
 
 
 def _retry_after_seconds(response: httpx.Response) -> float | None:
-    """Parse a ``Retry-After`` value, in either form RFC 9110 permits.
-
-    **Both forms must parse**: Cloudflare- and Wikimedia-fronted endpoints emit the HTTP-date
-    form, and dropping it falls back to our own backoff against a server that explicitly asked
-    for minutes. Returns ``None`` for a missing, unparseable, non-positive or non-finite value,
-    leaving the caller's own backoff to apply.
-    """
+    """Parse ``Retry-After`` in either RFC 9110 form (delta-seconds or HTTP-date), or None."""
     value = _header_number(response, "retry-after")
     if value is None:
         raw = (response.headers.get("retry-after") or "").strip()
@@ -281,11 +252,7 @@ def record_quota(provider: str, response: httpx.Response) -> None:
 
 
 def _quota_dict(exc: QuotaExhaustedError) -> dict[str, Any]:
-    """Structured local refusal for a spent budget. ``retry_after_seconds`` is unclamped.
-
-    No ``provider`` fallback, unlike ``_backpressure_dict``: only a ``Throttle`` raises
-    this, so ``exc.provider`` is always the agent-facing label.
-    """
+    """Structured local refusal for a spent budget (``retry_after_seconds`` is unclamped)."""
     wait = exc.retry_after_seconds
     return {
         "error": (
@@ -300,12 +267,7 @@ def _quota_dict(exc: QuotaExhaustedError) -> dict[str, Any]:
 
 
 def _backpressure_dict(provider: str, exc: LocalBackpressureError) -> dict[str, Any]:
-    """Structured local refusal, carrying both remediations.
-
-    How long to wait and how much parallelism is safe each go in the message *and* in a
-    field, so neither kind of agent has to parse the other's form — except
-    ``retry_after_seconds``, omitted at gap 0, where "retry after 0s" is not advice.
-    """
+    """Structured local backpressure refusal (omits ``retry_after_seconds`` when gap is 0)."""
     # A Throttle's `label` is the agent-facing name; the argument is a fallback.
     provider = exc.provider or provider
     gap = exc.min_gap_seconds
@@ -407,24 +369,11 @@ async def get_with_retry(
     provider: str | None = None,
     **kwargs: Any,
 ) -> httpx.Response:
-    """Issue a GET with transparent retries on transient failure.
+    """Issue a GET with transparent retries on transient errors or ``_RETRYABLE_STATUSES``.
 
-    Transient = an httpx network/timeout exception, or a status in
-    ``_RETRYABLE_STATUSES``. Everything else is returned as-is on the first
-    attempt, for the caller's ``raise_for_status`` or status branch to handle.
-
-    The sleep after a failed attempt *n* is ``max(Retry-After, backoff_seconds * 2**(n-1))``,
-    capped at ``_MAX_SLOT_SLEEP_SECONDS``; the transport-exception path has no response, so
-    only the backoff term applies. ``backoff_seconds`` is the floor — ``Throttle.get`` passes
-    the provider's gap floored at one second, so a retry cannot undercut the documented rate;
-    the exponential term widens later retries so they straddle a cooldown instead of landing
-    in the same window. ``Retry-After`` is read on any retryable status, in both RFC 9110 forms.
-
-    **A cooldown past the cap is handed back, not slept off**, and ``response_error_dict``
-    carries the real wait to the agent as ``retry_after_seconds``.
-
-    The final attempt returns its response or re-raises. ``max_attempts=2`` is 1 original + 1
-    retry, set per provider by ``throttle.Throttle``. GET-only: every cached lookup is a GET.
+    Sleeps ``max(Retry-After, backoff_seconds * 2**(attempt-1))``, capped at
+    ``_MAX_SLOT_SLEEP_SECONDS``; if ``Retry-After`` exceeds the cap, returns the
+    response immediately so ``response_error_dict`` surfaces the real wait.
     """
 
     def _incr(metric: str) -> None:

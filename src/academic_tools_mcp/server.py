@@ -1,8 +1,4 @@
-"""Thin MCP server entry point.
-
-Importing each ``tools/*`` module runs its ``@mcp.tool`` decorators, registering
-the tool surface on :data:`mcp`.
-"""
+"""Thin MCP server entry point; importing ``tools/*`` registers all ``@mcp.tool`` handlers."""
 
 from typing import Any
 
@@ -18,9 +14,7 @@ from .tools import (  # noqa: F401 — side-effect import registers @mcp.tool ha
 )
 from .util import config
 
-# Tool groups that operators can disable at startup via DISABLED_TOOL_GROUPS
-# (comma-separated, e.g. "paperswithcode,wikipedia") to trim the MCP tool catalog
-# and prompt token footprint.
+# Tool groups operators can disable at startup via DISABLED_TOOL_GROUPS.
 TOOL_GROUPS: dict[str, tuple[str, ...]] = {
     "paper": (
         "get_paper_metadata",
@@ -86,30 +80,17 @@ if _DISABLED_TOOLS:
     mcp.disable(names=_DISABLED_TOOLS, components={"tool"})
 
 
-# Gated on a truthy ENABLE_DEBUG_TOOLS, read once at import, so flipping it needs
-# a restart. Keep `get_server_stats` inside the `if`: an agent must never observe
-# cache or throttle state.
-
+# Gated on ENABLE_DEBUG_TOOLS at import so agents never see internal counters by default.
 _DEBUG_TOOLS_ENABLED = config.flag("ENABLE_DEBUG_TOOLS")
 
 if _DEBUG_TOOLS_ENABLED:
 
     @mcp.tool(annotations=READ_ONLY_LOCAL_ANNOTATIONS)
     async def get_server_stats() -> dict[str, Any]:
-        """Operator-only: snapshot cumulative cache and HTTP counters.
+        """Operator-only: snapshot cumulative cache, HTTP, and in-flight counters per namespace.
 
-        Returns ``{providers, env_file}``. ``providers`` maps each cache
-        namespace (``openalex``, ``arxiv``, ``acl_anthology``, ``oa_download``,
-        ...) to the counters it has moved — ``cache_hits``, ``cache_misses``,
-        ``negative_hits``, ``http_calls``, ``http_retries``,
-        ``backpressure_refusals``, ``quota_refusals``, ``quota_window_ignored``,
-        ``client_config_ignored``, ``cache_write_failures`` since process start,
-        plus live ``in_flight`` (in-flight requests *and* callers queued on a
-        pacing gap). An absent counter means zero. ``env_file`` is the ``.env``
-        that won at import, or null.
-
-        Use this when something feels slow or rate-limit-pressured, to see
-        which namespace is hitting the network vs. serving from cache.
+        Returns ``{providers, env_file}`` where absent counters are zero and
+        ``env_file`` is the loaded ``.env`` path (or null).
         """
         return stats.snapshot()
 

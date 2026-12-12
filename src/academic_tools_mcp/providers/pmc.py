@@ -1,10 +1,4 @@
-"""Europe PMC client: open-access JATS XML full text for PMC-indexed papers.
-
-Gives biomedical DOIs, PMIDs, and OpenAlex work IDs with a PMCID the same
-seconds-fast structured markdown path as bioRxiv's JATS XML, reusing
-:mod:`academic_tools_mcp.papers.jats` without requiring a PDF download or
-MinerU/Marker conversion.
-"""
+"""Europe PMC client: open-access JATS XML full text for PMC-indexed papers."""
 
 from collections.abc import Callable
 from typing import Any
@@ -20,7 +14,6 @@ from . import fetch, openalex
 
 NAMESPACE = "pmc"
 
-# Agent-facing provider name; every site that names us reads it.
 LABEL = "Europe PMC"
 
 _BASE_URL = "https://www.ebi.ac.uk/europepmc/webservices/rest"
@@ -61,14 +54,8 @@ def _canonical_key(identifier: str) -> str:
 async def get_jats(identifier: str, *, force_refresh: bool = False) -> dict[str, Any]:
     """Fetch open-access JATS XML from Europe PMC for a DOI or OpenAlex work ID.
 
-    Resolves the paper's PMCID through OpenAlex's ``ids.pmcid`` (free on a work
-    already in the OpenAlex cache), then fetches ``/{pmcid}/fullTextXML`` from
-    Europe PMC and validates it via :func:`streaming.markup_dict`.
-
-    Returns ``{"markup": text}`` on success, or an error dict:
-      - ``not_found: True`` when the work has no PMCID or Europe PMC returns 404
-        (negative-cached for 24h; the converted markdown is the only positive cache).
-      - ``retryable: True`` on transient OpenAlex or Europe PMC failures.
+    Resolves PMCID via OpenAlex, fetches ``/{pmcid}/fullTextXML``, and returns
+    ``{"markup": text}`` or an error dict (missing PMCID / 404 negative-cached 24h).
     """
     canonical = _canonical_key(identifier)
 

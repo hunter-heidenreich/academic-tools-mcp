@@ -17,12 +17,7 @@ _MAX_FOLLOW_ATTEMPTS = 3
 
 
 def _self_is_cancelling() -> bool:
-    """Whether the *current* task is the one being cancelled.
-
-    ``Task.cancelling()`` counts cancellation requests against this task, so
-    it is what separates "someone cancelled me" from "I caught a
-    CancelledError belonging to another task's future".
-    """
+    """Whether the current task itself is being cancelled (vs catching a leader's CancelledError)."""
     task = asyncio.current_task()
     return task is not None and task.cancelling() > 0
 
@@ -65,26 +60,19 @@ class SingleFlight:
 
     async def _lead(self, key: Hashable, factory: Callable[[], Awaitable[_T]]) -> _T:
         """Own the in-flight slot for ``key`` and run the factory."""
-        # In a coroutine the running loop is guaranteed; ``get_event_loop``'s
-        # thread-local fallback is never what this wants.
         future: asyncio.Future[Any] = asyncio.get_running_loop().create_future()
         # Register before the first await, or a second caller opens its own slot.
         self._inflight[key] = future
         try:
             result = await factory()
-            # Defence in depth: shield should leave this pending, and ``set_result`` on
-            # a resolved future raises ``InvalidStateError`` in place of the answer.
             if not future.done():
                 future.set_result(result)
             return result
         except BaseException as exc:
-            # Defensive, like the success path: nothing outside ``_lead`` resolves this.
             if not future.done():
                 future.set_exception(exc)
-                # Mark retrieved: with no follower awaiting, asyncio would log
-                # a spurious "Future exception was never retrieved".
+                # Mark retrieved so asyncio doesn't log "Future exception was never retrieved".
                 future.exception()
             raise
         finally:
-            # Drop the slot before any waiter resumes; the next call starts fresh.
             self._inflight.pop(key, None)

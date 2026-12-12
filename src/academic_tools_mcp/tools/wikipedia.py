@@ -15,7 +15,6 @@ from ..providers import wikipedia
 
 def _wikipedia_search_suggestion(result: dict[str, Any]) -> str:
     """Recovery advice for a failed Wikipedia search, one per cause."""
-    # A refused request is `retryable: False`; a wait cannot help.
     if result.get("retryable") is False:
         return "Rewrite the query — Wikipedia rejected this one. Plain keywords work best."
     return "Wikipedia is temporarily unavailable; retry in a few seconds."

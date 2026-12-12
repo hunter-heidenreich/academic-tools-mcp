@@ -14,8 +14,6 @@ from .routing import Target, resolve_target
 from .store import atomic, cache, stems
 from .util import config, doinorm
 
-# The one wording for the escape hatch out of every failed download: `enrich_error`
-# only fills a *missing* `suggestion`, so a second copy silently outranks this one.
 IMPORT_SUGGESTION = (
     "Fetch the PDF yourself (publisher site, institutional access, browser, curl), "
     "then call import_paper(file_path, identifier) with the SAME identifier — it is "
@@ -70,16 +68,10 @@ def _migrate_stems(
 
 
 def migrate_misrouted_arxiv() -> int:
-    """Re-file cached files that ``resolve_target`` now routes to ``arxiv``.
+    """Re-file legacy ``manual`` stems that now route to ``arxiv``, carrying section indexes.
 
-    Renames as it goes: the legacy ``manual`` key kept an ``arXiv:`` prefix the
-    arXiv key drops. Idempotent and best-effort, once at startup. Returns files
-    re-filed, linked as well as moved.
-
-    A re-filed markdown carries its section index to the new key, as
-    :func:`refile_pmid_stems` does: re-deriving would reset ``conversion_mode``,
-    and an operator's own markdown would lose the ``"imported"`` marker that
-    keeps ``tools/pipeline``'s download cascade from deleting it.
+    Idempotent and best-effort, run once at startup (like :func:`refile_traded_stems`).
+    Returns the number of files moved or linked.
     """
     return _migrate_stems((_MANUAL_NS,), arxiv.NAMESPACE, _misrouted_arxiv_id)
 
@@ -119,12 +111,7 @@ def _carry_sections(
 
 
 def _place(path: Path, target: Path, outcome: RefileOutcome) -> bool:
-    """Move or link *path* onto *target*; ``False`` for anything left where it is.
-
-    Never overwrites and never raises — a skip is for the next run, and a
-    filesystem without hard links takes that path. Shared by both re-filers, so
-    the guard cannot hold in one and not the other.
-    """
+    """Move or hard-link *path* onto *target* without overwriting or raising; returns success."""
     if not path.is_file() or target.exists():
         return False
 
@@ -140,15 +127,10 @@ def _place(path: Path, target: Path, outcome: RefileOutcome) -> bool:
 
 
 def _misrouted_arxiv_id(stem: str) -> tuple[str, RefileOutcome] | None:
-    """The arXiv key a ``manual`` stem belongs under, and how to re-file it.
+    """Return ``(canonical_arxiv_id, outcome)`` for a ``manual`` stem, or ``None``.
 
-    Three candidates: a stem doesn't say which ``_`` were slashes. ``safe_stem``
-    leaves a literal ``_`` alone, so ``is_arxiv_id`` cannot tell a restored
-    slash from one — ``hep-th_9901001`` reads as both, and so does
-    ``thesis_1234567``. Hence ``"linked"`` for a repair a label could have
-    written, ``"moved"`` only for a stem that is exclusively arXiv's.
-    Deliberately not ``corpus._filename_to_canonical``, whose anchored grammar
-    cannot match the ``arXiv:`` prefix these stems carry.
+    Moves stems that are unambiguously arXiv; hard-links stems where ``_`` could
+    have been a literal underscore in a freeform label.
     """
     names_arxiv = _ARXIV_MARKER in unquote(stem).lower()
     for repaired, recovered in enumerate(_slash_candidates(stem)):
@@ -161,14 +143,10 @@ def _misrouted_arxiv_id(stem: str) -> tuple[str, RefileOutcome] | None:
 def _traded_sources(
     raw_identifier: str, *, normalize: Callable[[str], str], prefix: str
 ) -> list[tuple[Target, RefileOutcome]]:
-    """Candidate targets a non-DOI import may sit under, and how to re-file each.
+    """Candidate targets for a traded non-DOI import (PMID/PMCID/work ID) and their re-file modes.
 
-    The caller's spelling first — each ``normalize`` takes an unbounded set of URL
-    forms, so a URL key is reachable no other way — then the two a hand-written label
-    plausibly takes. Deduped, order preserved.
-
-    The outcome reuses ``is_pmid`` / ``is_work_id``'s two tiers rather than respelling
-    them: a key still carrying an explicit marker moves, a bare id is linked.
+    Explicitly prefixed/URL forms (``is_pmid`` / ``is_pmcid`` / ``is_work_id``)
+    move; bare IDs are hard-linked.
     """
     bare = normalize(raw_identifier)
 
@@ -191,11 +169,9 @@ def refile_traded_stems(
     normalize: Callable[[str], str],
     prefix: str,
 ) -> int:
-    """Re-file an import filed under a traded identifier (PMID/PMCID/work ID) onto its DOI stem.
+    """Re-file an import stored under a traded identifier (PMID/PMCID/work ID) onto its resolved stem.
 
-    Lazy of necessity: the destination is the paper's *DOI*, which only a network lookup
-    knows. Returns files re-filed; never raises. Caller holds the destination's
-    ``papers.sections_lock``.
+    Caller holds the destination's ``papers.sections_lock``. Returns files re-filed; never raises.
     """
     return _refile_onto(
         _traded_sources(raw_identifier, normalize=normalize, prefix=prefix),
@@ -204,11 +180,7 @@ def refile_traded_stems(
 
 
 def refile_hosted_doi_stems(doi: str, anthology_id: str) -> int:
-    """Move an import filed under a hosted DOI onto its Anthology ID's stem.
-
-    Lazy, like :func:`refile_traded_stems`. Caller holds the destination's
-    ``papers.sections_lock``.
-    """
+    """Move an import stored under a hosted DOI onto its Anthology ID stem (caller holds lock)."""
     return _refile_onto([(resolve_target(doi), "moved")], resolve_target(anthology_id))
 
 
@@ -230,15 +202,8 @@ def _refile_onto(sources: list[tuple[Target, RefileOutcome]], dest: Target) -> i
     return refiled
 
 
-# Import argument checks — shared by both intake paths
-
-
 def _allowed_import_dirs() -> list[Path] | None:
-    """Resolve ``IMPORT_ALLOWED_DIRS`` into canonical directories, or ``None`` if unset.
-
-    Accepts an ``os.pathsep``-separated list (``:`` on POSIX, ``;`` on Windows).
-    Re-read per call so tests and operators can change it without restarting.
-    """
+    """Resolve ``IMPORT_ALLOWED_DIRS`` (``os.pathsep``-separated) into canonical paths, or ``None``."""
     raw = config.get("IMPORT_ALLOWED_DIRS")
     if not raw:
         return None
@@ -292,25 +257,18 @@ def _markdown_import_response(
     }
 
 
-# PDF import
-
-
 def import_local_pdf(
     file_path: str, identifier: str, *, force_refresh: bool = False
 ) -> dict[str, Any]:
-    """Copy a local PDF into the cache, under the identifier's own namespace.
+    """Copy a local PDF into the cache under the routed namespace (caller holds ``sections_lock``).
 
-    Returns ``{identifier, namespace, path, size_bytes, cached}``, plus
-    ``cascaded_invalidated`` when new bytes land (``existed or force_refresh``,
-    dropping the derived markdown and sections), or ``{error}``. Caller holds
-    ``papers.sections_lock`` for the routed ``(namespace, canonical)``.
+    Drops derived markdown and sections when overwriting or when ``force_refresh`` is set.
     """
     prepared = _prepare_import(file_path, identifier)
     if isinstance(prepared, dict):
         return prepared
     source, target = prepared
 
-    # Not artifact.is_usable_pdf: an unopenable source earns its own error.
     try:
         with source.open("rb") as f:
             header = f.read(artifact.PDF_HEADER_SEARCH_BYTES)
@@ -332,18 +290,14 @@ def import_local_pdf(
 
     existed = dest.exists()
     if not force_refresh:
-        # cached_hit owns the stat, and the race it absorbs (download.md).
         hit = artifact.cached_hit(dest)
         if hit is not None:
             return {"identifier": canonical, "namespace": namespace, **hit}
 
-    # Atomic: a crash mid-copy can't leave a half-written canonical PDF.
     try:
         atomic.copy(source, dest)
-        # Inside the try: a concurrent unlink surfaces as this error, not an OSError.
         size_bytes = dest.stat().st_size
     except OSError as e:
-        # cache.put's counter, so one row shows an operator any failed write.
         stats.incr(namespace, "cache_write_failures")
         return {"error": f"Could not copy {file_path} into the cache: {e}"}
 
@@ -362,9 +316,6 @@ def import_local_pdf(
     return result
 
 
-# Markdown import
-
-
 def _read_utf8(
     path: Path,
     *,
@@ -374,7 +325,6 @@ def _read_utf8(
 ) -> str | dict[str, Any]:
     """Read a UTF-8 file, returning its text or a structured ``{"error": ...}`` dict."""
     try:
-        # Explicit UTF-8, as written: a locale-default read mis-decodes under LC_ALL=C.
         return path.read_text(encoding="utf-8")
     except UnicodeDecodeError as e:
         return {"error": f"{subject} ({e.reason} at byte {e.start}){decode_hint}"}
@@ -385,12 +335,7 @@ def _read_utf8(
 def import_markdown(
     file_path: str, identifier: str, *, force_refresh: bool = False
 ) -> dict[str, Any]:
-    """Copy a local markdown file into the cache, skipping download and conversion.
-
-    Returns ``{identifier, namespace, markdown_path, sections, cached}`` or
-    ``{error}``. Caller holds ``papers.sections_lock``: this replaces the
-    markdown / section-index pair ``convert_pdf`` mutates under it.
-    """
+    """Copy a local markdown file into the cache and index its sections (caller holds ``sections_lock``)."""
     prepared = _prepare_import(file_path, identifier)
     if isinstance(prepared, dict):
         return prepared
@@ -412,7 +357,6 @@ def import_markdown(
     if isinstance(markdown, dict):
         return markdown
 
-    # Verbatim: ``_finalize_markdown``'s rewrites are wrong for a file whose links resolve.
     stored = papers.store_markdown_and_index(namespace, canonical, md_path, markdown, "imported")
     if "error" in stored:
         return stored

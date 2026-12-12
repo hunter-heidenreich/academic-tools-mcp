@@ -48,12 +48,9 @@ from .openalex_parse import (
 OPENALEX_BASE_URL = "https://api.openalex.org"
 NAMESPACE = "openalex"
 
-# Agent-facing provider name; every site that names us reads it.
 LABEL = "OpenAlex"
 
-# A 10x margin under OpenAlex's documented 100 req/sec: the credit budget binds long
-# Coalesces concurrent calls for one DOI / author ID: the four unified paper tools
-# and the OpenAlex-only ones share a single fetch per paper.
+# Coalesces concurrent calls for one DOI / author ID across all paper tools.
 _single_flight = singleflight.SingleFlight()
 
 # Long: a work's citation count and topics drift slowly, an author's h_index and
@@ -63,11 +60,7 @@ _POSITIVE_TTL_SECONDS = 30 * 86400.0
 
 
 def _build_params() -> dict[str, str]:
-    """Build query params from environment config.
-
-    The key is the whole of it: OpenAlex retired `mailto` with the polite pool in Feb
-    2026 and meters by key.
-    """
+    """Build query params from environment config (API key only; OpenAlex retired ``mailto``)."""
     params: dict[str, str] = {}
     api_key = config.get("OPENALEX_API_KEY")
     if api_key:
@@ -85,6 +78,7 @@ def _get_client() -> httpx.AsyncClient:
     return clients.get_client(NAMESPACE, headers=_build_headers(), timeout=30.0)
 
 
+# 10x under OpenAlex's 100 req/sec limit; the credit budget binds first.
 _throttle = Throttle(
     namespace=NAMESPACE,
     label=LABEL,
@@ -108,22 +102,12 @@ _search_gap = SubGap(_throttle, min_gap_seconds=1.0)
 
 
 async def _throttled_search_get(url: str, **kwargs: Any) -> httpx.Response:
-    """GET at OpenAlex's tighter *search* rate, then through the ordinary slot.
-
-    `search=` only: the batch fetch hits the same `/works` URL at a tenth the cost, so
-    the gate is per call site, not per URL.
-    """
+    """GET at OpenAlex's tighter ``search=`` rate (10 credits vs 1 for ``filter=``)."""
     return await _search_gap.get(_get_client(), url, **kwargs)
 
 
 def _warm_work_mappings(work: dict[str, Any], *, doi: str | None = None) -> dict[str, Any]:
-    """Cross-warm ``work_ids``, ``pmids``, and ``pmcids`` mappings from a full OpenAlex work object.
-
-    Every path that receives a full work (``search_works``, ``get_work``,
-    ``get_works_batch``, ``resolve_pmid``, ``resolve_work_id``) warms these view
-    entities so a follow-up resolution by OpenAlex work ID, PMID, or PMCID costs
-    no HTTP request.
-    """
+    """Warm ``work_ids``, ``pmids``, and ``pmcids`` mappings from a full OpenAlex work."""
     canonical_doi_val = doi if doi is not None else _canonical_from_response_doi(work.get("doi"))
     mapping = {"doi": canonical_doi_val, "openalex_id": jsonshape.str_or_none(work.get("id"))}
     if (w_key := _extract_batch_work_id(work)) is not None:
@@ -136,11 +120,9 @@ def _warm_work_mappings(work: dict[str, Any], *, doi: str | None = None) -> dict
 
 
 def _warm_work_item(work: dict[str, Any], *, put_doiless: bool = False) -> dict[str, Any]:
-    """Warm ``works`` and sibling ID mappings from a full OpenAlex work dict.
+    """Warm ``works`` and ID mappings from a full work; return ``{doi, openalex_id}``.
 
-    Returns the ``{doi, openalex_id}`` trade mapping. When ``put_doiless=True``
-    (used by ID resolution paths), a DOI-less work is written via ``cache.put``
-    so the resolution itself establishes the fresh TTL clock.
+    When ``put_doiless=True``, DOI-less works use ``cache.put`` to establish a fresh TTL.
     """
     doi = _canonical_from_response_doi(work.get("doi"))
     if doi:
@@ -331,12 +313,7 @@ async def get_institution(institution_id: str, *, force_refresh: bool = False) -
 
 
 async def get_work(doi: str, *, force_refresh: bool = False) -> dict[str, Any]:
-    """Fetch a work by DOI or OpenAlex work ID, using cache when available.
-
-    Concurrent callers for the same identifier share one fetch. ``force_refresh=True``
-    drops both cache halves first — for a fresh citation count, or to retry an
-    identifier that previously 404'd.
-    """
+    """Fetch a work by DOI or OpenAlex work ID, using cache when available."""
     if is_work_id(doi):
         canonical = canonical_work_id(doi)
         bare = canonical
@@ -405,14 +382,7 @@ async def get_citing_works(
     per_page: int = 20,
     sort: CitationSort = "cited_by_count",
 ) -> dict[str, Any]:
-    """Page through OpenAlex works that cite ``work_id``.
-
-    Calls ``/works?filter=cites:<W...>&sort=<sort>:desc&page=<page>&per-page=<per_page>``.
-    Costs 1 credit (a ``filter=`` list call, not ``search=``) and works for landmark
-    papers with tens of thousands of citations where OpenCitations times out. Each
-    returned work warms the singleton ``works`` cache so follow-up metadata lookups
-    are free.
-    """
+    """Page through OpenAlex works citing ``work_id`` (1 credit; warms ``works`` cache)."""
     canonical = canonical_work_id(work_id)
     if not _WORK_ID_RE.match(canonical):
         return http.not_found(f"Invalid OpenAlex work ID: {work_id!r}")
@@ -457,20 +427,10 @@ async def search_works(
     page: int = 1,
     rows: int = 10,
 ) -> dict[str, Any]:
-    """Search or filter OpenAlex works.
+    """Search or filter OpenAlex works, returning ``{"items", "total_results"}`` or an error.
 
-    Supports free-text ``query`` (title, abstract, fulltext) and structured
-    filters (``year`` or ``from_year``/``to_year``, ``author_id`` / ORCID,
-    ``is_oa``), plus ``sort`` and ``page``. When ``query`` is blank and only
-    filters (such as ``author_id``) are supplied, ``search=`` is omitted and the
-    call uses the cheaper ``filter=`` list path (1 credit instead of 10).
-
-    Returns ``{"items": [...], "total_results": N | None}`` — dict-shaped hits
-    only — or ``{"error": ...}`` on transport/HTTP failure or a wrong-shape body.
-    The list is not cached (ad-hoc queries), but each hit warms the works cache.
-
-    **No ``select=``, deliberately**: a projected work would poison the ``works``
-    key it warms.
+    Omits ``search=`` when ``query`` is blank (1 credit vs 10). Never uses ``select=``
+    so warmed ``works`` cache entries stay complete.
     """
     params = _build_params()
     has_query = bool(query.strip())
@@ -513,16 +473,9 @@ async def search_works(
 
 
 async def search_authors(query: str, *, rows: int = 10) -> dict[str, Any]:
-    """Search OpenAlex authors by name.
+    """Search OpenAlex authors by name, returning ``{"items", "total_results"}`` or an error.
 
-    Returns ``{"items": [...], "total_results": N | None}`` — dict-shaped hits
-    only — or ``{"error": ...}`` on transport/HTTP failure or a wrong-shape body.
-    The list is not cached (ad-hoc queries), but each hit warms the ``authors``
-    cache under the key ``get_author`` reads, so chaining one costs no request.
-
-    **No ``select=``**, as in ``search_works``: a projected author would poison
-    the ``authors`` key it warms. No year filter — it does not narrow a person.
-    Paced by ``_search_gap``, as ``search_works`` is.
+    Never uses ``select=`` so warmed ``authors`` cache entries stay complete.
     """
     params = _build_params()
     params["search"] = query
@@ -544,15 +497,9 @@ AutocompleteEntity = Literal["works", "authors", "institutions", "sources"]
 
 
 async def autocomplete(query: str, *, entity_type: AutocompleteEntity = "works") -> dict[str, Any]:
-    """Typeahead over one OpenAlex entity collection. Costs no credits.
+    """Typeahead over one OpenAlex entity collection (0 credits; fixed 10 results).
 
-    Returns ``{"items": [...], "total_results": N | None}`` — dict-shaped hits only — or
-    ``{"error": ...}`` on failure, as ``search_works`` does. Hits are projections, so this
-    **never warms the cache**: one written under a singleton key would answer a later
-    ``get_work`` / ``get_author`` / ``get_institution`` with a fraction of the object, the
-    hazard ``search_works`` refuses ``select=`` over.
-
-    No ``rows``: OpenAlex rejects ``per-page`` here and always serves ten.
+    Hits are projections, so this never warms the singleton caches.
     """
     params = _build_params()
     params["q"] = query
@@ -669,13 +616,7 @@ async def _fetch_filter_chunk(
 ) -> dict[str, dict[str, Any]]:
     """Fetch one ``/works?filter=<filter_key>:a|b|c`` chunk, coalesced by single-flight.
 
-    Returns ``{canonical: item_or_error}`` for every key in ``chunk``; the
-    single-flight key sorts it, so argument order can't defeat coalescing.
-
-    **Deliberately not deep-copied**, unlike ``cache.cached_lookup``: the aliasing
-    hazard is *within* a chunk and per-key construction closes it, and copying a whole
-    chunk of works on every batch call is not the cost of copying one record. A consumer
-    that needs to mutate one copies that one.
+    Entries are not deep-copied; callers that mutate a record must copy it first.
     """
     return await fetch.coalesce_batch_chunk(
         single_flight=_single_flight,
@@ -773,17 +714,10 @@ async def get_works_batch(
     *,
     force_refresh: bool = False,
 ) -> dict[str, dict[str, Any]]:
-    """Fetch many OpenAlex works in batched HTTP calls.
+    """Fetch many OpenAlex works in batched ``/works?filter=doi:...`` calls.
 
-    Returns ``{canonical_doi: work_or_error_dict}`` for every input DOI, keyed
-    in first-appearance order. Cached entries (positive or negative) are served
-    without a network call; the *misses* are grouped into
-    ``/works?filter=doi:...|...`` calls of up to ``_BATCH_CHUNK_SIZE``, and each
-    resolved work is written to the singleton cache, so a later ``get_work`` is
-    a free hit. ``force_refresh=True`` drops cached entries first.
-
-    A DOI holding a filter metacharacter (``|`` or ``,``) falls back to
-    ``get_work``'s percent-encoded path endpoint.
+    Returns ``{canonical_doi: work_or_error_dict}`` in first-appearance order. DOIs
+    containing ``|`` or ``,`` fall back to ``get_work``.
     """
     return await _run_filter_batch(
         dois,
@@ -833,12 +767,10 @@ async def resolve_pmids_batch(
     *,
     force_refresh: bool = False,
 ) -> dict[str, dict[str, Any]]:
-    """Resolve many PMIDs in batched ``/works?filter=pmid:...|...`` calls.
+    """Resolve many PMIDs in batched ``/works?filter=pmid:...`` calls.
 
-    Returns ``{normalized_pmid: mapping_or_error_dict}`` in first-appearance
-    order, warming ``works``, ``work_ids``, and ``pmids`` for every resolved
-    work so follow-up ``resolve_pmid`` and ``get_works_batch`` calls hit the
-    cache with zero additional HTTP requests.
+    Returns ``{normalized_pmid: mapping_or_error_dict}`` in first-appearance order,
+    warming ``works``, ``work_ids``, ``pmids``, and ``pmcids``.
     """
     return await _resolve_ids_batch(pmids, _PMID_SPEC, force_refresh=force_refresh)
 
@@ -848,12 +780,10 @@ async def resolve_work_ids_batch(
     *,
     force_refresh: bool = False,
 ) -> dict[str, dict[str, Any]]:
-    """Resolve many OpenAlex work IDs in batched ``/works?filter=openalex:...|...`` calls.
+    """Resolve many OpenAlex work IDs in batched ``/works?filter=openalex:...`` calls.
 
-    Returns ``{canonical_work_id: mapping_or_error_dict}`` in first-appearance
-    order, warming ``works``, ``work_ids``, and ``pmids`` for every resolved
-    work so follow-up ``resolve_work_id`` and ``get_works_batch`` calls hit the
-    cache with zero additional HTTP requests.
+    Returns ``{canonical_work_id: mapping_or_error_dict}`` in first-appearance order,
+    warming ``works``, ``work_ids``, ``pmids``, and ``pmcids``.
     """
     return await _resolve_ids_batch(work_ids, _WORK_ID_SPEC, force_refresh=force_refresh)
 
@@ -863,9 +793,9 @@ async def resolve_pmcids_batch(
     *,
     force_refresh: bool = False,
 ) -> dict[str, dict[str, Any]]:
-    """Resolve many PMCIDs in batched ``/works?filter=pmcid:PMC...|...`` calls.
+    """Resolve many PMCIDs in batched ``/works?filter=pmcid:...`` calls.
 
-    Returns ``{canonical_pmcid: mapping_or_error_dict}`` in first-appearance
-    order, warming ``works``, ``work_ids``, ``pmids``, and ``pmcids``.
+    Returns ``{canonical_pmcid: mapping_or_error_dict}`` in first-appearance order,
+    warming ``works``, ``work_ids``, ``pmids``, and ``pmcids``.
     """
     return await _resolve_ids_batch(pmcids, _PMCID_SPEC, force_refresh=force_refresh)

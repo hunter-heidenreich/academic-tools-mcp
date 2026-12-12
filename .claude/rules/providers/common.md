@@ -50,7 +50,7 @@ three not-found shapes) and `biorxiv` (two servers) cannot use it at all.
 Revisit only if a *fifth* JSON-singleton provider lands.
 
 The shared mechanism is single-homed; per-provider policy (arxiv's single-connection
-`_MAX_CONCURRENT`, biorxiv's late `published_doi`) passes in as constructor args or
+`max_concurrent=1`, biorxiv's late `published_doi`) passes in as constructor args or
 `fetch` closures and stays in its own module.
 
 ## Politeness: two limits that are real and deliberately unfixed

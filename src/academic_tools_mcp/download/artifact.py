@@ -32,15 +32,7 @@ def _usable_pdf_size(path: Path) -> int | None:
 
 
 def is_usable_pdf(path: Path) -> bool:
-    """Whether a cached PDF should be trusted as a hit.
-
-    Gate every cached-PDF check on this, never ``Path.exists()``: it rejects
-    what an interrupted or degenerate download leaves behind — a missing or
-    unreadable path, a 0-byte file, an HTML landing page saved under a .pdf
-    name. Not a validity proof: a file truncated after the header passes, and
-    that is recoverable (the converter fails) where silently serving an empty
-    file is not.
-    """
+    """Whether ``path`` is a readable, non-empty file containing a ``%PDF-`` header."""
     return _usable_pdf_size(path) is not None
 
 

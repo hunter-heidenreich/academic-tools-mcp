@@ -1,9 +1,6 @@
-"""Bundled pymupdf text extractor for the fast conversion path.
+"""Bundled pymupdf text extractor spawned by ``papers.convert._convert_fast``.
 
-Spawned by ``papers.convert._convert_fast`` under ``sys.executable``, which is
-why this is a module and not an inline ``python -c``. Invariant: stdout carries
-the extracted document and nothing else — diagnostics go to stderr with a
-non-zero exit, hence the ``T201`` ignore.
+Stdout carries only the extracted text; diagnostics go to stderr with a non-zero exit.
 """
 
 import sys

@@ -25,7 +25,6 @@ from . import fetch
 # Not "acl": this is the cache *directory* name, so renaming it needs a sweep.
 NAMESPACE = "acl_anthology"
 
-# Agent-facing provider name; every site that names us reads it.
 LABEL = "ACL Anthology"
 
 # Both are transient, not "not found".
@@ -538,14 +537,7 @@ def pdf_path(identifier: str) -> Path:
 
 
 async def download_pdf(identifier: str, *, force_refresh: bool = False) -> dict[str, Any]:
-    """Download the PDF for an ACL Anthology paper and cache it locally.
-
-    Returns the file path, size and ACL provenance (``anthology_id``, ``pdf_url``) on a
-    cached hit and a fresh download alike, or an error. ``force_refresh=True``
-    re-downloads and atomically replaces the cached PDF — the Anthology occasionally
-    re-issues a camera-ready at the same URL — keeping the existing file if the
-    re-download fails.
-    """
+    """Download and cache an ACL Anthology PDF, returning path, size, and ACL provenance."""
     if not is_anthology_id(identifier):
         # Definitive: unflagged, every classifier downstream reads it as unknown.
         return http.not_found(f"Not an ACL Anthology ID: {identifier}")

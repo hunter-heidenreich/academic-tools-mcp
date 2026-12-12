@@ -1,8 +1,4 @@
-"""Pure identifier normalization, URL safety, and response-parsing helpers for OpenAlex.
-
-Extracted from ``providers/openalex.py`` so pure shape/ID logic stays separate from
-HTTP client lifecycle, rate-limiting, single-flight coalescing, and cache I/O.
-"""
+"""Pure identifier normalization, URL safety, and response-parsing helpers for OpenAlex."""
 
 import re
 from collections.abc import Callable
@@ -25,16 +21,10 @@ def _usable_http_url(value: Any) -> str | None:
 
 
 def best_pdf_url(work: dict[str, Any]) -> str | None:
-    """Pick the best open-access *PDF* URL from a raw OpenAlex work, or None.
+    """Pick the best public HTTP(S) open-access PDF URL from a raw OpenAlex work, or None.
 
-    A direct PDF link over a landing page, in order: ``best_oa_location``'s
-    (OpenAlex's chosen best OA copy), ``primary_location``'s (the version of
-    record, if OA), then ``open_access.oa_url`` — frequently a landing page.
-
-    Type- and scheme-checked all the way down, not annotation-trusted: this is
-    the OA download trust boundary, and whatever it returns is fetched. A
-    non-HTTP, hostless or whitespace-only entry falls through to the next
-    candidate rather than shadowing a usable fallback.
+    Checks ``best_oa_location.pdf_url``, ``primary_location.pdf_url``, then
+    ``open_access.oa_url``, skipping invalid or non-public URLs.
     """
     for obj_key, url_key in (
         ("best_oa_location", "pdf_url"),
@@ -47,9 +37,7 @@ def best_pdf_url(work: dict[str, Any]) -> str | None:
     return None
 
 
-# The openalex.org URL spellings an entity ID is pasted in — the latitude
-# ``doinorm._DOI_URL_RE`` and ``arxiv._ARXIV_URL_RE`` carry, for the same reason.
-# Gated on an entity-shaped tail, so an ORCID URL falls through untouched.
+# Gated on an entity-shaped tail so non-entity URLs (e.g. ORCID) fall through untouched.
 _OPENALEX_URL_RE = re.compile(
     r"^(?:https?://)?(?:www\.|api\.)?openalex\.org/(?:\w+/)?([a-z]\d+)/?$",
     re.IGNORECASE,
@@ -57,11 +45,7 @@ _OPENALEX_URL_RE = re.compile(
 
 
 def _normalize_author_id(author_id: str) -> str:
-    """Normalize an author identifier to its bare form.
-
-    A bare OpenAlex ID (``A5023888391``), any openalex.org URL
-    ``_OPENALEX_URL_RE`` covers, or any ORCID spelling ``orcidnorm`` folds.
-    """
+    """Normalize an OpenAlex author ID, openalex.org URL, or ORCID to bare form."""
     author_id = author_id.strip()
     if m := _OPENALEX_URL_RE.match(author_id):
         return m.group(1)
@@ -101,12 +85,7 @@ def _strip_repeated_prefix(value: str, prefix: str) -> str:
 
 
 def _normalize_institution_id(institution_id: str) -> str:
-    """Normalize an institution identifier to its bare form.
-
-    A bare OpenAlex ID (``I27837315``), any openalex.org URL ``_OPENALEX_URL_RE``
-    covers, or a ROR in any spelling — bare, ``ror:``-prefixed, or a ror.org URL.
-    Idempotent.
-    """
+    """Normalize an OpenAlex institution ID, openalex.org URL, or ROR to bare form."""
     institution_id = institution_id.strip()
     if m := _OPENALEX_URL_RE.match(institution_id):
         return m.group(1)
@@ -131,8 +110,7 @@ def canonical_author_id(author_id: str) -> str:
     return _normalize_author_id(author_id).lower()
 
 
-# PubMed's own URL, plus the legacy ``/pubmed/`` path older papers still print.
-# As permissive as ``_ARXIV_URL_RE``, for the same reason.
+# PubMed's current URL and legacy ``/pubmed/`` path.
 _PUBMED_URL_RE = re.compile(
     r"^(?:https?://)?(?:www\.)?(?:pubmed\.ncbi\.nlm\.nih\.gov|ncbi\.nlm\.nih\.gov/pubmed)"
     r"/(\d+)/?(?:[?#].*)?$",
@@ -189,24 +167,12 @@ def _strip_prefix_and_url(value: str, prefix: str, url_re: re.Pattern[str]) -> s
 
 
 def normalize_pmid(pmid: str) -> str:
-    """Normalize a PubMed identifier to bare digits.
-
-    Accepts a bare run, an any-case ``pmid:`` prefix (OpenCitations' own
-    spelling) and a PubMed URL per ``_PUBMED_URL_RE``. Anything unrecognised
-    comes back stripped of whitespace and any prefix; ``is_pmid`` decides
-    whether that is an error. Idempotent.
-    """
+    """Normalize a bare, ``pmid:``-prefixed, or PubMed URL identifier to bare digits."""
     return _strip_prefix_and_url(pmid, "pmid:", _PUBMED_URL_RE)
 
 
 def is_pmid(identifier: str) -> bool:
-    """The shape test the tool layer resolves on, over the normalized form.
-
-    **Two tiers, deliberately.** An explicit ``pmid:`` prefix or PubMed URL is
-    unambiguous, so any 1-8 digit id is claimed. A *bare* run is claimed only from
-    ``_BARE_PMID_FLOOR`` up, so a freeform ``import_paper(file, "1234")`` label keeps
-    routing to ``manual``.
-    """
+    """Return True if ``identifier`` is a valid PMID (any 1-8 digits if prefixed/URL, >=7 bare)."""
     return _matches_tiered_id(
         identifier,
         normalize=normalize_pmid,
@@ -216,24 +182,12 @@ def is_pmid(identifier: str) -> bool:
 
 
 def normalize_work_id(work_id: str) -> str:
-    """Normalize an OpenAlex work identifier to its bare form (``W4312223440``).
-
-    Accepts a bare ID, an any-case ``openalex:`` prefix (OpenCitations' own spelling
-    on every graph row) and any openalex.org URL ``_OPENALEX_URL_RE`` covers. Anything
-    unrecognised comes back stripped of whitespace and any prefix; ``is_work_id``
-    decides whether that is an error. Idempotent.
-    """
+    """Normalize a bare, ``openalex:``-prefixed, or openalex.org URL work ID to ``W<digits>``."""
     return _strip_prefix_and_url(work_id, "openalex:", _OPENALEX_URL_RE)
 
 
 def is_work_id(identifier: str) -> bool:
-    """The shape test the tool layer resolves on, over the normalized form.
-
-    **Two tiers, as with ``is_pmid``.** An explicit ``openalex:`` prefix or an
-    openalex.org URL is unambiguous, so any work-shaped id is claimed. A *bare* run is
-    claimed only from ``_BARE_WORK_ID_FLOOR`` up, so a freeform
-    ``import_paper(file, "W2024")`` label keeps routing to ``manual``.
-    """
+    """Return True if ``identifier`` is a valid OpenAlex work ID (any length if prefixed/URL, >=9 bare)."""
     return _matches_tiered_id(
         identifier,
         normalize=normalize_work_id,
@@ -243,17 +197,12 @@ def is_work_id(identifier: str) -> bool:
 
 
 def canonical_work_id(work_id: str) -> str:
-    """Cache-key form: ``normalize_work_id`` plus a case fold, as the other two IDs do."""
+    """Return a canonical lowercased OpenAlex work ID for cache keying."""
     return normalize_work_id(work_id).lower()
 
 
 def normalize_pmcid(pmcid: str) -> str:
-    """Normalize a PubMed Central identifier to canonical ``PMC<digits>`` form.
-
-    Accepts bare ``PMC1234567`` (any case), ``pmc:`` / ``pmcid:`` prefixes (with
-    or without the ``PMC`` letters), and NCBI / Europe PMC article URLs.
-    Idempotent.
-    """
+    """Normalize a bare, ``pmc:``/``pmcid:``-prefixed, or PMC URL identifier to ``PMC<digits>``."""
     value = pmcid.strip()
     had_prefix = False
     for prefix in ("pmcid:", "pmc:"):
@@ -286,12 +235,7 @@ _RESPONSE_DOI_URL_RE = re.compile(r"^https?://(?:dx\.|www\.)?doi\.org/", re.IGNO
 
 
 def _canonical_from_response_doi(work_doi: Any) -> str | None:
-    """The canonical bare DOI from an OpenAlex work's ``doi``, or None.
-
-    Maps a batch response back to the keys we asked for, so it strips the
-    resolver prefix *unconditionally* where ``doinorm.canonical`` strips only a
-    DOI-shaped path. ``Any``: this runs outside any ``except``.
-    """
+    """Extract a canonical bare DOI from an OpenAlex response's ``doi`` field, or None."""
     if not isinstance(work_doi, str):
         return None
     return _RESPONSE_DOI_URL_RE.sub("", work_doi.strip()).lower() or None
@@ -322,11 +266,7 @@ def _extract_batch_work_id(work: dict[str, Any]) -> str | None:
 
 
 def work_pmid(work: dict[str, Any]) -> str | None:
-    """The work's PMID as bare digits, or ``None``.
-
-    OpenAlex spells it as a PubMed URL; normalized here so the server hands back
-    a spelling it also accepts.
-    """
+    """Return the work's PMID as bare digits, or ``None``."""
     return _extract_id(as_dict(work.get("ids")).get("pmid"), normalize_pmid, _PMID_RE)
 
 
@@ -341,11 +281,7 @@ def _extract_batch_pmcid(work: dict[str, Any]) -> str | None:
 
 
 def reconstruct_abstract(inverted_index: Any) -> str:
-    """Reconstruct plain text from OpenAlex's inverted index abstract format.
-
-    ``Any``: a malformed index reconstructs to ``""`` rather than raising past
-    ``get_paper_abstract``, which has no ``except``.
-    """
+    """Reconstruct plain text from OpenAlex's inverted index abstract format, or ``""``."""
     if not isinstance(inverted_index, dict):
         return ""
     word_positions: list[tuple[int, str]] = []

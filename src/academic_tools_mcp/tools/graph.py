@@ -21,16 +21,11 @@ from ..providers import crossref, openalex, opencitations
 from ..util.jsonshape import as_int, dict_list
 from .formatting import format_openalex_work_triage
 
-# Every graph call goes through one DOI resolver; this names the tools in its refusal.
 _SUBJECT = "Reference and citation graphs"
 
-# Auto-selection bias: OpenCitations rows are bare DOI links where Crossref's
-# carry metadata, so a row-or-two lead must not flip `auto` to the poorer source.
+# Bias auto-selection toward Crossref since its rows carry metadata where OpenCitations has bare DOIs.
 _CROSSREF_HYSTERESIS = 1.2
 
-
-# Everything an agent might branch on, forwarded from a provider error into a
-# multi-source response.
 _FORWARDED_ERROR_KEYS = (
     "error",
     "retryable",
@@ -43,13 +38,7 @@ _FORWARDED_ERROR_KEYS = (
 
 
 def _source_error(result: dict[str, Any]) -> dict[str, Any]:
-    """Lean copy of a provider error dict for embedding in a multi-source response.
-
-    Forwards the whole structured signal, not just ``error``: trimmed to the
-    message, the agent cannot tell a transient failure from a definitive one or act
-    on it. ``backpressure`` + ``max_concurrency`` are the least obvious pair — we
-    refused locally, and this is how much parallelism is safe.
-    """
+    """Copy structured error signals from a provider error for embedding in a multi-source response."""
     return {k: result[k] for k in _FORWARDED_ERROR_KEYS if k in result}
 
 
@@ -60,14 +49,7 @@ async def _oc_count(
     *,
     force_refresh: bool,
 ) -> dict[str, Any]:
-    """OpenCitations' tally for a survey row, from the edge list or from ``fallback``.
-
-    The list is primary: it warms the page tool the survey exists to aim, so the
-    second request is spent only where the first bought nothing. Gated on ``retryable
-    is True`` — a definitive miss and an unclassified 4xx would only be asking again
-    for what upstream refused. A tally reached that way carries ``pageable: False``,
-    since ``_page`` slices the list it was handed.
-    """
+    """Return OpenCitations' count from an edge list, falling back to a count-only endpoint on retryable error."""
     if "error" not in result:
         return {"count": result.get("count", 0)}
     if result.get("retryable") is not True:
@@ -75,22 +57,12 @@ async def _oc_count(
 
     counted = await fallback(doi, force_refresh=force_refresh)
     if "error" in counted:
-        # The list's error, not the tally's: it is the one the agent asked for, and
-        # both carry the same verdict when the fallback was reached at all.
         return _source_error(result)
     return {"count": counted.get("count", 0), "pageable": False}
 
 
 def _crossref_refs(work: dict[str, Any]) -> list[dict[str, Any]]:
-    """A Crossref work's reference rows, or ``[]``.
-
-    ``crossref.get_work``'s shape ladder stops at ``message`` being a dict, so the
-    list *and its rows* are checked here — a string would ``len()`` to a character
-    count and slice character-wise; a non-dict row would reach
-    ``_format_crossref_reference`` as an ``AttributeError``. The one list both the
-    count tool and the page tool read, so filtering here keeps them agreeing about a
-    work. Mirrors ``opencitations._edges_of``.
-    """
+    """Return validated dict reference rows from a Crossref work, or ``[]``."""
     return dict_list(work.get("reference"))
 
 
@@ -110,8 +82,6 @@ def _format_crossref_reference(ref: dict[str, Any]) -> dict[str, Any]:
     """Extract lean fields from a raw Crossref reference object."""
     entry: dict[str, Any] = {dst: val for dst, src in _CROSSREF_REF_FIELDS if (val := ref.get(src))}
     if not entry and ref.get("key"):
-        # A bookkeeping-only row is a real deposit with no usable metadata;
-        # a bare {} would read as a formatter that lost the entry.
         entry["key"] = ref["key"]
     return entry
 
@@ -214,12 +184,7 @@ def _crossref_refs_page(
 def _opencitations_page(
     data: dict[str, Any], doi: str, page: int, page_size: int, *, kind: str
 ) -> dict[str, Any]:
-    """One page of an OpenCitations payload, in either direction.
-
-    ``kind`` is the provider's own ``references`` / ``citations`` key and the only
-    difference between the two directions here, as in
-    ``opencitations._fetch_direction``.
-    """
+    """Slice one page of an OpenCitations ``references`` or ``citations`` payload."""
     entries = data.get(kind)
     return _page(
         entries if isinstance(entries, list) else [],
@@ -295,8 +260,6 @@ async def get_paper_references(
     if not cr_ok and not oc_ok:
         return {
             "error": "Both reference sources failed for this DOI.",
-            # Disjunction: retrying the pair helps if *either* might answer, and an
-            # agent branching on the top level (every tool-layer error's shape) needs one.
             "retryable": bool(cr_work.get("retryable") or oc_data.get("retryable")),
             "sources": {
                 "crossref": _source_error(cr_work),
@@ -310,14 +273,11 @@ async def get_paper_references(
             ),
         }
 
-    # An errored source counted -1 above, so the survivor wins this comparison.
     if oc_count > cr_count * _CROSSREF_HYSTERESIS:
         page_result = _opencitations_page(oc_data, doi, page, page_size, kind="references")
     else:
         page_result = _crossref_refs_page(cr_work, doi, page, page_size)
 
-    # Surface the survivor's twin failing, so a short page isn't read as a
-    # confident "no references".
     if cr_ok != oc_ok:
         failed = "opencitations" if cr_ok else "crossref"
         failed_result = oc_data if cr_ok else cr_work
@@ -349,7 +309,6 @@ async def get_paper_citations_count(
         oc_data, opencitations.get_citation_count, doi, force_refresh=force_refresh
     )
     count = oc_row.get("count")
-    # Beside `count`, not only on the row: a caveat one level down goes unread.
     pageable = oc_row.get("pageable", True) if count is not None else False
     sources: dict[str, dict[str, Any]] = {
         "opencitations": oc_row,

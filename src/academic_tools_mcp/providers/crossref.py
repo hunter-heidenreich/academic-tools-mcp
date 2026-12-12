@@ -27,7 +27,6 @@ from .crossref_parse import (
 CROSSREF_BASE_URL = "https://api.crossref.org/v1"
 NAMESPACE = "crossref"
 
-# Agent-facing provider name; every site that names us reads it.
 LABEL = "Crossref"
 
 # A ceiling `_observe_pool` promotes to, never a starting point: the rate we take
@@ -47,11 +46,7 @@ MAX_SEARCH_ROWS = 20
 
 
 def in_polite_pool() -> bool:
-    """Whether a contact address survives scrubbing, making the polite pool reachable.
-
-    Through ``normalize_mailto``, so a value that scrubs to nothing — ``"()"`` — cannot
-    buy the rate that identifying ourselves earns.
-    """
+    """Return True if a valid ``CROSSREF_MAILTO`` address is configured."""
     return useragent.normalize_mailto(config.get("CROSSREF_MAILTO")) is not None
 
 
@@ -62,20 +57,14 @@ _POSITIVE_TTL_SECONDS = 30 * 86400.0
 
 
 def _build_headers() -> dict[str, str]:
-    """Request headers: User-Agent always, mailto only when configured.
-
-    Gating the whole header on ``CROSSREF_MAILTO`` would leave the default
-    configuration identifying as ``python-httpx/x.y``.
-    """
+    """Build request headers with User-Agent (and ``mailto`` when configured)."""
     return useragent.headers(config.get("CROSSREF_MAILTO"))
 
 
 def _build_params() -> dict[str, str]:
-    """Query params carrying the contact address, or empty without one.
+    """Return scrubbed ``mailto`` query param when configured, else ``{}``.
 
-    Either spelling admits us to the pool, but Crossref meters it *by address*, so the
-    header alone leaves us anonymous in its accounting. Scrubbed like the header —
-    ``openalex`` sends its raw value, which is not a licence for a new caller.
+    Crossref meters the polite pool by query address, not just User-Agent.
     """
     contact = useragent.normalize_mailto(config.get("CROSSREF_MAILTO"))
     return {"mailto": contact} if contact else {}
@@ -103,17 +92,7 @@ def in_confirmed_polite_pool() -> bool:
 
 
 def _observe_pool(response: httpx.Response) -> None:
-    """Widen to the polite tier once Crossref confirms it served us from it.
-
-    ``x-api-pool`` is Crossref's own answer to what ``in_polite_pool`` can only guess
-    at: a mailto that never arrived, or one it declined, reads ``public`` here while
-    the config looks configured. A missing header is not a grant — it leaves the public
-    tier standing, as ``net/stats`` leaves an unadvertised quota alone.
-
-    **It names the request class too** (``polite-single``, ``public-multi``), so only
-    the part before the first ``-`` identifies the tier; matching the whole value never
-    fires. Both widenings are idempotent, so this re-runs rather than latching.
-    """
+    """Promote to the polite rate tier once Crossref's ``x-api-pool`` confirms ``polite-*``."""
     if not in_polite_pool():
         return
     pool = response.headers.get("x-api-pool", "").strip().lower()
@@ -134,11 +113,7 @@ _search_gap = SubGap(_throttle, min_gap_seconds=_PUBLIC_SEARCH_GAP)
 
 
 def reset_pool_tier() -> None:
-    """Drop back to the public tier (test seam, called by conftest).
-
-    ``Throttle.reset`` restores neither gap nor width, so without this one test's
-    promotion is the starting tier of every later one.
-    """
+    """Reset throttle limits back to the public tier (test seam)."""
     _throttle.max_concurrent = _PUBLIC_MAX_CONCURRENT
     _throttle.min_gap_seconds = _PUBLIC_REQUEST_GAP
     _search_gap.min_gap_seconds = _PUBLIC_SEARCH_GAP
@@ -183,14 +158,11 @@ async def search_works(
     if err is not None:
         return err
 
-    # A wrong shape here either raises out of the provider or reads as an empty result
-    # set, and "no papers match" ends the agent's search.
+    # Reject missing/malformed ``message`` or ``items`` as parse errors rather than empty results.
     message = _message_of(data)
     if message is None:
         return http.parse_error_dict(LABEL)
 
-    # No ``or []`` ahead of the guard: it turns a falsy wrong shape — and a ``message``
-    # with no ``items`` at all — into "no papers match", which ends the agent's search.
     items = dict_list_field(message, "items")
     if items is None:
         return http.parse_error_dict(LABEL)
@@ -251,12 +223,7 @@ def _agency_of(data: Any) -> dict[str, Any] | None:
 
 
 async def get_agency(doi: str, *, force_refresh: bool = False) -> dict[str, Any]:
-    """The registration agency for ``doi`` — which registrar minted it, not who hosts it.
-
-    ``{"id": "crossref", "label": "Crossref"}`` for a DOI this provider can answer for;
-    ``datacite`` covers most datasets, software and Zenodo records, which nothing here
-    indexes. Cached under its own entity: the answer changes only on re-registration.
-    """
+    """Fetch the registration agency for ``doi`` (e.g. ``crossref``, ``datacite``)."""
     return await _fetch_doi_entity(
         doi,
         entity="agency",
@@ -271,12 +238,7 @@ async def get_agency(doi: str, *, force_refresh: bool = False) -> dict[str, Any]
 
 
 async def _agency_label(doi: str) -> str | None:
-    """The registrar's display name for ``doi``, or ``None`` if the lookup failed.
-
-    Best-effort by contract: this only ever enriches a message for a DOI Crossref has
-    already refused, so a second failure must degrade to the plain refusal rather than
-    replace a definitive answer with a transient one.
-    """
+    """Best-effort non-Crossref registrar name for ``doi``, or ``None``."""
     agency = await get_agency(doi)
     if "error" in agency:
         return None
@@ -285,12 +247,7 @@ async def _agency_label(doi: str) -> str | None:
 
 
 async def get_work(doi: str, *, force_refresh: bool = False) -> dict[str, Any]:
-    """Fetch a work by DOI from Crossref, using cache when available.
-
-    Concurrent callers for one DOI share a fetch. Returns the Crossref work object
-    (the response's ``message``); ``force_refresh=True`` drops both cache halves first —
-    for a reference list that may have grown, or to retry an identifier that 404'd.
-    """
+    """Fetch a Crossref work's ``message`` object by DOI, using cache when available."""
     base_not_found = f"No work found on Crossref for DOI: {doi}"
 
     async def _work_not_found() -> str:

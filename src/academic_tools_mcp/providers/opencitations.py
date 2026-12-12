@@ -17,16 +17,11 @@ from . import fetch
 OPENCITATIONS_BASE_URL = "https://api.opencitations.net/index/v2"
 NAMESPACE = "opencitations"
 
-# Agent-facing provider name; every site that names us reads it.
 LABEL = "OpenCitations"
 
 
 def _build_headers() -> dict[str, str]:
-    """The User-Agent, plus the access token when configured.
-
-    Set on the dict rather than threaded through ``useragent.headers``, whose one job
-    is the User-Agent.
-    """
+    """Build User-Agent headers plus optional ``OPENCITATIONS_ACCESS_TOKEN``."""
     headers = useragent.headers(config.get("OPENCITATIONS_MAILTO"))
     if token := config.get("OPENCITATIONS_ACCESS_TOKEN"):
         headers["authorization"] = token
@@ -39,12 +34,7 @@ def _get_client() -> httpx.AsyncClient:
 
 
 def _error_dict(exc: Exception) -> dict[str, Any]:
-    """The shared error dict, plus the one hint only this module can give.
-
-    A rejected token 403s *every* call and a 403 is neither retryable nor a miss, so
-    the provider goes dark on a typo with nothing naming the cause. Gated on a token
-    being configured: a 403 without one is some other refusal.
-    """
+    """Build an error dict, adding a token-rejection hint on 403 when a token is configured."""
     result = http.error_dict(LABEL, exc)
     if (
         isinstance(exc, httpx.HTTPStatusError)
@@ -85,13 +75,7 @@ canonical_doi = doinorm.canonical
 
 
 def _parse_ids(raw: Any) -> dict[str, str]:
-    """Split OpenCitations' space-delimited ``prefix:value`` ID string into a dict.
-
-    ``"omid:br/062102024238 doi:10.1103/physrevx.2.031001"`` ->
-    ``{"omid": "br/062102024238", "doi": "10.1103/physrevx.2.031001"}``
-
-    ``Any``, not ``str``: the value comes from untyped JSON.
-    """
+    """Split OpenCitations' space-delimited ``prefix:value`` ID string into a dict."""
     text = non_empty_str(raw)
     if text is None:
         return {}
@@ -115,12 +99,7 @@ def _format_record(raw: dict[str, Any], id_field: str) -> dict[str, Any]:
 
 
 def _edges_of(records: Any, *, kind: str, id_field: str) -> dict[str, Any] | None:
-    """``{kind: [...], count: N}`` from a raw index response, or ``None``.
-
-    ``None`` is a wrong *shape* — anything not a list. Non-dict items are
-    skipped and ``count`` follows the survivors. An empty list is a real
-    answer, not a miss — don't turn it into one.
-    """
+    """Format a raw index list as ``{kind: [...], count: N}``, or ``None`` if not a list."""
     if not isinstance(records, list):
         return None
     formatted = [_format_record(r, id_field) for r in dict_list(records)]
@@ -128,14 +107,7 @@ def _edges_of(records: Any, *, kind: str, id_field: str) -> dict[str, Any] | Non
 
 
 def _count_of(records: Any) -> dict[str, Any] | None:
-    """``{count: N}`` from a raw count response, or ``None`` for a wrong shape.
-
-    The tally arrives as a *string* in a single-element list — ``[{"count": "217"}]``
-    — so it is coerced here rather than reaching an agent that compares it against
-    ``_edges_of``'s int. ``[{"count": "0"}]`` carries the empty list's "never indexed
-    or genuinely edgeless" ambiguity and stays a real answer; an *empty* list does
-    not, since these endpoints always carry a row.
-    """
+    """Parse ``[{"count": "N"}]`` into ``{"count": N}``, or ``None`` for a wrong shape."""
     if not isinstance(records, list) or not records or not isinstance(records[0], dict):
         return None
     count = coerce_int(records[0].get("count"))
