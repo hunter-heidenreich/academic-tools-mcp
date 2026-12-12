@@ -17,37 +17,18 @@ from ..store import singleflight
 from ..util import useragent
 from . import fetch, proceedings
 from .pmlr_parse import (
-    BASE_URL,
-    PAPER_URL,
+    BASE_URL as BASE_URL,
+    PAPER_URL as PAPER_URL,
     VENUE_ALIASES,
-    canonical_key,
-    default_pdf_url,
-    extract_pmlr_id,
-    is_pmlr_id,
+    canonical_key as canonical_key,
+    default_pdf_url as default_pdf_url,
+    extract_pmlr_id as extract_pmlr_id,
+    is_pmlr_id as is_pmlr_id,
     normalize_volume,
-    parse_paper_page,
-    parse_volume_catalog,
-    parse_volume_papers,
+    parse_paper_page as parse_paper_page,
+    parse_volume_catalog as parse_volume_catalog,
+    parse_volume_papers as parse_volume_papers,
 )
-
-__all__ = [
-    "BASE_URL",
-    "LABEL",
-    "MAX_SEARCH_RESULTS",
-    "NAMESPACE",
-    "PAPER_URL",
-    "canonical_key",
-    "default_pdf_url",
-    "download_pdf",
-    "extract_pmlr_id",
-    "get_paper",
-    "is_pmlr_id",
-    "list_volumes",
-    "parse_paper_page",
-    "parse_volume_catalog",
-    "parse_volume_papers",
-    "search_papers",
-]
 
 NAMESPACE = "pmlr"
 LABEL = "PMLR"
@@ -170,7 +151,6 @@ async def search_papers(
     force_refresh: bool = False,
 ) -> dict[str, Any]:
     """Search papers inside a PMLR volume (by explicit ``volume`` or ``venue`` + ``year``)."""
-    clamped_limit = max(1, min(limit, MAX_SEARCH_RESULTS))
     target_vol: str | None = None
 
     if volume is not None:
@@ -202,12 +182,13 @@ async def search_papers(
     if "error" in vol_data:
         return vol_data
 
-    matches = proceedings.filter_papers_by_query(vol_data.get("papers", []), query)
-    return {
-        "volume": target_vol,
-        "total_results": len(matches),
-        "papers": matches[:clamped_limit],
-    }
+    return proceedings.slice_query_matches(
+        vol_data.get("papers", []),
+        query,
+        limit=limit,
+        max_results=MAX_SEARCH_RESULTS,
+        volume=target_vol,
+    )
 
 
 async def download_pdf(identifier: str, *, force_refresh: bool = False) -> dict[str, Any]:

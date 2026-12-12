@@ -6,6 +6,7 @@ import html
 import re
 from collections.abc import Callable
 from typing import Any
+from urllib.parse import SplitResult, urlsplit
 
 import httpx
 
@@ -41,6 +42,39 @@ def page_range(metas: dict[str, list[str]]) -> str | None:
     first = first_meta(metas, "citation_firstpage")
     last = first_meta(metas, "citation_lastpage")
     return f"{first}-{last}" if first and last else first
+
+
+def parse_host_url(text: str, hosts: frozenset[str]) -> SplitResult | None:
+    """Parse ``text`` (adding ``https://`` if scheme-less) if its host is in ``hosts``."""
+    parts = urlsplit(text if "://" in text else f"https://{text}")
+    return parts if (parts.hostname or "").lower() in hosts else None
+
+
+def extract_stripped(pattern: re.Pattern[str], page_html: str) -> str | None:
+    """Match ``pattern`` against ``page_html``, strip markup, and return non-empty text."""
+    if match := pattern.search(page_html):
+        return textnorm.strip_markup(match.group(1)) or None
+    return None
+
+
+def extract_comma_authors(pattern: re.Pattern[str], block: str) -> list[str]:
+    """Extract comma-separated author names from the first ``pattern`` match in ``block``."""
+    raw = extract_stripped(pattern, block)
+    return [a.strip() for a in raw.split(",") if a.strip()] if raw else []
+
+
+def slice_query_matches(
+    papers: list[dict[str, Any]],
+    query: str,
+    *,
+    limit: int,
+    max_results: int,
+    **extra: Any,
+) -> dict[str, Any]:
+    """Filter ``papers`` by ``query`` and return the standard sliced search envelope."""
+    clamped = max(1, min(limit, max_results))
+    matches = filter_papers_by_query(papers, query)
+    return {**extra, "total_results": len(matches), "papers": matches[:clamped]}
 
 
 def filter_papers_by_query(papers: list[dict[str, Any]], query: str) -> list[dict[str, Any]]:
