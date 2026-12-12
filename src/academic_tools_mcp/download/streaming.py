@@ -34,9 +34,8 @@ async def _error_snippet(response: httpx.Response) -> str:
     return ""
 
 
-def _exceeds_max_bytes_error(message: str, max_bytes: int) -> dict[str, Any]:
-    """Structured error dict for responses exceeding ``MAX_PDF_BYTES``."""
-    return {"error": message, "retryable": False, "max_bytes": max_bytes}
+def _err(message: str, *, retryable: bool = False, **extra: Any) -> dict[str, Any]:
+    return {"error": message, "retryable": retryable, **extra}
 
 
 async def _require_public_url(request: httpx.Request) -> None:
@@ -76,9 +75,9 @@ def markup_dict(
     """Validate a fetched markup response against ``MAX_PDF_BYTES`` and ``marker``."""
     max_bytes = resolve_max_pdf_bytes()
     if max_bytes is not None and len(response.content) > max_bytes:
-        return _exceeds_max_bytes_error(
+        return _err(
             f"{label} {kind} exceeds MAX_PDF_BYTES ({max_bytes} bytes).",
-            max_bytes,
+            max_bytes=max_bytes,
         )
     text = response.text
     if marker not in text:
@@ -106,10 +105,6 @@ async def stream_to_file(
     requires a ``%PDF-`` header in the first chunk. Returns
     ``{path, size_bytes, cached: False}`` or a structured error dict.
     """
-
-    def _err(message: str, *, retryable: bool = False, **extra: Any) -> dict[str, Any]:
-        return {"error": message, "retryable": retryable, **extra}
-
     max_bytes = resolve_max_pdf_bytes()
     written = 0
 
@@ -154,12 +149,12 @@ async def stream_to_file(
                             )
                         checked_pdf = True
                     if max_bytes is not None and written + len(chunk) > max_bytes:
-                        return _exceeds_max_bytes_error(
+                        return _err(
                             f"{provider_label}: PDF exceeds "
                             f"MAX_PDF_BYTES ({max_bytes} bytes). "
                             "Increase MAX_PDF_BYTES or set it to "
                             "'none' to disable the cap.",
-                            max_bytes,
+                            max_bytes=max_bytes,
                         )
                     stage.file.write(chunk)
                     written += len(chunk)

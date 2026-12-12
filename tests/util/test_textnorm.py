@@ -86,14 +86,14 @@ class TestStripMarkup:
 
 class TestFoldWithMap:
     def test_map_length_and_end_sentinel(self):
-        folded, index_map = textnorm.fold_with_map("café")
+        folded, index_map = textnorm.transform_with_map("café", fold_marks=True)
         assert folded == "cafe"
         assert len(index_map) == len(folded) + 1
         assert index_map[-1] == len("café")
 
     def test_offset_round_trip(self):
         text = "a café b"
-        folded, index_map = textnorm.fold_with_map(text)
+        folded, index_map = textnorm.transform_with_map(text, fold_marks=True)
         start = folded.index("cafe")
         end = start + len("cafe")
         orig_start, orig_end = index_map[start], index_map[end]
@@ -101,7 +101,7 @@ class TestFoldWithMap:
 
     def test_ligature_maps_to_single_original_index(self):
         text = "aﬁb"
-        folded, index_map = textnorm.fold_with_map(text)
+        folded, index_map = textnorm.transform_with_map(text, fold_marks=True)
         assert folded == "afib"
         # Both folded chars from the ligature map to original index 1.
         start = folded.index("fi")  # == 1
@@ -115,14 +115,14 @@ class TestFoldWithMap:
         original span; ``original_span`` widens it to the character that
         produced the match, so ``find_in_paper`` reports a non-empty ``match``."""
         text = "aﬁb"
-        _, index_map = textnorm.fold_with_map(text)
+        _, index_map = textnorm.transform_with_map(text, fold_marks=True)
         assert index_map[1] == index_map[2] == 1  # both halves of "fi"
         lo, hi = textnorm.original_span(index_map, 1, 2)
         assert text[lo:hi] == "ﬁ"
 
     def test_span_over_whole_chars_is_unchanged(self):
         text = "a café b"
-        folded, index_map = textnorm.fold_with_map(text)
+        folded, index_map = textnorm.transform_with_map(text, fold_marks=True)
         start = folded.index("cafe")
         lo, hi = textnorm.original_span(index_map, start, start + 4)
         assert (lo, hi) == (index_map[start], index_map[start + 4])
@@ -133,7 +133,7 @@ class TestFoldWithMap:
         sentinel reaches it — the widened end must not shadow ``index_map[end]``
         or a match on "cafe" would report "cafe" and lose the accent."""
         text = "cafe\u0301 x"
-        folded, index_map = textnorm.fold_with_map(text)
+        folded, index_map = textnorm.transform_with_map(text, fold_marks=True)
         assert folded == "cafe x"
         lo, hi = textnorm.original_span(index_map, 0, 4)
         # The mark is carried through as-is: the slice is the decomposed
@@ -141,24 +141,24 @@ class TestFoldWithMap:
         assert text[lo:hi] == "cafe\u0301"
 
     def test_empty_span_stays_empty(self):
-        _, index_map = textnorm.fold_with_map("abc")
+        _, index_map = textnorm.transform_with_map("abc", fold_marks=True)
         assert textnorm.original_span(index_map, 2, 2) == (2, 2)
 
     def test_leading_combining_mark_skipped(self):
-        folded, index_map = textnorm.fold_with_map("́ab")
+        folded, index_map = textnorm.transform_with_map("́ab", fold_marks=True)
         assert folded == "ab"
         assert index_map[0] == 1  # first folded char comes from original idx 1
 
     def test_empty_input(self):
-        assert textnorm.fold_with_map("") == ("", [0])
+        assert textnorm.transform_with_map("", fold_marks=True) == ("", [0])
 
     def test_all_combining_input(self):
-        assert textnorm.fold_with_map("́̀") == ("", [2])
+        assert textnorm.transform_with_map("́̀", fold_marks=True) == ("", [2])
 
     def test_trailing_combining_mark(self):
         # A combining mark after a base char folds away; the base maps to
         # its own index and the end sentinel jumps past the dropped mark.
-        folded, index_map = textnorm.fold_with_map("ab́")
+        folded, index_map = textnorm.transform_with_map("ab́", fold_marks=True)
         assert folded == "ab"
         assert index_map == [0, 1, 3]
 
@@ -166,7 +166,7 @@ class TestFoldWithMap:
         # A match ending at the very end of the folded text must round-trip
         # through the end sentinel back to the end of the original string.
         text = "a café"
-        folded, index_map = textnorm.fold_with_map(text)
+        folded, index_map = textnorm.transform_with_map(text, fold_marks=True)
         start = folded.index("cafe")
         end = start + len("cafe")  # == len(folded)
         assert end == len(folded)
@@ -180,7 +180,7 @@ class TestFoldEquivalence:
 
     @pytest.mark.parametrize("text", _TRICKY)
     def test_folded_strings_agree(self, text):
-        assert textnorm.fold(text) == textnorm.fold_with_map(text)[0]
+        assert textnorm.fold(text) == textnorm.transform_with_map(text, fold_marks=True)[0]
 
 
 class TestOffsetMapProperties:
@@ -194,9 +194,9 @@ class TestOffsetMapProperties:
     @given(_TEXT)
     def test_map_length_matches_transform(self, text):
         for transformed, index_map in (
-            textnorm.fold_with_map(text),
-            textnorm.lower_with_map(text),
-            textnorm.lower_with_map(text, fold=True),
+            textnorm.transform_with_map(text, fold_marks=True),
+            textnorm.transform_with_map(text, lower=True),
+            textnorm.transform_with_map(text, fold_marks=True, lower=True),
         ):
             assert len(index_map) == len(transformed) + 1
             assert index_map[-1] == len(text)
@@ -204,9 +204,9 @@ class TestOffsetMapProperties:
     @given(_TEXT)
     def test_map_is_monotonic_and_in_range(self, text):
         for _, index_map in (
-            textnorm.fold_with_map(text),
-            textnorm.lower_with_map(text),
-            textnorm.lower_with_map(text, fold=True),
+            textnorm.transform_with_map(text, fold_marks=True),
+            textnorm.transform_with_map(text, lower=True),
+            textnorm.transform_with_map(text, fold_marks=True, lower=True),
         ):
             assert all(0 <= i <= len(text) for i in index_map)
             assert index_map == sorted(index_map)
@@ -217,7 +217,7 @@ class TestOffsetMapProperties:
         that contains every character the span came from — the guarantee
         ``find_in_paper`` relies on when it reports ``match`` and
         ``char_offset`` against the un-folded text."""
-        transformed, index_map = textnorm.lower_with_map(text, fold=True)
+        transformed, index_map = textnorm.transform_with_map(text, fold_marks=True, lower=True)
         if not transformed:
             return
         start %= len(transformed)
@@ -231,13 +231,16 @@ class TestOffsetMapProperties:
         """Per-character mapping never changes *what* the transform emits —
         this is what keeps the tokeniser and the snippet locator on one
         vocabulary."""
-        assert textnorm.fold_with_map(text)[0] == textnorm.fold(text)
-        assert textnorm.lower_with_map(text)[0] == text.lower()
-        assert textnorm.lower_with_map(text, fold=True)[0] == textnorm.fold(text).lower()
+        assert textnorm.transform_with_map(text, fold_marks=True)[0] == textnorm.fold(text)
+        assert textnorm.transform_with_map(text, lower=True)[0] == text.lower()
+        assert (
+            textnorm.transform_with_map(text, fold_marks=True, lower=True)[0]
+            == textnorm.fold(text).lower()
+        )
 
 
 class TestLowerWithMap:
-    """``lower_with_map`` lowercases (optionally NFKD-folding first) while
+    """``transform_with_map(..., lower=True)`` lowercases (optionally NFKD-folding first) while
     tracking an index map back to ORIGINAL offsets. The snippet locator in
     ``corpus`` searches the lowered/folded text but must slice the
     ORIGINAL markdown, so length-changing lowercase mappings (U+0130) and
@@ -245,7 +248,7 @@ class TestLowerWithMap:
 
     def test_basic_lowercase_round_trip(self):
         text = "Hello WORLD"
-        lowered, index_map = textnorm.lower_with_map(text)
+        lowered, index_map = textnorm.transform_with_map(text, lower=True)
         assert lowered == "hello world"
         assert len(index_map) == len(lowered) + 1
         assert index_map[-1] == len(text)
@@ -259,13 +262,13 @@ class TestLowerWithMap:
         # back to its true original index — this is exactly the drift that
         # corrupted snippet/section offsets on the default search path.
         text = "İX"  # 'İ' at original index 0, 'X' at original index 1
-        lowered, index_map = textnorm.lower_with_map(text)
+        lowered, index_map = textnorm.transform_with_map(text, lower=True)
         assert len(lowered) == 3  # 'i', combining dot, 'x'
         assert index_map[lowered.index("x")] == 1
 
     def test_fold_and_lower_together(self):
         text = "CafÉ"
-        lowered, index_map = textnorm.lower_with_map(text, fold=True)
+        lowered, index_map = textnorm.transform_with_map(text, fold_marks=True, lower=True)
         assert lowered == "cafe"
         start = lowered.index("cafe")
         assert text[index_map[start] : index_map[start + 4]] == "CafÉ"
@@ -276,28 +279,31 @@ class TestLowerWithMap:
         — built by whole-string ``.lower()`` — then matches nothing, so a Greek
         hit comes back with no snippet and no section."""
         text = "ΟΔΥΣΣΕΥΣ"
-        lowered, index_map = textnorm.lower_with_map(text)
+        lowered, index_map = textnorm.transform_with_map(text, lower=True)
         assert lowered == text.lower() == "οδυσσευς"
         assert len(index_map) == len(lowered) + 1
         assert text[index_map[7] : index_map[8]] == "Σ"
 
     def test_compatibility_expansion_maps_to_one_index(self):
         # "½" → "1⁄2": three transformed chars, all from original index 0.
-        lowered, index_map = textnorm.lower_with_map("½a", fold=True)
+        lowered, index_map = textnorm.transform_with_map("½a", fold_marks=True, lower=True)
         assert lowered == "1\u20442a"
         assert index_map == [0, 0, 0, 1, 2]
 
     def test_empty_input(self):
-        assert textnorm.lower_with_map("") == ("", [0])
-        assert textnorm.lower_with_map("", fold=True) == ("", [0])
+        assert textnorm.transform_with_map("", lower=True) == ("", [0])
+        assert textnorm.transform_with_map("", fold_marks=True, lower=True) == ("", [0])
 
     @pytest.mark.parametrize("text", _TRICKY)
     def test_equivalence_with_whole_string_transforms(self, text):
         # Per-char transform must equal the whole-string transform, or the
-        # tokeniser (fold().lower()) and the snippet locator (lower_with_map)
+        # tokeniser (fold().lower()) and the snippet locator (transform_with_map)
         # would disagree on the BM25 vocabulary.
-        assert textnorm.lower_with_map(text, fold=True)[0] == textnorm.fold(text).lower()
-        assert textnorm.lower_with_map(text, fold=False)[0] == text.lower()
+        assert (
+            textnorm.transform_with_map(text, fold_marks=True, lower=True)[0]
+            == textnorm.fold(text).lower()
+        )
+        assert textnorm.transform_with_map(text, lower=True)[0] == text.lower()
 
 
 class TestFoldAlnumAndFlipAuthor:

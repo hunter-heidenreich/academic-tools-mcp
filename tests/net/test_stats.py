@@ -421,13 +421,15 @@ class TestDebugRequests:
             ("nope", False),
         ],
     )
-    def test_flag_parsing(self, monkeypatch, flag, expected):
+    def test_flag_parsing(self, monkeypatch, capsys, flag, expected):
         monkeypatch.setenv("DEBUG_REQUESTS", flag)
-        assert stats.debug_requests_enabled() is expected
+        stats.log_request("arxiv", "https://example/q", 0.1)
+        assert bool(capsys.readouterr().err) is expected
 
-    def test_unset_is_off(self, monkeypatch):
+    def test_unset_is_off(self, monkeypatch, capsys):
         monkeypatch.delenv("DEBUG_REQUESTS", raising=False)
-        assert stats.debug_requests_enabled() is False
+        stats.log_request("arxiv", "https://example/q", 0.1)
+        assert capsys.readouterr().err == ""
 
     def test_log_request_writes_to_stderr_when_enabled(self, monkeypatch, capsys):
         monkeypatch.setenv("DEBUG_REQUESTS", "1")

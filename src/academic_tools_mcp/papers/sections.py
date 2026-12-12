@@ -194,7 +194,7 @@ def find_in_markdown(
     for section_index, span in enumerate(spans):
         section_text = span.body(lines)
         if normalize:
-            search_text, index_map = textnorm.fold_with_map(section_text)
+            search_text, index_map = textnorm.transform_with_map(section_text, fold_marks=True)
         else:
             search_text, index_map = section_text, None
         for match in regex.finditer(search_text):

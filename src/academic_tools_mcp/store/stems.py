@@ -7,7 +7,6 @@ importing a converter.
 """
 
 import contextlib
-import hashlib
 import os
 import re
 from pathlib import Path
@@ -27,11 +26,6 @@ class ScannedFile(NamedTuple):
     size: int
 
 
-def is_internal_namespace(name: str) -> bool:
-    """Whether ``name`` is a private/internal ``CACHE_ROOT`` directory (``__*``)."""
-    return name.startswith("__")
-
-
 def iter_namespace_dirs(*, skip_internal: bool = False) -> list[os.DirEntry[str]]:
     """Namespace directories under ``CACHE_ROOT``, or ``[]`` if absent/unreadable."""
     try:
@@ -39,7 +33,7 @@ def iter_namespace_dirs(*, skip_internal: bool = False) -> list[os.DirEntry[str]
             return [
                 e
                 for e in entries
-                if e.is_dir() and (not skip_internal or not is_internal_namespace(e.name))
+                if e.is_dir() and (not skip_internal or not e.name.startswith("__"))
             ]
     except OSError:
         return []
@@ -164,4 +158,4 @@ def pdf_path(namespace: str, canonical: str) -> Path:
 
 def checksum_text(markdown: str) -> str:
     """SHA-256 hex digest of ``markdown`` as UTF-8 bytes (matches ``atomic.write_text``)."""
-    return hashlib.sha256(markdown.encode("utf-8")).hexdigest()
+    return cache._cache_key(markdown)

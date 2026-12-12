@@ -182,10 +182,13 @@ def parse_error_dict(provider: str, *, detail: str = "could not be parsed") -> d
 
 def _retry_after_seconds(response: httpx.Response) -> float | None:
     """Parse ``Retry-After`` in either RFC 9110 form (delta-seconds or HTTP-date), or None."""
-    value = _header_number(response, "retry-after")
-    if value is None:
-        raw = (response.headers.get("retry-after") or "").strip()
-        value = _retry_after_from_http_date(raw) if raw else None
+    raw = (response.headers.get("retry-after") or "").strip()
+    if not raw:
+        return None
+    try:
+        value: float | None = float(raw)
+    except ValueError:
+        value = _retry_after_from_http_date(raw)
     if value is None or not math.isfinite(value) or value <= 0:
         return None
     return value
