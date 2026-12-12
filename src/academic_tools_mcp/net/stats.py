@@ -26,7 +26,7 @@ _counters: dict[str, dict[str, int]] = defaultdict(lambda: defaultdict(int))
 
 
 @dataclass(frozen=True)
-class Quota:
+class _Quota:
     """A provider's last advertised budget. ``deadline`` is monotonic; all fields optional.
 
     ``refused`` records that the response *was* a refusal, not just that it advertised an
@@ -47,7 +47,7 @@ class Quota:
         return wait if (wait := self.deadline - now) > 0 else None
 
 
-_quotas: dict[str, Quota] = {}
+_quotas: dict[str, _Quota] = {}
 
 # The package root, not `net.`: `pacers()` scans the whole package, so a
 # narrower prefix silently samples no provider at all.
@@ -74,7 +74,7 @@ def record_quota(
     if limit is None and remaining is None:
         return
     deadline = None if reset_seconds is None else time.monotonic() + reset_seconds
-    _quotas[provider] = Quota(limit=limit, remaining=remaining, deadline=deadline, refused=refused)
+    _quotas[provider] = _Quota(limit=limit, remaining=remaining, deadline=deadline, refused=refused)
 
 
 def quota_refusal(provider: str) -> tuple[float, int | None] | None:
@@ -85,17 +85,12 @@ def quota_refusal(provider: str) -> tuple[float, int | None] | None:
     return wait, quota.limit
 
 
-def debug_requests_enabled() -> bool:
-    """Whether ``DEBUG_REQUESTS`` is enabled; re-read per call, so it flips without a restart."""
-    return config.flag("DEBUG_REQUESTS")
-
-
 def log_request(provider: str, url: str, wait_seconds: float) -> None:
     """Log a throttled GET to stderr when ``DEBUG_REQUESTS`` is enabled.
 
     stderr deliberately: stdout carries the JSON-RPC stream.
     """
-    if not debug_requests_enabled():
+    if not config.flag("DEBUG_REQUESTS"):
         return
     print(
         f"[academic-tools] {provider} GET {url} (throttle wait {wait_seconds:.3f}s)",

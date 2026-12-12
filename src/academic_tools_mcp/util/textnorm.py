@@ -1,7 +1,7 @@
 """Unicode folding for diacritic-insensitive search.
 
 NFKD-normalize then drop combining marks so "cafe" matches "café". ``fold``
-returns just the folded string; the ``*_with_map`` pair also returns an index
+returns just the folded string; ``transform_with_map`` also returns an index
 map back to ORIGINAL offsets, which ``original_span`` reads to slice a match
 out of the untransformed text.
 """
@@ -44,17 +44,9 @@ def fold(text: str) -> str:
     return "".join(c for c in nfkd if not unicodedata.combining(c))
 
 
-def fold_with_map(text: str) -> tuple[str, list[int]]:
-    """Fold ``text``: ``(fold(text), index_map)``."""
-    return _transform_with_map(text, fold_marks=True, lower=False)
-
-
-def lower_with_map(text: str, *, fold: bool = False) -> tuple[str, list[int]]:
-    """Lowercase ``text``, NFKD-folding first when ``fold``: ``(lowered, index_map)``."""
-    return _transform_with_map(text, fold_marks=fold, lower=True)
-
-
-def _transform_with_map(text: str, *, fold_marks: bool, lower: bool) -> tuple[str, list[int]]:
+def transform_with_map(
+    text: str, *, fold_marks: bool = False, lower: bool = False
+) -> tuple[str, list[int]]:
     """Transform ``text`` and build an index map (length ``len(transformed) + 1``) back to original offsets.
 
     Uses the whole-string transform for ``str.lower()`` context sensitivity (e.g. final

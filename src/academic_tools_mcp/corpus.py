@@ -60,7 +60,7 @@ def _extract_snippet(
     hits: list[tuple[int, str]] = []
     if query_terms:
         # Not str.lower(): 'İ' lowercases to two chars, drifting an unmapped m.start().
-        lowered, index_map = textnorm.lower_with_map(markdown, fold=normalize)
+        lowered, index_map = textnorm.transform_with_map(markdown, fold_marks=normalize, lower=True)
         # Longest first so \b prefers longer hyphen/dot tokens.
         alternation = "|".join(re.escape(t) for t in sorted(query_terms, key=len, reverse=True))
         pattern = re.compile(rf"\b(?:{alternation})\b")
