@@ -10,17 +10,15 @@ from __future__ import annotations
 import asyncio
 from typing import Any
 
-from hypothesis import HealthCheck, given, settings, strategies as st
+from hypothesis import given, strategies as st
 
 from academic_tools_mcp.providers import paperswithcode as pwc
 from tests.helpers.json_transport import stub_json_responses
 from tests.helpers.strategies import json_values
 
-_SETTINGS = settings(max_examples=100, suppress_health_check=[HealthCheck.function_scoped_fixture])
 _json_values = json_values()
 
 
-@_SETTINGS
 @given(text=st.text(max_size=40))
 def test_canonical_slug_is_idempotent_and_path_safe(text: str) -> None:
     slug = pwc.canonical_slug(text)
@@ -29,7 +27,6 @@ def test_canonical_slug_is_idempotent_and_path_safe(text: str) -> None:
     assert not slug.startswith("-") and not slug.endswith("-")
 
 
-@_SETTINGS
 @given(body=_json_values)
 def test_get_paper_never_raises_on_an_arbitrary_body(monkeypatch: Any, body: Any) -> None:
     stub_json_responses(monkeypatch, body, provider=pwc)
@@ -42,7 +39,6 @@ def test_get_paper_never_raises_on_an_arbitrary_body(monkeypatch: Any, body: Any
         assert all(isinstance(repo["url"], str) for repo in result["repositories"])
 
 
-@_SETTINGS
 @given(body=_json_values)
 def test_search_never_raises_and_never_reads_a_wrong_shape_as_empty(
     monkeypatch: Any, body: Any

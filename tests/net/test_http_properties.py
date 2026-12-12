@@ -27,7 +27,7 @@ from email.utils import format_datetime
 
 import httpx
 import pytest
-from hypothesis import HealthCheck, assume, given, settings, strategies as st
+from hypothesis import assume, given, settings, strategies as st
 
 from academic_tools_mcp.net import http
 
@@ -119,7 +119,7 @@ def _record_sleep(monkeypatch: pytest.MonkeyPatch) -> list[float]:
     return slept
 
 
-@settings(suppress_health_check=[HealthCheck.function_scoped_fixture], max_examples=50)
+@settings(max_examples=50)
 @given(
     retry_after=st.one_of(st.none(), _RETRY_AFTER_VALUES),
     backoff=st.floats(min_value=0.0, max_value=5_000.0, allow_nan=False, allow_infinity=False),
@@ -158,7 +158,7 @@ def test_every_sleep_sits_between_the_backoff_floor_and_the_ceiling(
         assert value >= min(backoff, cap)
 
 
-@settings(suppress_health_check=[HealthCheck.function_scoped_fixture], max_examples=25)
+@settings(max_examples=25)
 @given(
     backoff=st.floats(min_value=0.01, max_value=100.0, allow_nan=False, allow_infinity=False),
     max_attempts=st.integers(min_value=2, max_value=5),

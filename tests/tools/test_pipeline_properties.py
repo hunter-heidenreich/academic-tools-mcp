@@ -26,7 +26,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from hypothesis import HealthCheck, given, settings, strategies as st
+from hypothesis import given, settings, strategies as st
 
 from academic_tools_mcp import openaccess, papers, routing
 from academic_tools_mcp.providers import acl, arxiv, biorxiv
@@ -40,8 +40,7 @@ from tests.helpers.strategies import json_values
 from tests.test_corpus_properties import identifiers
 from tests.util.test_doinorm_properties import generic_dois
 
-_SETTINGS = settings(max_examples=100, suppress_health_check=[HealthCheck.function_scoped_fixture])
-_FEW = settings(max_examples=25, suppress_health_check=[HealthCheck.function_scoped_fixture])
+_FEW = settings(max_examples=25)
 
 _json_values = json_values()
 _payloads = st.dictionaries(st.text(max_size=6), _json_values, max_size=6)
@@ -70,7 +69,6 @@ def _serve_download(monkeypatch: pytest.MonkeyPatch, payload: dict[str, Any]) ->
 # ---------------------------------------------------------------------------
 
 
-@_SETTINGS
 @given(payload=_payloads)
 def test_stripping_removes_the_path_keys_and_nothing_else(payload: dict[str, Any]) -> None:
     """The filter is exact in both directions, and idempotent.
@@ -273,7 +271,6 @@ def test_every_conversion_error_carries_a_suggestion(
 # ---------------------------------------------------------------------------
 
 
-@_SETTINGS
 @given(section=st.text(max_size=8))
 def test_a_section_key_is_an_index_exactly_when_python_reads_it_as_one(
     isolated_cache: Path, section: str
@@ -301,7 +298,6 @@ def test_a_section_key_is_an_index_exactly_when_python_reads_it_as_one(
         assert "out of range" in result["error"]
 
 
-@_SETTINGS
 @given(
     paragraphs=st.lists(
         st.text(alphabet="abc \n", min_size=1, max_size=40).filter(str.strip),

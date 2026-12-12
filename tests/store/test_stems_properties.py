@@ -38,7 +38,7 @@ import os
 import string
 from unittest import mock
 
-from hypothesis import HealthCheck, assume, given, settings, strategies as st
+from hypothesis import assume, given, settings, strategies as st
 
 from academic_tools_mcp import papers
 from academic_tools_mcp.store import cache, stems
@@ -155,7 +155,7 @@ _legacy_stem_chars = string.ascii_letters + string.digits + " ()[]{}:;,.-_+=&$#@
 legacy_stems = st.text(alphabet=_legacy_stem_chars, min_size=1, max_size=12)
 
 
-@settings(suppress_health_check=[HealthCheck.function_scoped_fixture], max_examples=40)
+@settings(max_examples=40)
 @given(st.lists(legacy_stems, min_size=1, max_size=4, unique=True))
 def test_the_sweep_is_idempotent_and_never_merges_two_papers(
     tmp_path_factory, monkeypatch, names
@@ -269,7 +269,7 @@ def test_truncated_means_a_further_match_exists(markdown: str, query: str, cap: 
 # ---------------------------------------------------------------------------
 
 
-@settings(suppress_health_check=[HealthCheck.function_scoped_fixture], max_examples=40)
+@settings(max_examples=40)
 @given(markdown_documents)
 def test_a_written_entry_is_read_back_without_reparsing(tmp_path_factory, markdown: str) -> None:
     """``store_markdown_and_index`` writes what ``get_or_parse_sections`` accepts.

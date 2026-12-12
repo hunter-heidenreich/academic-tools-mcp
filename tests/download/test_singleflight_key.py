@@ -24,9 +24,12 @@ from unittest.mock import MagicMock
 
 import pytest
 
-from academic_tools_mcp.net import clients
 from academic_tools_mcp.providers import arxiv, biorxiv
-from tests.helpers.download_fakes import passthrough_slot as _passthrough_slot
+from tests.helpers.download_fakes import (
+    install_stream,
+    mock_stream_response,
+    passthrough_slot as _passthrough_slot,
+)
 
 _ARXIV_ID = "2301.00001"
 _BIORXIV_DOI = "10.1101/2020.01.01.000001"
@@ -65,7 +68,7 @@ async def test_concurrent_downloads_collapse_to_one_stream(mod, identifier, monk
     stream_calls = 0
     gate = asyncio.Event()
 
-    def make_stream(*_args, **_kwargs):
+    def make_stream():
         @contextlib.asynccontextmanager
         async def cm():
             nonlocal stream_calls
@@ -85,11 +88,7 @@ async def test_concurrent_downloads_collapse_to_one_stream(mod, identifier, monk
 
         return cm()
 
-    class StubClient:
-        def stream(self, *args, **kwargs):
-            return make_stream(*args, **kwargs)
-
-    monkeypatch.setattr(clients, "get_client", lambda *a, **kw: StubClient())
+    install_stream(monkeypatch, make_stream)
 
     tasks = [asyncio.create_task(mod.download_pdf(identifier)) for _ in range(5)]
     for _ in range(5):  # let all five register on the same in-flight slot
@@ -137,22 +136,7 @@ async def test_download_slot_does_not_deadlock_on_get_paper(mod, identifier, mon
     monkeypatch.setattr(mod, "get_paper", fake_get_paper)
     monkeypatch.setattr(mod._throttle, "slot", _passthrough_slot)
 
-    async def aiter_bytes(_chunk_size):
-        yield b"%PDF-1.4 ok"
-
-    @contextlib.asynccontextmanager
-    async def stream_cm(*_a, **_kw):
-        response = MagicMock()
-        response.status_code = 200
-        response.raise_for_status = MagicMock()
-        response.aiter_bytes = aiter_bytes
-        yield response
-
-    class StubClient:
-        def stream(self, *a, **kw):
-            return stream_cm(*a, **kw)
-
-    monkeypatch.setattr(clients, "get_client", lambda *a, **kw: StubClient())
+    install_stream(monkeypatch, mock_stream_response(chunks=[b"%PDF-1.4 ok"]))
 
     result = await asyncio.wait_for(mod.download_pdf(identifier), timeout=2.0)
 

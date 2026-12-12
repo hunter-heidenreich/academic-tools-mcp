@@ -16,7 +16,7 @@ import asyncio
 from typing import Any
 from urllib.parse import unquote, urlsplit
 
-from hypothesis import HealthCheck, given, settings, strategies as st
+from hypothesis import given, strategies as st
 
 from academic_tools_mcp.providers import openalex
 from academic_tools_mcp.store import cache
@@ -32,7 +32,6 @@ def _stub_json_responses(monkeypatch, *payloads):
     return stub_json_responses(monkeypatch, *payloads, provider=openalex)
 
 
-_SETTINGS = settings(max_examples=100, suppress_health_check=[HealthCheck.function_scoped_fixture])
 _path_hostile_chars = PATH_HOSTILE_CHARS
 _bare_dois = bare_dois()
 _RESOLVER_PREFIXES = [p for p in RESOLVER_PREFIXES if p.lower().startswith("http")]
@@ -53,7 +52,6 @@ def _relax_pacing(monkeypatch) -> None:
 # ---------------------------------------------------------------------------
 
 
-@_SETTINGS
 @given(doi=_bare_dois)
 def test_the_requested_work_path_round_trips_to_the_bare_doi(monkeypatch, doi: str) -> None:
     """A surviving reserved character doesn't fail loudly — httpx fetches a
@@ -80,7 +78,6 @@ def test_the_requested_work_path_round_trips_to_the_bare_doi(monkeypatch, doi: s
     assert unquote(tail) == doinorm.normalize(doi)
 
 
-@_SETTINGS
 @given(author_id=st.text(alphabet=_path_hostile_chars, min_size=1, max_size=30))
 def test_the_requested_author_path_round_trips_to_the_normalized_id(
     monkeypatch, author_id: str
@@ -132,7 +129,6 @@ def test_canonicalizing_a_response_doi_never_raises(work_doi: Any) -> None:
 # ---------------------------------------------------------------------------
 
 
-@_SETTINGS
 @given(dois=st.lists(generic_dois, max_size=6))
 def test_the_batch_answers_every_input_exactly_once_in_input_order(monkeypatch, dois) -> None:
     """Totality and ordering in one: covers dedupe, the safe/unsafe filter
@@ -150,7 +146,6 @@ def test_the_batch_answers_every_input_exactly_once_in_input_order(monkeypatch, 
     assert list(out) == expected
 
 
-@_SETTINGS
 @given(body=_json_values)
 def test_the_batch_never_raises_and_every_value_is_a_work_or_an_error(monkeypatch, body) -> None:
     """The tool layer indexes straight into these values, so anything escaping
@@ -168,7 +163,6 @@ def test_the_batch_never_raises_and_every_value_is_a_work_or_an_error(monkeypatc
             assert value.get("not_found") is True or value.get("retryable") is True
 
 
-@_SETTINGS
 @given(
     extra=st.lists(_json_values, max_size=2),
     reported=st.integers(min_value=0, max_value=5),
@@ -195,7 +189,6 @@ def test_a_miss_is_negative_cached_only_when_the_response_accounted_for_itself(
     assert (negative is not None) == accounted
 
 
-@_SETTINGS
 @given(n=st.integers(min_value=1, max_value=openalex._BATCH_CHUNK_SIZE))
 def test_every_error_in_a_failed_chunk_is_its_own_object(monkeypatch, n: int) -> None:
     """`dict.fromkeys` put ONE dict behind up to `_BATCH_CHUNK_SIZE` keys, so a

@@ -24,7 +24,7 @@ idempotent anyway.
 import string
 import unicodedata
 
-from hypothesis import HealthCheck, given, settings, strategies as st
+from hypothesis import given, settings, strategies as st
 
 from academic_tools_mcp.store import cache
 from tests.helpers.strategies import json_values as _json_values
@@ -49,14 +49,14 @@ identifiers = st.text(min_size=1, max_size=60)
 names = st.text(alphabet=string.ascii_lowercase + "_", min_size=1, max_size=12)
 
 
-@settings(suppress_health_check=[HealthCheck.function_scoped_fixture], max_examples=200)
+@settings(max_examples=200)
 @given(identifiers, json_objects)
 def test_put_then_get_round_trips_any_payload(identifier: str, payload: dict) -> None:
     assert cache.put("openalex", "works", identifier, payload) is True
     assert cache.get("openalex", "works", identifier) == payload
 
 
-@settings(suppress_health_check=[HealthCheck.function_scoped_fixture], max_examples=200)
+@settings(max_examples=200)
 @given(identifiers, json_objects)
 def test_put_negative_round_trips_everything_but_its_own_key(
     identifier: str, payload: dict
@@ -70,7 +70,7 @@ def test_put_negative_round_trips_everything_but_its_own_key(
     assert cache.get_negative("arxiv", "papers", identifier) == expected
 
 
-@settings(suppress_health_check=[HealthCheck.function_scoped_fixture], max_examples=200)
+@settings(max_examples=200)
 @given(identifiers, json_objects, json_objects)
 def test_positive_and_negative_halves_never_shadow_each_other(
     identifier: str, positive: dict, negative: dict
