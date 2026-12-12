@@ -17,6 +17,12 @@ grouped by milestone rather than per commit.
 
 ### Added
 
+- **Unified paper tool routing for OpenReview (`openreview:<id>`).** Wired OpenReview
+  into `routing.py`, `bibtex.py` (`generate_openreview_bibtex` returning verbatim
+  `_bibtex` with synthesized fallback), `tools/formatting.py`, and all five paper tools
+  (`get_paper_metadata`, `get_papers_metadata`, `get_paper_authors`,
+  `get_paper_abstract`, `get_paper_bibtex`) with case-preserving canonical IDs ([#71]).
+
 - **Authenticated OpenReview ID lookups (`providers/openreview.py`).** Added
   `OPENREVIEW_USERNAME` / `OPENREVIEW_PASSWORD` bearer-token session handling
   (`POST /login` with per-version lock, expiry refresh, and single 401 re-login),
