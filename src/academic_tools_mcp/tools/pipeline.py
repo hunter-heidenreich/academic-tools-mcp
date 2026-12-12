@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import Annotated, Any, Literal
 
 from fastmcp import Context
+from fastmcp.utilities.types import Image
 from pydantic import Field
 
 from .. import corpus, imports, openaccess, papers, routing
@@ -30,6 +31,7 @@ from ..app import (
     resolve_paper_target,
 )
 from ..download import artifact
+from ..papers import pdf_inspect
 from ..providers import acl, arxiv, biorxiv, openalex, openreview, pmc
 from ..util import doinorm
 
@@ -534,6 +536,137 @@ async def list_cached_papers(
         "has_more": end < len(all_papers),
         "papers": all_papers[start:end],
     }
+
+
+async def _resolve_cached_pdf(identifier: str) -> tuple[routing.Target, Path] | dict[str, Any]:
+    """Resolve *identifier* to its cached PDF path, or return a structured error dict."""
+    resolved = await resolve_paper_target(identifier)
+    if isinstance(resolved, dict):
+        return resolved
+    _ident, target = resolved
+    pdf_path = target["pdf_path"]
+    if not artifact.is_usable_pdf(pdf_path):
+        return _pdf_not_cached_error(identifier)
+    return target, pdf_path
+
+
+@mcp.tool(annotations=READ_ONLY_LOCAL_ANNOTATIONS)
+async def get_paper_links(
+    identifier: PAPER_ID,
+    include_citations: Annotated[
+        bool,
+        Field(
+            description="Include DOI resolver (doi.org) and arXiv abstract/PDF links. "
+            "Default False filters citation noise so code/dataset/project links stand out."
+        ),
+    ] = False,
+    include_page1_text_urls: Annotated[
+        bool,
+        Field(
+            description="Also scan page-1 plain text for URLs printed without PDF /URI "
+            "annotations (e.g. title-page footnotes). Default True."
+        ),
+    ] = True,
+) -> dict[str, Any]:
+    """Extract deduplicated HTTP(S) link annotations and page-1 URLs from a cached PDF (local).
+
+    Returns ``{paper_identifier, page_count, link_count, filtered_citation_count,
+    links}`` where each entry carries ``url``, ``page``, ``source``
+    (``'annotation'`` or ``'page1_text'``), and ``anchor``. Useful when markdown
+    conversion drops hyperlinks or title-page URLs. Requires ``download_pdf`` or
+    ``import_paper`` first (and the optional ``[fast]`` ``pymupdf`` extra).
+    """
+    resolved = await _resolve_cached_pdf(identifier)
+    if isinstance(resolved, dict):
+        return resolved
+    target, pdf_path = resolved
+
+    result = await asyncio.to_thread(
+        pdf_inspect.extract_pdf_links,
+        pdf_path,
+        include_citations=include_citations,
+        include_page1_text_urls=include_page1_text_urls,
+    )
+    if "error" in result:
+        return enrich_error(result, "Re-download or re-import the PDF if it is corrupt.")
+    return {"paper_identifier": target["canonical"], **result}
+
+
+@mcp.tool(annotations=READ_ONLY_LOCAL_ANNOTATIONS)
+async def get_paper_page_text(
+    identifier: PAPER_ID,
+    start_page: Annotated[
+        int,
+        Field(description="1-based first PDF page to extract (default 1 — title page).", ge=1),
+    ] = 1,
+    end_page: Annotated[
+        int | None,
+        Field(
+            description="1-based last PDF page (inclusive). Defaults to start_page "
+            "(single page); max span 10 pages per call.",
+            ge=1,
+        ),
+    ] = None,
+    max_chars: Annotated[
+        int,
+        Field(description="Max characters to return.", ge=1, le=SECTION_HARNESS_CAP),
+    ] = 32000,
+) -> dict[str, Any]:
+    """Extract layout-preserved raw text for a PDF page slice (local, no network).
+
+    Returns ``{paper_identifier, page_count, start_page, end_page, char_count,
+    truncated, text}``. Preserves title-page affiliations, footnotes, and raw
+    appendix text that HTML/markdown conversions can drop. Requires a cached PDF.
+    """
+    resolved = await _resolve_cached_pdf(identifier)
+    if isinstance(resolved, dict):
+        return resolved
+    target, pdf_path = resolved
+
+    result = await asyncio.to_thread(
+        pdf_inspect.extract_pdf_pages_text,
+        pdf_path,
+        start_page=start_page,
+        end_page=end_page,
+        max_chars=max_chars,
+    )
+    if "error" in result:
+        return enrich_error(result, "Check start_page/end_page bounds against the PDF page count.")
+    return {"paper_identifier": target["canonical"], **result}
+
+
+@mcp.tool(annotations=READ_ONLY_LOCAL_ANNOTATIONS)
+async def render_paper_page(
+    identifier: PAPER_ID,
+    page: Annotated[
+        int,
+        Field(description="1-based PDF page number to render as a PNG image.", ge=1),
+    ] = 1,
+    dpi: Annotated[
+        int,
+        Field(
+            description="Render resolution in DPI (72–300, default 150).",
+            ge=pdf_inspect.MIN_RENDER_DPI,
+            le=pdf_inspect.MAX_RENDER_DPI,
+        ),
+    ] = pdf_inspect.DEFAULT_RENDER_DPI,
+) -> Image | dict[str, Any]:
+    """Render one page of a cached PDF to a PNG image for visual inspection (local, no network).
+
+    Returns a PNG image (or an ``{error, ...}`` dict if the PDF is not cached or
+    ``page`` is out of bounds). Use to verify table bolding/underlines, figures,
+    and bar-chart data labels that text layers cannot represent.
+    """
+    resolved = await _resolve_cached_pdf(identifier)
+    if isinstance(resolved, dict):
+        return resolved
+    _target, pdf_path = resolved
+
+    rendered = await asyncio.to_thread(pdf_inspect.render_pdf_page, pdf_path, page=page, dpi=dpi)
+    if isinstance(rendered, dict):
+        return enrich_error(rendered, "Check the page number against the PDF page count.")
+    png_bytes, _page_count, _width, _height = rendered
+    return Image(data=png_bytes, format="png")
 
 
 @mcp.resource("papers://cached", mime_type="application/json")
