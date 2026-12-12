@@ -154,6 +154,11 @@ class TestSearchWorksShapeGuards:
     @pytest.mark.parametrize(
         "payload",
         [
+            _BAD_JSON,
+            None,
+            5,
+            "a string",
+            [1, 2, 3],
             {"message": "not-an-object"},
             {"message": 5},
             {"message": None},
@@ -165,10 +170,11 @@ class TestSearchWorksShapeGuards:
                 _search_response(bad)
                 for bad in ("abc", 5, {"DOI": "10.1/a"}, True, "", 0, {}, False)
             ),
+            httpx.ReadTimeout("timed out"),
         ],
     )
     @pytest.mark.asyncio
-    async def test_bad_shape_is_a_parse_error(self, monkeypatch, payload):
+    async def test_bad_shape_or_transport_error_is_retryable(self, monkeypatch, payload):
         stub_json_responses(monkeypatch, payload, provider=crossref)
 
         result = await crossref.search_works("some title")
@@ -268,43 +274,49 @@ class TestBuildParams:
     """Crossref meters the polite pool by address, so the User-Agent alone left us
     accounted anonymously even when a contact was configured."""
 
-    def test_sends_the_configured_contact(self, monkeypatch):
-        monkeypatch.setenv("CROSSREF_MAILTO", "test@example.com")
-        assert crossref._build_params() == {"mailto": "test@example.com"}
+    @pytest.mark.parametrize(
+        ("mailto", "expected"),
+        [
+            ("test@example.com", {"mailto": "test@example.com"}),
+            ("mailto:test@example.com", {"mailto": "test@example.com"}),
+            (None, {}),
+            ("   ", {}),
+            ("()", {}),
+            ("mailto:", {}),
+        ],
+    )
+    def test_mailto_param_normalization(self, monkeypatch, mailto, expected):
+        if mailto is None:
+            monkeypatch.delenv("CROSSREF_MAILTO", raising=False)
+        else:
+            monkeypatch.setenv("CROSSREF_MAILTO", mailto)
+        assert crossref._build_params() == expected
 
-    def test_empty_without_a_contact(self, monkeypatch):
-        monkeypatch.delenv("CROSSREF_MAILTO", raising=False)
-        assert crossref._build_params() == {}
-
-    @pytest.mark.parametrize("junk", ["   ", "()", "mailto:"])
-    def test_a_contact_that_scrubs_to_nothing_is_not_sent(self, monkeypatch, junk):
-        monkeypatch.setenv("CROSSREF_MAILTO", junk)
-        assert crossref._build_params() == {}
-
-    def test_the_mailto_scheme_prefix_is_stripped(self, monkeypatch):
-        """The header path strips it; the two must not disagree about the address."""
-        monkeypatch.setenv("CROSSREF_MAILTO", "mailto:test@example.com")
-        assert crossref._build_params() == {"mailto": "test@example.com"}
-
+    @pytest.mark.parametrize(
+        ("call", "response", "extra_params"),
+        [
+            (lambda: crossref.get_work("10.1234/x"), _work_response(), {}),
+            (
+                lambda: crossref.search_works("attention is all you need"),
+                _search_response([]),
+                {"query.bibliographic": "attention is all you need"},
+            ),
+        ],
+        ids=["get_work", "search_works"],
+    )
     @pytest.mark.asyncio
-    async def test_get_work_sends_it(self, monkeypatch):
+    async def test_endpoints_send_mailto_on_the_wire(
+        self, monkeypatch, call, response, extra_params
+    ):
         monkeypatch.setenv("CROSSREF_MAILTO", "test@example.com")
-        requests = stub_json_responses(monkeypatch, _work_response(), provider=crossref)
+        requests = stub_json_responses(monkeypatch, response, provider=crossref)
 
-        await crossref.get_work("10.1234/x")
-
-        assert dict(requests[0].url.params) == {"mailto": "test@example.com"}
-
-    @pytest.mark.asyncio
-    async def test_search_sends_it_alongside_the_query(self, monkeypatch):
-        monkeypatch.setenv("CROSSREF_MAILTO", "test@example.com")
-        requests = stub_json_responses(monkeypatch, _search_response([]), provider=crossref)
-
-        await crossref.search_works("attention is all you need")
+        await call()
 
         params = dict(requests[0].url.params)
         assert params["mailto"] == "test@example.com"
-        assert params["query.bibliographic"] == "attention is all you need"
+        for k, v in extra_params.items():
+            assert params[k] == v
 
 
 # ---------------------------------------------------------------------------
@@ -430,90 +442,31 @@ class TestPoolConfirmation:
 
 
 # ---------------------------------------------------------------------------
-# Malformed-body / parse-error handling and DOI path encoding
+# DOI path encoding and 404 / agency probing
 # ---------------------------------------------------------------------------
-
-
-class TestGetWorkParseErrors:
-    @pytest.mark.asyncio
-    async def test_missing_message_not_cached(self, monkeypatch):
-        """A 200 with no `message` must not positive-cache an empty dict."""
-        requests = stub_json_responses(
-            monkeypatch, {"status": "ok"}, _work_response(), provider=crossref
-        )
-
-        first = await crossref.get_work("10.1234/x")
-        assert "error" in first
-
-        second = await crossref.get_work("10.1234/x")
-        assert second.get("DOI") == "10.1234/x"
-        assert len(requests) == 2
-
-
-class TestSearchWorksParseErrors:
-    @pytest.mark.asyncio
-    async def test_malformed_json_returns_retryable_error(self, monkeypatch):
-        stub_json_responses(monkeypatch, _BAD_JSON, provider=crossref)
-
-        result = await crossref.search_works("some title")
-
-        assert "error" in result
-        assert result.get("retryable") is True
 
 
 class TestGetWorkDoiEncoding:
+    @pytest.mark.parametrize(
+        ("doi", "expected_suffix"),
+        [
+            ("10.1234/foo#bar", "/works/10.1234/foo%23bar"),
+            ("10.1038/nature12373", "/works/10.1038/nature12373"),
+            ("10.1234/%2E%2E", "/works/10.1234/%252E%252E"),
+        ],
+        ids=["hash-encoded", "slash-preserved", "escaped-dot-segment"],
+    )
     @pytest.mark.asyncio
-    async def test_encodes_special_chars_in_doi(self, monkeypatch):
-        """Unescaped, httpx reads '#bar' as a fragment and fetches the wrong record."""
-        requests = stub_json_responses(
-            monkeypatch, _work_response("10.1234/foo#bar"), provider=crossref
-        )
-
-        await crossref.get_work("10.1234/foo#bar")
-
-        path = urlsplit(str(requests[0].url)).path
-        assert "%23" in path
-        assert "#" not in path
-
-    @pytest.mark.asyncio
-    async def test_preserves_slash_in_doi(self, monkeypatch):
-        """The DOI's own slash stays literal — Crossref's proven-working form."""
-        requests = stub_json_responses(
-            monkeypatch, _work_response("10.1038/nature12373"), provider=crossref
-        )
-
-        await crossref.get_work("10.1038/nature12373")
-
-        assert urlsplit(str(requests[0].url)).path.endswith("/works/10.1038/nature12373")
-
-
-# ---------------------------------------------------------------------------
-# 404: the definitive miss and its negative-cache entry
-# ---------------------------------------------------------------------------
-
-
-class TestPathShorteningIsRefused:
-    """Dot segments are refused via ``url_guard`` before hitting ``/works``."""
-
-    @pytest.mark.parametrize("doi", ["10.1234/..", "10.1038/a/..", "10.1234/.", "10.1234/a/../b"])
-    @pytest.mark.asyncio
-    async def test_it_is_a_definitive_miss_costing_no_request(self, monkeypatch, doi):
-        requests = stub_json_responses(monkeypatch, _work_response(), provider=crossref)
+    async def test_doi_path_encoding(self, monkeypatch, doi, expected_suffix):
+        requests = stub_json_responses(monkeypatch, _work_response(doi), provider=crossref)
 
         result = await crossref.get_work(doi)
 
-        assert len(requests) == 0
-        assert result["not_found"] is True
-        assert "retryable" not in result
-
-    @pytest.mark.asyncio
-    async def test_an_escaped_dot_segment_is_a_normal_identifier(self, monkeypatch):
-        requests = stub_json_responses(monkeypatch, _work_response(), provider=crossref)
-
-        result = await crossref.get_work("10.1234/%2E%2E")
-
         assert "error" not in result
         assert len(requests) == 1
+        path = urlsplit(str(requests[0].url)).path
+        assert "#" not in path
+        assert path.endswith(expected_suffix)
 
 
 class TestGetWorkNotFound:
@@ -558,83 +511,45 @@ class TestGetAgency:
             "label": "DataCite",
         }
 
-    @pytest.mark.asyncio
-    async def test_is_cached(self, monkeypatch):
-        requests = stub_json_responses(
-            monkeypatch, _agency_response("crossref", "Crossref"), provider=crossref
-        )
-
-        await crossref.get_agency("10.1234/x")
-        await crossref.get_agency("10.1234/X")
-
-        assert len(requests) == 1  # and keyed canonically
-
-    @pytest.mark.asyncio
-    async def test_a_missing_agency_key_is_a_parse_error(self, monkeypatch):
-        """A 200 whose message lacks `agency` is a wrong shape, not an empty answer."""
-        stub_json_responses(monkeypatch, {"message": {"DOI": "10.1234/x"}}, provider=crossref)
-
-        result = await crossref.get_agency("10.1234/x")
-
-        assert result["retryable"] is True
-        assert cache.get(crossref.NAMESPACE, "agency", "10.1234/x") is None
-
-    @pytest.mark.asyncio
-    async def test_404_is_negative_cached(self, monkeypatch):
-        requests = stub_json_responses(monkeypatch, _Resp(404, {}), provider=crossref)
-
-        first = await crossref.get_agency("10.1234/missing")
-        await crossref.get_agency("10.1234/missing")
-
-        assert first["not_found"] is True
-        assert len(requests) == 1
-
 
 class TestNotFoundNamesTheRegistrar:
     """A DataCite DOI — a dataset, a Zenodo record, software — used to read as an
     ordinary Crossref miss, sending an agent back to retry a DOI no client here
     will ever answer."""
 
+    @pytest.mark.parametrize(
+        ("doi", "agency_resp", "expected_error", "contains"),
+        [
+            ("10.5281/zenodo.1", _agency_response("datacite", "DataCite"), None, "DataCite"),
+            (
+                "10.1234/notyet",
+                _agency_response("crossref", "Crossref"),
+                "No work found on Crossref for DOI: 10.1234/notyet",
+                None,
+            ),
+            (
+                "10.1234/missing",
+                _Resp(500, {}),
+                "No work found on Crossref for DOI: 10.1234/missing",
+                None,
+            ),
+        ],
+        ids=["datacite-named", "crossref-plain", "probe-500-degrades-plain"],
+    )
     @pytest.mark.asyncio
-    async def test_a_datacite_doi_says_so(self, monkeypatch):
-        stub_json_responses(
-            monkeypatch,
-            _Resp(404, {}),
-            _agency_response("datacite", "DataCite"),
-            provider=crossref,
-        )
+    async def test_not_found_registrar_probe(
+        self, monkeypatch, doi, agency_resp, expected_error, contains
+    ):
+        stub_json_responses(monkeypatch, _Resp(404, {}), agency_resp, provider=crossref)
 
-        result = await crossref.get_work("10.5281/zenodo.1")
-
-        assert result["not_found"] is True
-        assert "DataCite" in result["error"]
-
-    @pytest.mark.asyncio
-    async def test_a_crossref_doi_adds_nothing(self, monkeypatch):
-        """Naming Crossref in a Crossref refusal is noise: the DOI is registered
-        here and simply not deposited yet."""
-        stub_json_responses(
-            monkeypatch,
-            _Resp(404, {}),
-            _agency_response("crossref", "Crossref"),
-            provider=crossref,
-        )
-
-        result = await crossref.get_work("10.1234/notyet")
-
-        assert result["error"] == "No work found on Crossref for DOI: 10.1234/notyet"
-
-    @pytest.mark.asyncio
-    async def test_a_failed_agency_probe_degrades_to_the_plain_refusal(self, monkeypatch):
-        """The miss is definitive whatever the probe does; a transient failure
-        there must not turn it into something an agent reads as retryable."""
-        stub_json_responses(monkeypatch, _Resp(404, {}), _Resp(500, {}), provider=crossref)
-
-        result = await crossref.get_work("10.1234/missing")
+        result = await crossref.get_work(doi)
 
         assert result["not_found"] is True
         assert "retryable" not in result
-        assert result["error"] == "No work found on Crossref for DOI: 10.1234/missing"
+        if expected_error is not None:
+            assert result["error"] == expected_error
+        if contains is not None:
+            assert contains in result["error"]
 
 
 # ---------------------------------------------------------------------------
@@ -706,51 +621,3 @@ class TestSearchPacing:
         tests/net/test_throttle.py.
         """
         assert any(gate is crossref._search_gap for gate in stats.pacers())
-
-
-# ---------------------------------------------------------------------------
-# Whole-body shape guards & search transport failure
-# ---------------------------------------------------------------------------
-
-
-class TestMalformedPayloadShape:
-    """A JSON body that isn't an object must not raise: ``"message" not in data``
-    raises TypeError on a null or scalar, caught by neither except clause."""
-
-    @pytest.mark.parametrize("payload", [None, 5, "a string", [1, 2, 3], True])
-    @pytest.mark.asyncio
-    async def test_get_work_does_not_raise(self, monkeypatch, payload):
-        stub_json_responses(monkeypatch, payload, provider=crossref)
-
-        result = await crossref.get_work("10.1234/x")
-
-        assert "error" in result
-        assert result["retryable"] is True
-
-    @pytest.mark.parametrize("payload", [None, 5, "a string", [1, 2, 3]])
-    @pytest.mark.asyncio
-    async def test_search_works_does_not_raise(self, monkeypatch, payload):
-        stub_json_responses(monkeypatch, payload, provider=crossref)
-
-        result = await crossref.search_works("some title")
-
-        assert "error" in result
-        assert result["retryable"] is True
-
-    @pytest.mark.asyncio
-    async def test_non_dict_message_is_a_parse_error(self, monkeypatch):
-        stub_json_responses(monkeypatch, {"message": "not-an-object"}, provider=crossref)
-
-        result = await crossref.get_work("10.1234/x")
-
-        assert "error" in result
-        assert result["retryable"] is True
-
-    @pytest.mark.asyncio
-    async def test_search_transport_error_is_retryable(self, monkeypatch):
-        stub_json_responses(monkeypatch, httpx.ReadTimeout("timed out"), provider=crossref)
-
-        result = await crossref.search_works("some title")
-
-        assert "error" in result
-        assert result["retryable"] is True

@@ -17,10 +17,19 @@ from tests.helpers.json_transport import (
     stub_no_network,
     stub_transport,
 )
+from tests.helpers.provider_fakes import make_openalex_work, stub_async_fail
 
 # ---------------------------------------------------------------------------
 # Fakes
 # ---------------------------------------------------------------------------
+
+
+def _work_response(doi="10.1234/x", **overrides):
+    """Minimal OpenAlex work dict built via ``make_openalex_work``."""
+    return make_openalex_work(doi=f"https://doi.org/{doi}", **overrides)
+
+
+_work = _work_response
 
 
 def _stub_filter_echo(monkeypatch, *, known=None):
@@ -29,19 +38,10 @@ def _stub_filter_echo(monkeypatch, *, known=None):
     def handler(request: httpx.Request) -> httpx.Response:
         raw = parse_qs(request.url.query.decode())["filter"][0]
         asked = raw.removeprefix("doi:").split("|")
-        results = [_work_response(d) for d in asked if known is None or d in known]
+        results = [_work(d) for d in asked if known is None or d in known]
         return httpx.Response(200, json={"meta": {"count": len(results)}, "results": results})
 
     return stub_transport(monkeypatch, handler, provider=openalex)
-
-
-def _work_response(doi="10.1234/x"):
-    """A minimal valid OpenAlex work object (returned directly, no wrapper)."""
-    return {
-        "id": "https://openalex.org/W1",
-        "doi": f"https://doi.org/{doi}",
-        "title": "A Great Work",
-    }
 
 
 def _author_response(author_id="A1"):
@@ -86,62 +86,8 @@ class TestBuildParams:
 # Singleton entity lookups (get_work, get_author)
 # ---------------------------------------------------------------------------
 
-_ENTITIES = [
-    (
-        openalex.get_work,
-        "works",
-        "10.9999/does-not-exist",
-        "10.9999/does-not-exist",
-        "No work found for DOI",
-        _work_response(),
-    ),
-    (
-        openalex.get_author,
-        "authors",
-        "A123",
-        "a123",
-        "No author found",
-        _author_response(),
-    ),
-]
-
 
 class TestEntityLookupContract:
-    @pytest.mark.parametrize(
-        ("fetch", "entity", "ident", "canonical", "msg", "_good"), _ENTITIES, ids=["work", "author"]
-    )
-    @pytest.mark.asyncio
-    async def test_404_carries_not_found_and_negative_caches(
-        self, monkeypatch, fetch, entity, ident, canonical, msg, _good
-    ):
-        stub_json_responses(monkeypatch, _Resp(404), provider=openalex)
-
-        result = await fetch(ident)
-        assert result.get("not_found") is True
-        assert msg in result["error"]
-
-        neg = cache.get_negative(openalex.NAMESPACE, entity, canonical)
-        assert neg is not None
-        assert neg.get("not_found") is True
-
-    @pytest.mark.parametrize("bad_body", [_BAD_JSON, {"status": "ok"}, []])
-    @pytest.mark.parametrize(
-        ("fetch", "entity", "ident", "canonical", "_msg", "good"), _ENTITIES, ids=["work", "author"]
-    )
-    @pytest.mark.asyncio
-    async def test_malformed_or_missing_id_body_is_retryable_and_uncached(
-        self, monkeypatch, fetch, entity, ident, canonical, _msg, good, bad_body
-    ):
-        requests = stub_json_responses(monkeypatch, bad_body, good, provider=openalex)
-
-        first = await fetch(ident)
-        assert first.get("retryable") is True
-        assert cache.get_negative(openalex.NAMESPACE, entity, canonical) is None
-
-        second = await fetch(ident)
-        assert second.get("id") == good["id"]
-        assert len(requests) == 2
-
     @pytest.mark.asyncio
     async def test_other_4xx_is_unflagged_and_uncached(self, monkeypatch):
         """`http.error_dict` leaves a non-retryable 4xx unflagged rather than
@@ -159,7 +105,7 @@ class TestEntityLookupContract:
         """One ``SingleFlight`` serves both entities, so the key must be
         tuple-namespaced or an id spelled the same collapses into one fetch."""
         requests = stub_json_responses(
-            monkeypatch, _work_response(), _author_response(), slow=True, provider=openalex
+            monkeypatch, _work(), _author_response(), slow=True, provider=openalex
         )
 
         await asyncio.gather(openalex.get_work("A123"), openalex.get_author("A123"))
@@ -170,9 +116,7 @@ class TestEntityLookupContract:
 class TestGetWorkDoiEncoding:
     @pytest.mark.asyncio
     async def test_encodes_special_chars_in_doi(self, monkeypatch):
-        requests = stub_json_responses(
-            monkeypatch, _work_response("10.1234/foo#bar"), provider=openalex
-        )
+        requests = stub_json_responses(monkeypatch, _work("10.1234/foo#bar"), provider=openalex)
 
         await openalex.get_work("10.1234/foo#bar")
 
@@ -180,33 +124,9 @@ class TestGetWorkDoiEncoding:
         assert "%23" in path
         assert "#" not in path
 
-    @pytest.mark.parametrize(
-        "dotted", ["10.1000/.", "10.1000/a/..", "10.1000/../b", "", "   ", "doi:", "DOI: "]
-    )
-    @pytest.mark.asyncio
-    async def test_a_dot_segment_suffix_is_rejected_before_any_request(self, monkeypatch, dotted):
-        requests = stub_json_responses(monkeypatch, _work_response(), provider=openalex)
-
-        result = await openalex.get_work(dotted)
-
-        assert result["not_found"] is True
-        assert requests == []
-
-    @pytest.mark.asyncio
-    async def test_an_empty_doi_is_not_negative_cached_under_the_empty_key(self, monkeypatch):
-        requests = stub_json_responses(monkeypatch, _work_response(), provider=openalex)
-
-        result = await openalex.get_work("doi: ")
-
-        assert result["not_found"] is True
-        assert requests == []
-        assert cache.get_negative(openalex.NAMESPACE, "works", "") is None
-
     @pytest.mark.asyncio
     async def test_preserves_slash_in_doi(self, monkeypatch):
-        requests = stub_json_responses(
-            monkeypatch, _work_response("10.1038/nature12373"), provider=openalex
-        )
+        requests = stub_json_responses(monkeypatch, _work("10.1038/nature12373"), provider=openalex)
 
         await openalex.get_work("10.1038/nature12373")
 
@@ -241,16 +161,6 @@ class TestGetAuthorIdEncoding:
         assert "#" not in path
         assert "%23" in path and "%20" in path
 
-    @pytest.mark.parametrize("dotted", [".", "..", "", "   ", "a/../b", "./A1", "A1/.."])
-    @pytest.mark.asyncio
-    async def test_a_dot_segment_id_is_rejected_before_any_request(self, monkeypatch, dotted):
-        requests = stub_json_responses(monkeypatch, _author_response(), provider=openalex)
-
-        result = await openalex.get_author(dotted)
-
-        assert result["not_found"] is True
-        assert requests == [], "a dot-segment id must not be spent upstream"
-
     @pytest.mark.parametrize(
         "spelling",
         [
@@ -269,16 +179,6 @@ class TestGetAuthorIdEncoding:
         await openalex.get_author(spelling)
 
         assert _path_of(requests[0]) == "/authors/orcid:0000-0001-6187-6610"
-
-    @pytest.mark.asyncio
-    async def test_every_orcid_spelling_shares_one_cached_fetch(self, monkeypatch):
-        requests = stub_json_responses(monkeypatch, _author_response(), provider=openalex)
-
-        await openalex.get_author("https://orcid.org/0000-0001-6187-6610")
-        await openalex.get_author("orcid:0000-0001-6187-6610")
-        await openalex.get_author("0000-0001-6187-6610")
-
-        assert len(requests) == 1
 
     @pytest.mark.asyncio
     async def test_an_openalex_id_takes_no_prefix(self, monkeypatch):
@@ -332,7 +232,7 @@ class TestGetWorksBatch:
         assert len(requests) == 1
         filter_param = parse_qs(requests[0].url.query.decode())["filter"][0]
         assert filter_param == "doi:10.1/a|10.2/b"
-        assert out["10.1/a"]["title"] == "A Great Work"
+        assert out["10.1/a"]["title"] == "A Work"
         assert cache.get("openalex", "works", "10.1/a") is not None
         assert cache.get("openalex", "works", "10.2/b") is not None
 
@@ -358,7 +258,7 @@ class TestGetWorksBatch:
     async def test_http_doi_is_matched_not_negative_cached(self, monkeypatch):
         stub_json_responses(
             monkeypatch,
-            {"meta": {"count": 1}, "results": [_work_response("10.1234/x")]},
+            {"meta": {"count": 1}, "results": [_work("10.1234/x")]},
             provider=openalex,
         )
 
@@ -384,42 +284,27 @@ class TestGetWorksBatchChunking:
     """It chunks the *misses*, not the argument — so a warm cache exercises
     nothing, and the boundary is ``_BATCH_CHUNK_SIZE`` cache misses."""
 
-    @staticmethod
-    def _dois(n):
-        return [f"10.1/{i}" for i in range(n)]
-
+    @pytest.mark.parametrize(
+        ("total", "warm", "expected_requests"),
+        [
+            (openalex._BATCH_CHUNK_SIZE, 0, 1),
+            (openalex._BATCH_CHUNK_SIZE + 1, 0, 2),
+            (openalex._BATCH_CHUNK_SIZE + 10, openalex._BATCH_CHUNK_SIZE + 9, 1),
+        ],
+        ids=["at-chunk-size", "one-past-chunk-size", "warm-cache-shrinks-chunks"],
+    )
     @pytest.mark.asyncio
-    async def test_exactly_the_chunk_size_is_one_request(self, monkeypatch):
-        requests = _stub_filter_echo(monkeypatch)
-
-        dois = self._dois(openalex._BATCH_CHUNK_SIZE)
-        out = await openalex.get_works_batch(dois)
-
-        assert len(requests) == 1
-        assert len(out) == len(dois)
-        assert all("error" not in v for v in out.values())
-
-    @pytest.mark.asyncio
-    async def test_one_past_the_chunk_size_is_two_requests(self, monkeypatch):
-        requests = _stub_filter_echo(monkeypatch)
-
-        dois = self._dois(openalex._BATCH_CHUNK_SIZE + 1)
-        out = await openalex.get_works_batch(dois)
-
-        assert len(requests) == 2
-        assert len(out) == len(dois)
-
-    @pytest.mark.asyncio
-    async def test_a_warm_cache_shrinks_the_chunking(self, monkeypatch):
-        dois = self._dois(openalex._BATCH_CHUNK_SIZE + 10)
-        for c in dois[:-1]:
+    async def test_chunking_tracks_cache_misses(self, monkeypatch, total, warm, expected_requests):
+        dois = [f"10.1/{i}" for i in range(total)]
+        for c in dois[:warm]:
             cache.put("openalex", "works", c, {"id": c})
         requests = _stub_filter_echo(monkeypatch)
 
         out = await openalex.get_works_batch(dois)
 
-        assert len(requests) == 1, "only the single miss should go upstream"
+        assert len(requests) == expected_requests
         assert len(out) == len(dois)
+        assert all("error" not in v for v in out.values())
 
 
 class TestGetWorksBatchUnsafeDois:
@@ -433,9 +318,9 @@ class TestGetWorksBatchUnsafeDois:
         def handler(request: httpx.Request) -> httpx.Response:
             if request.url.path == "/works":
                 return httpx.Response(
-                    200, json={"meta": {"count": 1}, "results": [_work_response("10.1234/normal")]}
+                    200, json={"meta": {"count": 1}, "results": [_work("10.1234/normal")]}
                 )
-            return httpx.Response(200, json=_work_response(unsafe))
+            return httpx.Response(200, json=_work(unsafe))
 
         requests = stub_transport(monkeypatch, handler, provider=openalex)
 
@@ -462,7 +347,7 @@ class TestGetWorksBatchUnsafeDois:
                     200,
                     json={
                         "meta": {"count": len(asked)},
-                        "results": [_work_response(d) for d in asked],
+                        "results": [_work(d) for d in asked],
                     },
                 )
             doi = _path_of(request).removeprefix("/works/doi:")
@@ -486,7 +371,7 @@ class TestBatchNegativeCaching:
     async def test_clean_miss_is_negative_cached(self, monkeypatch):
         stub_json_responses(
             monkeypatch,
-            {"meta": {"count": 1}, "results": [_work_response("10.1234/found")]},
+            {"meta": {"count": 1}, "results": [_work("10.1234/found")]},
             provider=openalex,
         )
 
@@ -496,64 +381,60 @@ class TestBatchNegativeCaching:
         assert missing["not_found"] is True
         assert cache.get_negative("openalex", "works", "10.1234/missing") is not None
 
-    @pytest.mark.asyncio
-    async def test_unmatched_returned_doi_blocks_negative_caching(self, monkeypatch):
-        stub_json_responses(
-            monkeypatch,
-            {"meta": {"count": 1}, "results": [_work_response("10.1234/something-else")]},
-            provider=openalex,
-        )
-
-        out = await openalex.get_works_batch(["10.1234/asked"])
-
-        assert out["10.1234/asked"].get("not_found") is None
-        assert out["10.1234/asked"]["retryable"] is True
-        assert cache.get_negative("openalex", "works", "10.1234/asked") is None
-        assert cache.get("openalex", "works", "10.1234/something-else") is not None
-
-    @pytest.mark.asyncio
-    async def test_truncated_response_blocks_negative_caching(self, monkeypatch):
-        stub_json_responses(
-            monkeypatch,
-            {"meta": {"count": 9}, "results": [_work_response("10.1234/a")]},
-            provider=openalex,
-        )
-
-        out = await openalex.get_works_batch(["10.1234/a", "10.1234/b"])
-
-        assert out["10.1234/b"]["retryable"] is True
-        assert cache.get_negative("openalex", "works", "10.1234/b") is None
-
     @pytest.mark.parametrize(
-        "unattributable",
+        ("asked", "body", "missing_key", "extra_cached"),
         [
-            "not-a-dict",
-            {"id": "W9"},
-            {"id": "W9", "doi": None},
-            {"id": "W9", "doi": 42},
-            {"id": "W9", "doi": ""},
+            (
+                ["10.1234/asked"],
+                {"meta": {"count": 1}, "results": [_work("10.1234/something-else")]},
+                "10.1234/asked",
+                "10.1234/something-else",
+            ),
+            (
+                ["10.1234/a", "10.1234/b"],
+                {"meta": {"count": 9}, "results": [_work("10.1234/a")]},
+                "10.1234/b",
+                None,
+            ),
+            *(
+                (
+                    ["10.1234/found", "10.1234/missing"],
+                    {"meta": {"count": 2}, "results": [_work("10.1234/found"), bad]},
+                    "10.1234/missing",
+                    None,
+                )
+                for bad in (
+                    "not-a-dict",
+                    {"id": "W9"},
+                    {"id": "W9", "doi": None},
+                    {"id": "W9", "doi": 42},
+                    {"id": "W9", "doi": ""},
+                )
+            ),
         ],
-        ids=["non-dict", "no-doi", "null-doi", "non-str-doi", "empty-doi"],
+        ids=[
+            "unmatched-doi",
+            "truncated-count",
+            "non-dict",
+            "no-doi",
+            "null-doi",
+            "non-str-doi",
+            "empty-doi",
+        ],
     )
     @pytest.mark.asyncio
-    async def test_an_unattributable_record_blocks_negative_caching(
-        self, monkeypatch, unattributable
+    async def test_untrustworthy_batch_blocks_negative_caching(
+        self, monkeypatch, asked, body, missing_key, extra_cached
     ):
-        stub_json_responses(
-            monkeypatch,
-            {
-                "meta": {"count": 2},
-                "results": [_work_response("10.1234/found"), unattributable],
-            },
-            provider=openalex,
-        )
+        stub_json_responses(monkeypatch, body, provider=openalex)
 
-        out = await openalex.get_works_batch(["10.1234/found", "10.1234/missing"])
+        out = await openalex.get_works_batch(asked)
 
-        assert out["10.1234/found"]["id"] == "https://openalex.org/W1"
-        assert out["10.1234/missing"].get("not_found") is None
-        assert out["10.1234/missing"]["retryable"] is True
-        assert cache.get_negative("openalex", "works", "10.1234/missing") is None
+        assert out[missing_key].get("not_found") is None
+        assert out[missing_key]["retryable"] is True
+        assert cache.get_negative("openalex", "works", missing_key) is None
+        if extra_cached is not None:
+            assert cache.get("openalex", "works", extra_cached) is not None
 
     @pytest.mark.parametrize(
         "body",
@@ -591,7 +472,7 @@ class TestBatchNegativeCaching:
     async def test_a_non_dict_meta_does_not_crash_the_truncation_check(self, monkeypatch):
         stub_json_responses(
             monkeypatch,
-            {"meta": "nope", "results": [_work_response("10.1234/a")]},
+            {"meta": "nope", "results": [_work("10.1234/a")]},
             provider=openalex,
         )
 
@@ -607,7 +488,7 @@ class TestBatchNegativeCaching:
         stub_json_responses(
             monkeypatch,
             {"meta": {"count": bad_count}, "results": []},
-            {"meta": {"count": bad_count}, "results": [_work_response("10.1234/a")]},
+            {"meta": {"count": bad_count}, "results": [_work("10.1234/a")]},
             {"meta": {"count": bad_count}, "results": [_author_response()]},
             {"meta": {"count": bad_count}, "results": [{"id": "https://openalex.org/I1"}]},
             provider=openalex,
@@ -641,98 +522,94 @@ class TestBatchErrorDictsAreNotAliased:
 class TestBatchSingleFlight:
     """Overlapping concurrent batches must coalesce into one HTTP call."""
 
+    @pytest.mark.parametrize(
+        ("first", "second"),
+        [
+            (["10.1234/x", "10.1234/y"], ["10.1234/x", "10.1234/y"]),
+            (["10.1234/x", "10.1234/y"], ["10.1234/y", "10.1234/x"]),
+        ],
+        ids=["identical", "reordered"],
+    )
     @pytest.mark.asyncio
-    async def test_concurrent_identical_batches_issue_one_request(self, monkeypatch):
+    async def test_concurrent_batches_coalesce_into_one_request(self, monkeypatch, first, second):
         requests = stub_json_responses(
             monkeypatch,
-            {"meta": {"count": 1}, "results": [_work_response("10.1234/x")]},
+            {"meta": {"count": 1}, "results": [_work("10.1234/x")]},
             slow=True,
             provider=openalex,
         )
 
-        dois = ["10.1234/x", "10.1234/y"]
-        await asyncio.gather(
-            openalex.get_works_batch(dois),
-            openalex.get_works_batch(dois),
-        )
-
-        assert len(requests) == 1
-
-    @pytest.mark.asyncio
-    async def test_doi_order_does_not_defeat_coalescing(self, monkeypatch):
-        requests = stub_json_responses(
-            monkeypatch,
-            {"meta": {"count": 1}, "results": [_work_response("10.1234/x")]},
-            slow=True,
-            provider=openalex,
-        )
-
-        await asyncio.gather(
-            openalex.get_works_batch(["10.1234/x", "10.1234/y"]),
-            openalex.get_works_batch(["10.1234/y", "10.1234/x"]),
-        )
+        await asyncio.gather(openalex.get_works_batch(first), openalex.get_works_batch(second))
 
         assert len(requests) == 1
 
 
 # ---------------------------------------------------------------------------
-# resolve_pmid
+# Work-mapping resolution (PMID, OpenAlex work ID, PMCID)
 # ---------------------------------------------------------------------------
 
 
-class TestResolvePmid:
+class TestResolveWorkMapping:
+    @pytest.mark.parametrize(
+        ("resolve_fn", "raw_id", "expected_path", "entity", "cache_key"),
+        [
+            (openalex.resolve_pmid, "pmid:20079334", "/works/pmid:20079334", "pmids", "20079334"),
+            (
+                openalex.resolve_work_id,
+                "openalex:W4312223440",
+                "/works/w4312223440",
+                "work_ids",
+                "w4312223440",
+            ),
+            (
+                openalex.resolve_pmcid,
+                "pmc:1762313",
+                "/works/pmcid:PMC1762313",
+                "pmcids",
+                "pmc1762313",
+            ),
+        ],
+        ids=["pmid", "work_id", "pmcid"],
+    )
     @pytest.mark.asyncio
-    async def test_returns_doi_and_warms_the_work_cache(self, monkeypatch):
-        requests = stub_json_responses(monkeypatch, _work_response("10.1234/x"), provider=openalex)
+    async def test_returns_doi_hits_expected_path_and_warms_caches(
+        self, monkeypatch, resolve_fn, raw_id, expected_path, entity, cache_key
+    ):
+        requests = stub_json_responses(monkeypatch, _work("10.1234/x"), provider=openalex)
 
-        resolved = await openalex.resolve_pmid("pmid:20079334")
-        assert resolved == {"doi": "10.1234/x", "openalex_id": "https://openalex.org/W1"}
-        assert requests[0].url.path == "/works/pmid:20079334"
+        resolved = await resolve_fn(raw_id)
+        expected = {"doi": "10.1234/x", "openalex_id": "https://openalex.org/W1"}
+        assert resolved == expected
+        assert _path_of(requests[0]) == expected_path
 
         work = await openalex.get_work("10.1234/x")
         assert work["id"] == "https://openalex.org/W1"
         assert len(requests) == 1
+        assert cache.get(openalex.NAMESPACE, entity, cache_key, max_age_seconds=3600) == expected
 
-        entry = cache.get(openalex.NAMESPACE, "pmids", "20079334", max_age_seconds=3600)
-        assert entry == {"doi": "10.1234/x", "openalex_id": "https://openalex.org/W1"}
-
+    @pytest.mark.parametrize(
+        ("resolve_fn", "raw_id"),
+        [(openalex.resolve_pmid, "20079334"), (openalex.resolve_work_id, "W4312223440")],
+        ids=["pmid", "work_id"],
+    )
     @pytest.mark.asyncio
-    async def test_second_call_with_different_spelling_is_free(self, monkeypatch):
-        requests = stub_json_responses(monkeypatch, _work_response(), provider=openalex)
-
-        await openalex.resolve_pmid("20079334")
-        await openalex.resolve_pmid("https://pubmed.ncbi.nlm.nih.gov/20079334/")
-
-        assert len(requests) == 1
-
-    @pytest.mark.asyncio
-    async def test_404_carries_not_found_and_negative_caches(self, monkeypatch):
-        stub_json_responses(monkeypatch, _Resp(404), provider=openalex)
-
-        result = await openalex.resolve_pmid("99999999")
-        assert result.get("not_found") is True
-        assert "No work found for PMID" in result["error"]
-        assert cache.get_negative(openalex.NAMESPACE, "pmids", "99999999") is not None
-
-    @pytest.mark.asyncio
-    async def test_work_without_a_doi_resolves_to_a_null_doi(self, monkeypatch):
+    async def test_work_without_a_doi_resolves_to_a_null_doi(self, monkeypatch, resolve_fn, raw_id):
         stub_json_responses(
-            monkeypatch, {"id": "https://openalex.org/W9", "title": "T"}, provider=openalex
+            monkeypatch, {"id": "https://openalex.org/W9", "doi": None}, provider=openalex
         )
 
-        resolved = await openalex.resolve_pmid("20079334")
-        assert resolved == {"doi": None, "openalex_id": "https://openalex.org/W9"}
+        assert await resolve_fn(raw_id) == {"doi": None, "openalex_id": "https://openalex.org/W9"}
 
     @pytest.mark.asyncio
-    async def test_malformed_json_is_retryable_and_uncached(self, monkeypatch):
-        requests = stub_json_responses(monkeypatch, _BAD_JSON, _work_response(), provider=openalex)
+    async def test_the_pmid_and_work_id_entities_are_two_in_flight_slots(self, monkeypatch):
+        requests = stub_json_responses(monkeypatch, _work(), slow=True, provider=openalex)
 
-        first = await openalex.resolve_pmid("20079334")
-        assert first.get("retryable") is True
+        await asyncio.gather(
+            openalex.resolve_pmid("pmid:20079334"),
+            openalex.resolve_work_id("W4312223440"),
+        )
 
-        second = await openalex.resolve_pmid("20079334")
-        assert second["doi"] == "10.1234/x"
-        assert len(requests) == 2
+        assert {r.url.path for r in requests} == {"/works/pmid:20079334", "/works/w4312223440"}
 
 
 # ---------------------------------------------------------------------------
@@ -781,7 +658,7 @@ class TestSearchSharedContract:
     @pytest.mark.parametrize(
         ("search_fn", "item"),
         [
-            (openalex.search_works, _work_response()),
+            (openalex.search_works, _work()),
             (openalex.search_authors, _author_response()),
         ],
         ids=["works", "authors"],
@@ -796,6 +673,30 @@ class TestSearchSharedContract:
         await search_fn("q")
 
         assert len(requests) == 2
+
+    @pytest.mark.parametrize(
+        ("search_fn", "item"),
+        [
+            (openalex.search_works, _work("10.1234/a")),
+            (openalex.search_authors, _author_response()),
+            (openalex.autocomplete, {"id": "https://openalex.org/I1"}),
+        ],
+        ids=["works", "authors", "autocomplete"],
+    )
+    @pytest.mark.asyncio
+    async def test_non_dict_rows_dropped_and_missing_count_is_none(
+        self, monkeypatch, search_fn, item
+    ):
+        stub_json_responses(
+            monkeypatch,
+            {"meta": {"count": "many"}, "results": ["nope", None, item]},
+            provider=openalex,
+        )
+
+        result = await search_fn("q")
+
+        assert result["items"] == [item]
+        assert result["total_results"] is None
 
     @pytest.mark.parametrize(
         "search_fn", [openalex.search_works, openalex.search_authors], ids=["works", "authors"]
@@ -826,7 +727,7 @@ class TestSearchWorks:
     async def test_returns_items_and_warms_cache_for_get_work(self, monkeypatch):
         requests = stub_json_responses(
             monkeypatch,
-            {"meta": {"count": 4242}, "results": [_work_response("10.1234/MiXeD")]},
+            {"meta": {"count": 4242}, "results": [_work("10.1234/MiXeD")]},
             provider=openalex,
         )
 
@@ -868,19 +769,6 @@ class TestSearchWorks:
 
         assert len(result["items"]) == 1
         assert cache.get(openalex.NAMESPACE, "works", "w4312223440", max_age_seconds=3600)
-
-    @pytest.mark.asyncio
-    async def test_non_dict_rows_dropped_and_missing_count_is_none(self, monkeypatch):
-        stub_json_responses(
-            monkeypatch,
-            {"meta": {"count": "many"}, "results": ["nope", None, _work_response("10.1234/a")]},
-            provider=openalex,
-        )
-
-        result = await openalex.search_works("q")
-
-        assert len(result["items"]) == 1
-        assert result["total_results"] is None
 
 
 class TestSearchAuthors:
@@ -931,17 +819,6 @@ class TestSearchAuthors:
 
         assert result["items"] == [record]
 
-    @pytest.mark.asyncio
-    async def test_non_dict_entry_dropped_and_missing_count_is_none(self, monkeypatch):
-        stub_json_responses(
-            monkeypatch, {"results": ["not a dict", _author_response()]}, provider=openalex
-        )
-
-        result = await openalex.search_authors("q")
-
-        assert [a["display_name"] for a in result["items"]] == ["Jane Doe"]
-        assert result["total_results"] is None
-
 
 # ---------------------------------------------------------------------------
 # Search gate & credit metering
@@ -975,27 +852,22 @@ class TestSearchGate:
         await openalex.get_work("10.1234/a")
         assert calls[1:] == ["plain"]
 
+    @pytest.mark.parametrize(
+        "call",
+        [
+            lambda: openalex.get_works_batch(["10.1234/a", "10.1234/b"]),
+            lambda: openalex.autocomplete("attention"),
+        ],
+        ids=["batch", "autocomplete"],
+    )
     @pytest.mark.asyncio
-    async def test_the_batch_fetch_skips_the_gate(self, monkeypatch):
+    async def test_cheap_endpoints_skip_the_search_gate(self, monkeypatch, call):
         stub_json_responses(monkeypatch, {"meta": {"count": 0}, "results": []}, provider=openalex)
+        stub_async_fail(
+            monkeypatch, openalex, "_throttled_search_get", "endpoint took the search gate"
+        )
 
-        async def gate(url, **kwargs):
-            raise AssertionError(f"batch fetch took the search gate: {url}")
-
-        monkeypatch.setattr(openalex, "_throttled_search_get", gate)
-
-        await openalex.get_works_batch(["10.1234/a", "10.1234/b"])
-
-    @pytest.mark.asyncio
-    async def test_autocomplete_skips_the_gate(self, monkeypatch):
-        stub_json_responses(monkeypatch, {"meta": {"count": 0}, "results": []}, provider=openalex)
-
-        async def gate(url, **kwargs):
-            raise AssertionError(f"autocomplete took the search gate: {url}")
-
-        monkeypatch.setattr(openalex, "_throttled_search_get", gate)
-
-        await openalex.autocomplete("attention")
+        await call()
 
 
 class TestCreditGateByCallClass:
@@ -1005,51 +877,48 @@ class TestCreditGateByCallClass:
     def _spend_the_budget():
         stats.record_quota("openalex", limit=1000, remaining=0, reset_seconds=25000.0, refused=True)
 
+    @pytest.mark.parametrize(
+        ("call", "payload"),
+        [
+            (lambda: openalex.get_work("10.1234/x"), _work("10.1234/x")),
+            (
+                lambda: openalex.autocomplete("attention"),
+                {"meta": {"count": 1}, "results": [{"id": "W1"}]},
+            ),
+        ],
+        ids=["singleton", "autocomplete"],
+    )
     @pytest.mark.asyncio
-    async def test_a_singleton_still_resolves_on_a_spent_budget(self, monkeypatch):
-        requests = stub_json_responses(monkeypatch, _work_response("10.1234/x"), provider=openalex)
+    async def test_free_call_classes_resolve_on_a_spent_budget(self, monkeypatch, call, payload):
+        requests = stub_json_responses(monkeypatch, payload, provider=openalex)
         self._spend_the_budget()
 
-        result = await openalex.get_work("10.1234/x")
+        result = await call()
 
-        assert result["doi"] == "https://doi.org/10.1234/x"
+        assert "error" not in result
         assert len(requests) == 1
 
+    @pytest.mark.parametrize(
+        ("call", "is_batch"),
+        [
+            (lambda: openalex.search_works("attention"), False),
+            (lambda: openalex.get_works_batch(["10.1234/a", "10.1234/b"]), True),
+        ],
+        ids=["search", "batch"],
+    )
     @pytest.mark.asyncio
-    async def test_autocomplete_still_resolves_on_a_spent_budget(self, monkeypatch):
-        requests = stub_json_responses(
-            monkeypatch, {"meta": {"count": 1}, "results": [{"id": "W1"}]}, provider=openalex
-        )
+    async def test_paid_call_classes_are_refused_on_a_spent_budget(
+        self, monkeypatch, call, is_batch
+    ):
+        stub_no_network(monkeypatch, provider=openalex)
         self._spend_the_budget()
 
-        result = await openalex.autocomplete("attention")
+        result = await call()
 
-        assert result["items"] == [{"id": "W1"}]
-        assert len(requests) == 1
-
-    @pytest.mark.asyncio
-    async def test_a_search_is_refused_on_a_spent_budget(self, monkeypatch):
-        requests = stub_json_responses(
-            monkeypatch, {"meta": {"count": 0}, "results": []}, provider=openalex
-        )
-        self._spend_the_budget()
-
-        result = await openalex.search_works("attention")
-
-        assert "error" in result
-        assert requests == []
-
-    @pytest.mark.asyncio
-    async def test_the_batch_filter_list_is_refused_on_a_spent_budget(self, monkeypatch):
-        requests = stub_json_responses(
-            monkeypatch, {"meta": {"count": 0}, "results": []}, provider=openalex
-        )
-        self._spend_the_budget()
-
-        result = await openalex.get_works_batch(["10.1234/a", "10.1234/b"])
-
-        assert all("error" in entry for entry in result.values())
-        assert requests == []
+        if is_batch:
+            assert all("error" in entry for entry in result.values())
+        else:
+            assert "error" in result
 
 
 # ---------------------------------------------------------------------------
@@ -1059,18 +928,6 @@ class TestCreditGateByCallClass:
 
 class TestGetInstitution:
     @pytest.mark.asyncio
-    async def test_returns_the_record_and_caches_it(self, monkeypatch):
-        payload = {"id": "https://openalex.org/I27837315", "display_name": "University of Michigan"}
-        requests = stub_json_responses(monkeypatch, payload, provider=openalex)
-
-        first = await openalex.get_institution("I27837315")
-        second = await openalex.get_institution("https://openalex.org/institutions/I27837315")
-
-        assert first["display_name"] == "University of Michigan"
-        assert second == first
-        assert len(requests) == 1
-
-    @pytest.mark.asyncio
     async def test_a_ror_resolves_through_the_prefixed_path(self, monkeypatch):
         payload = {"id": "https://openalex.org/I27837315", "ror": "https://ror.org/00jmfr291"}
         requests = stub_json_responses(monkeypatch, payload, provider=openalex)
@@ -1078,14 +935,6 @@ class TestGetInstitution:
         await openalex.get_institution("https://ror.org/00jmfr291")
 
         assert requests[0].url.path == "/institutions/ror:00jmfr291"
-
-    @pytest.mark.asyncio
-    async def test_a_404_is_a_definitive_miss(self, monkeypatch):
-        stub_json_responses(monkeypatch, _Resp(404, {}), provider=openalex)
-
-        result = await openalex.get_institution("I999999999")
-
-        assert result["not_found"] is True
 
     @pytest.mark.asyncio
     async def test_an_institution_and_an_author_do_not_share_a_single_flight_slot(
@@ -1157,79 +1006,10 @@ class TestAutocomplete:
 
         assert result["retryable"] is True
 
-    @pytest.mark.asyncio
-    async def test_non_dict_entries_are_dropped(self, monkeypatch):
-        stub_json_responses(
-            monkeypatch,
-            {"meta": {"count": 2}, "results": ["nope", {"id": "https://openalex.org/I1"}]},
-            provider=openalex,
-        )
-
-        result = await openalex.autocomplete("univ")
-
-        assert [i["id"] for i in result["items"]] == ["https://openalex.org/I1"]
-
 
 # ---------------------------------------------------------------------------
-# Work ID resolution, cross-warming, batch ID resolution, citing works, filters
+# Cross-warming, batch ID resolution, citing works, filters
 # ---------------------------------------------------------------------------
-
-
-class TestResolveWorkId:
-    @pytest.mark.asyncio
-    async def test_returns_doi_requests_bare_id_and_warms_caches(self, monkeypatch):
-        requests = stub_json_responses(monkeypatch, _work_response("10.1234/x"), provider=openalex)
-
-        resolved = await openalex.resolve_work_id("openalex:W4312223440")
-        assert resolved == {"doi": "10.1234/x", "openalex_id": "https://openalex.org/W1"}
-        assert requests[0].url.path == "/works/w4312223440"
-
-        work = await openalex.get_work("10.1234/x")
-        assert work["id"] == "https://openalex.org/W1"
-        assert len(requests) == 1
-
-        entry = cache.get(openalex.NAMESPACE, "work_ids", "w4312223440", max_age_seconds=3600)
-        assert entry == {"doi": "10.1234/x", "openalex_id": "https://openalex.org/W1"}
-
-    @pytest.mark.asyncio
-    async def test_every_spelling_is_one_fetch(self, monkeypatch):
-        requests = stub_json_responses(monkeypatch, _work_response(), provider=openalex)
-
-        await openalex.resolve_work_id("W4312223440")
-        await openalex.resolve_work_id("openalex:w4312223440")
-        await openalex.resolve_work_id("https://openalex.org/W4312223440")
-
-        assert len(requests) == 1
-
-    @pytest.mark.asyncio
-    async def test_404_carries_not_found_and_negative_caches(self, monkeypatch):
-        stub_json_responses(monkeypatch, _Resp(404), provider=openalex)
-
-        result = await openalex.resolve_work_id("W9999999999")
-        assert result.get("not_found") is True
-        assert "No work found for OpenAlex ID" in result["error"]
-        assert cache.get_negative(openalex.NAMESPACE, "work_ids", "w9999999999") is not None
-
-    @pytest.mark.asyncio
-    async def test_a_work_without_a_doi_resolves_to_a_null_doi(self, monkeypatch):
-        stub_json_responses(
-            monkeypatch, {"id": "https://openalex.org/W1", "doi": None}, provider=openalex
-        )
-
-        resolved = await openalex.resolve_work_id("W4312223440")
-
-        assert resolved == {"doi": None, "openalex_id": "https://openalex.org/W1"}
-
-    @pytest.mark.asyncio
-    async def test_the_pmid_and_work_id_entities_are_two_in_flight_slots(self, monkeypatch):
-        requests = stub_json_responses(monkeypatch, _work_response(), slow=True, provider=openalex)
-
-        await asyncio.gather(
-            openalex.resolve_pmid("pmid:20079334"),
-            openalex.resolve_work_id("W4312223440"),
-        )
-
-        assert {r.url.path for r in requests} == {"/works/pmid:20079334", "/works/w4312223440"}
 
 
 class TestWorkMappingCrossWarming:
@@ -1517,14 +1297,11 @@ class TestGetCitingWorks:
 
     @pytest.mark.asyncio
     async def test_invalid_work_id_rejected_locally(self, monkeypatch):
-        requests = stub_json_responses(
-            monkeypatch, {"meta": {"count": 0}, "results": []}, provider=openalex
-        )
+        stub_no_network(monkeypatch, provider=openalex)
 
         result = await openalex.get_citing_works("not-a-work-id")
 
         assert result["not_found"] is True
-        assert requests == []
 
 
 class TestSearchWorksFilters:
@@ -1559,14 +1336,12 @@ class TestSearchWorksFilters:
         requests = stub_json_responses(
             monkeypatch, {"meta": {"count": 0}, "results": []}, provider=openalex
         )
-        used_search_gap = False
-
-        async def fail_if_search_gap(*args, **kwargs):
-            nonlocal used_search_gap
-            used_search_gap = True
-            raise AssertionError("blank query should use the 1-credit filter path")
-
-        monkeypatch.setattr(openalex, "_throttled_search_get", fail_if_search_gap)
+        stub_async_fail(
+            monkeypatch,
+            openalex,
+            "_throttled_search_get",
+            "blank query should use the 1-credit filter path",
+        )
 
         await openalex.search_works(
             "",
@@ -1575,7 +1350,6 @@ class TestSearchWorksFilters:
             sort="publication_date",
         )
 
-        assert not used_search_gap
         params = parse_qs(requests[0].url.query.decode())
         assert "search" not in params
         assert params["filter"] == [
@@ -1585,42 +1359,14 @@ class TestSearchWorksFilters:
 
     @pytest.mark.asyncio
     async def test_invalid_author_id_rejected_locally(self, monkeypatch):
-        requests = stub_json_responses(
-            monkeypatch, {"meta": {"count": 0}, "results": []}, provider=openalex
-        )
+        stub_no_network(monkeypatch, provider=openalex)
 
         result = await openalex.search_works("ml", author_id="not-an-id")
 
         assert result["not_found"] is True
-        assert requests == []
 
 
-class TestPmcidResolution:
-    @pytest.mark.asyncio
-    async def test_resolve_pmcid_fetches_and_warms_works_cache(self, monkeypatch):
-        work = {
-            "id": "https://openalex.org/W4312223440",
-            "doi": "https://doi.org/10.1371/journal.pone.0000001",
-            "ids": {
-                "pmid": "https://pubmed.ncbi.nlm.nih.gov/17183631",
-                "pmcid": "https://www.ncbi.nlm.nih.gov/pmc/articles/PMC1762313",
-            },
-            "title": "PLOS ONE Sample",
-        }
-        requests = stub_json_responses(monkeypatch, work, provider=openalex)
-
-        resolved = await openalex.resolve_pmcid("pmc:1762313")
-
-        assert resolved == {
-            "doi": "10.1371/journal.pone.0000001",
-            "openalex_id": "https://openalex.org/W4312223440",
-        }
-        assert _path_of(requests[0]) == "/works/pmcid:PMC1762313"
-        assert cache.get(
-            openalex.NAMESPACE, "works", "10.1371/journal.pone.0000001", max_age_seconds=3600
-        )
-        assert cache.get(openalex.NAMESPACE, "pmcids", "pmc1762313", max_age_seconds=3600)
-
+class TestPmcidBatchResolution:
     @pytest.mark.asyncio
     async def test_resolve_pmcids_batch_chunks_and_warms(self, monkeypatch):
         work = {

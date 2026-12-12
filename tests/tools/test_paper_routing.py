@@ -4,7 +4,7 @@ Covers PMID, PMCID, OpenAlex work ID, and ACL Anthology ID/URL/hosted-DOI
 routing so every spelling of a paper resolves to a single canonical identity.
 """
 
-from typing import ClassVar
+from dataclasses import dataclass
 
 import pytest
 
@@ -16,75 +16,74 @@ from tests.helpers.provider_fakes import (
     make_arxiv_paper,
     make_openalex_work,
     stub_async,
+    stub_async_fail,
 )
 
 
-def _stub_pmid(monkeypatch, mapping, *, work=None):
-    """Route ``resolve_pmid`` through *mapping* and answer ``get_work`` with *work*.
+@dataclass(frozen=True)
+class _ResolverSpec:
+    name: str
+    resolver_attr: str
+    primary_input: str
+    spellings: tuple[str, ...]
+    missing_input: str
+    transient_hint: str
+    missing_id_in_error: str | None = None
 
-    Patches the provider module object, which every importer shares — the seam
-    itself, not a passthrough wrapper in ``app`` that exists only to be patched.
-    """
-    calls: list[str] = []
 
-    async def fake_resolve_pmid(pmid, **kwargs):
-        calls.append(pmid)
-        return mapping
+_PMID_SPEC = _ResolverSpec(
+    name="pmid",
+    resolver_attr="resolve_pmid",
+    primary_input="pmid:20079334",
+    spellings=("20079334", "pmid:20079334"),
+    missing_input="pmid:99999999",
+    transient_hint="",
+)
+_WORK_ID_SPEC = _ResolverSpec(
+    name="work_id",
+    resolver_attr="resolve_work_id",
+    primary_input="W4312223440",
+    spellings=("W4312223440", "openalex:W4312223440", "https://openalex.org/W4312223440"),
+    missing_input="W4312223440",
+    transient_hint="openalex.org",
+    missing_id_in_error="W4312223440",
+)
+_RESOLVERS = [pytest.param(_PMID_SPEC, id="pmid"), pytest.param(_WORK_ID_SPEC, id="work_id")]
+_DOI_MAPPING = {"doi": "10.1234/x", "openalex_id": "https://openalex.org/W4312223440"}
 
-    async def fake_get_work(doi, **kwargs):
-        resolved_doi = None if openalex.is_work_id(doi) else f"https://doi.org/{doi}"
-        return dict(work or {}, doi=resolved_doi)
 
-    monkeypatch.setattr(openalex, "resolve_pmid", fake_resolve_pmid)
-    monkeypatch.setattr(openalex, "get_work", fake_get_work)
+def _stub_resolver(monkeypatch, resolver_attr: str, mapping, *, work=None):
+    """Route ``openalex.<resolver_attr>`` through *mapping* and answer ``get_work``."""
+    calls = stub_async(monkeypatch, openalex, resolver_attr, mapping)
+    stub_async(
+        monkeypatch,
+        openalex,
+        "get_work",
+        lambda doi, **kw: dict(
+            work or {}, doi=None if openalex.is_work_id(doi) else f"https://doi.org/{doi}"
+        ),
+    )
     return calls
 
 
-class TestPmidRouting:
-    """A PMID is traded for its DOI before dispatch, so the two spellings of one
-    paper cannot acquire two cache identities or two ``_canonical_id`` values."""
+@pytest.mark.parametrize("spec", _RESOLVERS)
+class TestOpenAlexIdRouting:
+    """PMIDs and OpenAlex work IDs trade for their DOI before dispatch so every
+    spelling shares one cache identity and ``_canonical_id``."""
 
     @pytest.mark.asyncio
-    async def test_metadata_answers_under_the_doi(self, monkeypatch):
-        _stub_pmid(monkeypatch, {"doi": "10.1234/x", "openalex_id": "https://openalex.org/W1"})
-
-        result = await paper.get_paper_metadata("pmid:20079334")
-
-        assert result["_source"] == "openalex"
-        assert result["_canonical_id"] == "10.1234/x"
-
-    @pytest.mark.asyncio
-    async def test_pmid_and_doi_agree_on_canonical_id(self, monkeypatch):
-        _stub_pmid(monkeypatch, {"doi": "10.1234/x", "openalex_id": "https://openalex.org/W1"})
-
-        via_pmid = await paper.get_paper_metadata("20079334")
+    async def test_every_spelling_agrees_with_the_doi(self, monkeypatch, spec: _ResolverSpec):
+        _stub_resolver(monkeypatch, spec.resolver_attr, _DOI_MAPPING)
         via_doi = await paper.get_paper_metadata("10.1234/x")
 
-        assert via_pmid["_canonical_id"] == via_doi["_canonical_id"]
+        for spelling in spec.spellings:
+            via_id = await paper.get_paper_metadata(spelling)
+            assert via_id["_source"] == "openalex"
+            assert via_id["_canonical_id"] == via_doi["_canonical_id"] == "10.1234/x"
 
     @pytest.mark.asyncio
-    async def test_metadata_surfaces_the_pmid_it_accepts(self, monkeypatch):
-        _stub_pmid(
-            monkeypatch,
-            {"doi": "10.1234/x", "openalex_id": "https://openalex.org/W1"},
-            work={"ids": {"pmid": "https://pubmed.ncbi.nlm.nih.gov/20079334"}},
-        )
-
-        result = await paper.get_paper_metadata("10.1234/x")
-
-        assert result["pmid"] == "20079334"
-
-    @pytest.mark.asyncio
-    async def test_metadata_pmid_is_null_when_openalex_has_none(self, monkeypatch):
-        _stub_pmid(monkeypatch, {"doi": "10.1234/x", "openalex_id": "https://openalex.org/W1"})
-
-        result = await paper.get_paper_metadata("10.1234/x")
-
-        assert result["pmid"] is None
-
-    @pytest.mark.asyncio
-    async def test_a_doi_never_costs_a_pmid_lookup(self, monkeypatch):
-        calls = _stub_pmid(monkeypatch, {"doi": "10.1234/x", "openalex_id": "W1"})
+    async def test_a_doi_or_arxiv_id_never_costs_a_lookup(self, monkeypatch, spec: _ResolverSpec):
+        calls = _stub_resolver(monkeypatch, spec.resolver_attr, _DOI_MAPPING)
         stub_async(monkeypatch, arxiv, "get_paper", make_arxiv_paper(title="T"))
 
         await paper.get_paper_metadata("10.1234/x")
@@ -93,48 +92,77 @@ class TestPmidRouting:
         assert calls == []
 
     @pytest.mark.asyncio
-    async def test_unresolvable_pmid_carries_a_suggestion(self, monkeypatch):
-        _stub_pmid(monkeypatch, {"error": "No work found for PMID: 99999999", "not_found": True})
-
-        result = await paper.get_paper_metadata("pmid:99999999")
-
-        assert result.get("not_found") is True
-        assert "suggestion" in result
-
-    @pytest.mark.asyncio
-    async def test_pmid_without_a_doi_routes_by_its_openalex_work_id(self, monkeypatch):
-        """A PubMed paper OpenAlex indexes without a DOI still has a live work ID,
-        so all paper tools answer under that canonical work ID."""
-        _stub_pmid(
+    async def test_doi_less_record_routes_by_work_id_across_all_tools(
+        self, monkeypatch, spec: _ResolverSpec
+    ):
+        _stub_resolver(
             monkeypatch,
+            spec.resolver_attr,
             {"doi": None, "openalex_id": "https://openalex.org/W4312223440"},
-            work={"id": "https://openalex.org/W4312223440", "title": "DOI-less PubMed Work"},
+            work=make_openalex_work(
+                id="https://openalex.org/W4312223440",
+                title="NeurIPS Workshop Paper",
+                type="conference-paper",
+                authorships=[{"author": {"display_name": "Ada Lovelace", "id": "A1"}}],
+                abstract_inverted_index={"Deep": [0], "learning": [1]},
+            ),
         )
 
-        result = await paper.get_paper_metadata("pmid:20079334")
+        meta = await paper.get_paper_metadata(spec.primary_input)
+        authors = await paper.get_paper_authors(spec.primary_input)
+        abstract = await paper.get_paper_abstract(spec.primary_input)
+        bibtex = await paper.get_paper_bibtex(spec.primary_input)
+        batch = await paper.get_papers_metadata([spec.primary_input])
 
-        assert result["_source"] == "openalex"
-        assert result["_canonical_id"] == "w4312223440"
-        assert result["doi"] is None
-        assert result["title"] == "DOI-less PubMed Work"
+        for out in (meta, authors, abstract, bibtex, batch["papers"][0]):
+            assert out["_source"] == "openalex"
+            assert out["_canonical_id"] == "w4312223440"
+        assert meta["doi"] is None
+        assert meta["title"] == "NeurIPS Workshop Paper"
+        assert authors["authors"][0]["name"] == "Ada Lovelace"
+        assert abstract["abstract"] == "Deep learning"
+        assert "@inproceedings{" in bibtex["bibtex"]
+        assert batch["papers"][0]["_input"] == spec.primary_input
 
     @pytest.mark.asyncio
-    async def test_pmid_without_a_doi_is_an_error_not_an_invented_key(self, monkeypatch):
-        """When neither a DOI nor a usable OpenAlex work ID exists, refuse rather
-        than minting a cache identity."""
-        _stub_pmid(monkeypatch, {"doi": None, "openalex_id": None})
+    async def test_record_without_doi_or_work_id_is_definitive_miss(
+        self, monkeypatch, spec: _ResolverSpec
+    ):
+        _stub_resolver(monkeypatch, spec.resolver_attr, {"doi": None, "openalex_id": None})
 
-        result = await paper.get_paper_metadata("pmid:20079334")
+        result = await paper.get_paper_metadata(spec.primary_input)
 
-        assert result.get("not_found") is True
+        assert result["not_found"] is True
         assert "import_paper" in result["suggestion"]
+        if spec.missing_id_in_error:
+            assert spec.missing_id_in_error in result["error"]
 
     @pytest.mark.asyncio
-    async def test_batch_routes_a_pmid_and_echoes_the_input_spelling(self, monkeypatch):
-        """``_input`` is the caller's string, not the DOI it resolved to —
-        otherwise an agent cannot correlate the response back to its request."""
-        _stub_pmid(monkeypatch, {"doi": "10.1234/x", "openalex_id": "W1"})
+    @pytest.mark.parametrize(
+        ("error_payload", "flag"),
+        [
+            pytest.param(
+                {"error": "No work found", "not_found": True}, "not_found", id="not_found"
+            ),
+            pytest.param({"error": "OpenAlex 503", "retryable": True}, "retryable", id="transient"),
+        ],
+    )
+    async def test_provider_error_is_forwarded_with_suggestion(
+        self, monkeypatch, spec: _ResolverSpec, error_payload, flag
+    ):
+        _stub_resolver(monkeypatch, spec.resolver_attr, error_payload)
 
+        result = await paper.get_paper_metadata(spec.missing_input)
+
+        assert result[flag] is True
+        assert "suggestion" in result
+        if flag == "retryable" and spec.transient_hint:
+            assert spec.transient_hint in result["suggestion"]
+
+    @pytest.mark.asyncio
+    async def test_batch_routes_and_reports_unresolvable_in_its_own_slot(
+        self, monkeypatch, spec: _ResolverSpec
+    ):
         stub_async(
             monkeypatch,
             openalex,
@@ -143,39 +171,28 @@ class TestPmidRouting:
                 d: make_openalex_work(id="W1", doi=f"https://doi.org/{d}", title="T") for d in dois
             },
         )
+        _stub_resolver(monkeypatch, spec.resolver_attr, _DOI_MAPPING)
+        ok = await paper.get_papers_metadata([spec.primary_input])
+        assert ok["papers"][0]["_input"] == spec.primary_input
+        assert ok["papers"][0]["_canonical_id"] == "10.1234/x"
 
-        result = await paper.get_papers_metadata(["pmid:20079334"])
-
-        assert result["papers"][0]["_input"] == "pmid:20079334"
-        assert result["papers"][0]["_canonical_id"] == "10.1234/x"
-
-    @pytest.mark.asyncio
-    async def test_batch_reports_an_unresolvable_pmid_in_its_own_slot(self, monkeypatch):
-        """One bad identifier must not affect the others — the batch contract."""
-        _stub_pmid(monkeypatch, {"error": "No work found for PMID: 99999999", "not_found": True})
-        stub_async(
-            monkeypatch,
-            openalex,
-            "get_works_batch",
-            lambda dois, **kw: {
-                d: make_openalex_work(id="W1", doi=f"https://doi.org/{d}", title="T") for d in dois
-            },
+        _stub_resolver(
+            monkeypatch, spec.resolver_attr, {"error": "No work found", "not_found": True}
         )
-
-        result = await paper.get_papers_metadata(["pmid:99999999", "10.1234/x"])
-
-        bad, good = result["papers"]
-        assert bad["_input"] == "pmid:99999999"
+        mixed = await paper.get_papers_metadata([spec.missing_input, "10.1234/x"])
+        bad, good = mixed["papers"]
+        assert bad["_input"] == spec.missing_input
         assert bad["not_found"] is True
         assert good["_canonical_id"] == "10.1234/x"
 
     @pytest.mark.asyncio
-    async def test_authors_abstract_and_bibtex_take_a_pmid_too(self, monkeypatch):
-        """All four unified tools reach a provider through ``_fetch_source``,
-        which is what makes the substitution uniform rather than per-tool."""
-        _stub_pmid(
+    async def test_authors_abstract_and_bibtex_accept_resolved_id(
+        self, monkeypatch, spec: _ResolverSpec
+    ):
+        _stub_resolver(
             monkeypatch,
-            {"doi": "10.1234/x", "openalex_id": "W1"},
+            spec.resolver_attr,
+            _DOI_MAPPING,
             work=make_openalex_work(
                 title="A Great Work",
                 publication_year=2020,
@@ -184,9 +201,9 @@ class TestPmidRouting:
             ),
         )
 
-        authors = await paper.get_paper_authors("pmid:20079334")
-        abstract = await paper.get_paper_abstract("pmid:20079334")
-        bibtex = await paper.get_paper_bibtex("pmid:20079334")
+        authors = await paper.get_paper_authors(spec.primary_input)
+        abstract = await paper.get_paper_abstract(spec.primary_input)
+        bibtex = await paper.get_paper_bibtex(spec.primary_input)
 
         assert authors["authors"][0]["name"] == "Ada Lovelace"
         assert abstract["abstract"] == "Hello world"
@@ -194,22 +211,45 @@ class TestPmidRouting:
         assert authors["_canonical_id"] == abstract["_canonical_id"] == "10.1234/x"
 
 
+class TestOpenAlexIdSpecifics:
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("work", "expected_pmid"),
+        [
+            ({"ids": {"pmid": "https://pubmed.ncbi.nlm.nih.gov/20079334"}}, "20079334"),
+            (None, None),
+        ],
+        ids=["present", "absent"],
+    )
+    async def test_metadata_surfaces_pmid_or_null(self, monkeypatch, work, expected_pmid):
+        _stub_resolver(monkeypatch, "resolve_pmid", _DOI_MAPPING, work=work)
+
+        result = await paper.get_paper_metadata("10.1234/x")
+        assert result["pmid"] == expected_pmid
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("label", ["W1", "W2024", "W1234567"])
+    async def test_a_short_bare_id_stays_a_freeform_import_label(self, monkeypatch, label):
+        """``is_work_id``'s two tiers: claiming a sub-live-range run hijacks a label."""
+        calls = _stub_resolver(monkeypatch, "resolve_work_id", _DOI_MAPPING)
+
+        result = await paper.get_paper_metadata(label)
+
+        assert calls == []
+        assert "Cannot resolve paper provider" in result["error"]
+
+
 class TestAclAnthologySource:
     @pytest.fixture(autouse=True)
     def _acl(self, monkeypatch):
-        seen: list[str] = []
-
-        async def fake_get_paper(identifier, **kwargs):
-            seen.append(identifier)
-            return make_acl_record()
-
-        async def no_openalex(*args, **kwargs):
-            raise AssertionError("an Anthology paper must not reach OpenAlex")
-
-        monkeypatch.setattr(acl, "get_paper", fake_get_paper)
-        monkeypatch.setattr(openalex, "get_work", no_openalex)
-        monkeypatch.setattr(openalex, "get_works_batch", no_openalex)
-        return seen
+        calls = stub_async(monkeypatch, acl, "get_paper", make_acl_record())
+        stub_async_fail(
+            monkeypatch, openalex, "get_work", "an Anthology paper must not reach OpenAlex"
+        )
+        stub_async_fail(
+            monkeypatch, openalex, "get_works_batch", "an Anthology paper must not reach OpenAlex"
+        )
+        return calls
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize(
@@ -222,11 +262,6 @@ class TestAclAnthologySource:
         assert result["_canonical_id"] == "W04-1013"
         assert result["booktitle"] == "Text Summarization Branches Out"
         assert result["doi"] is None
-
-    @pytest.mark.asyncio
-    async def test_metadata_carries_the_journal_fields(self):
-        result = await paper.get_paper_metadata("W04-1013")
-
         assert (result["volume_type"], result["journal_volume"], result["journal_issue"]) == (
             "proceedings",
             None,
@@ -234,32 +269,22 @@ class TestAclAnthologySource:
         )
 
     @pytest.mark.asyncio
-    async def test_authors_keep_the_symmetric_shape(self):
-        result = await paper.get_paper_authors("W04-1013")
+    async def test_authors_abstract_bibtex_and_batch(self):
+        authors = await paper.get_paper_authors("W04-1013")
+        assert authors["_source"] == "acl_anthology"
+        assert authors["authors"][0]["affiliation"] == "ISI"
+        assert (authors["page_institutions"], authors["page_institution_count"]) == ([], 0)
 
-        assert result["_source"] == "acl_anthology"
-        assert result["authors"][0]["affiliation"] == "ISI"
-        assert (result["page_institutions"], result["page_institution_count"]) == ([], 0)
+        abstract = await paper.get_paper_abstract("W04-1013")
+        assert (abstract["_source"], abstract["abstract"]) == ("acl_anthology", "An abstract.")
 
-    @pytest.mark.asyncio
-    async def test_abstract(self):
-        result = await paper.get_paper_abstract("W04-1013")
+        bibtex = await paper.get_paper_bibtex("W04-1013")
+        assert bibtex["bibtex"].startswith("@inproceedings{lin2004rouge,")
+        assert "booktitle={Text Summarization Branches Out}" in bibtex["bibtex"]
 
-        assert (result["_source"], result["abstract"]) == ("acl_anthology", "An abstract.")
-
-    @pytest.mark.asyncio
-    async def test_bibtex_is_the_anthology_generator(self):
-        result = await paper.get_paper_bibtex("W04-1013")
-
-        assert result["bibtex"].startswith("@inproceedings{lin2004rouge,")
-        assert "booktitle={Text Summarization Branches Out}" in result["bibtex"]
-
-    @pytest.mark.asyncio
-    async def test_batch_fetches_anthology_papers_as_singletons(self):
-        result = await paper.get_papers_metadata(["W04-1013"])
-
-        assert result["papers"][0]["_source"] == "acl_anthology"
-        assert result["papers"][0]["_input"] == "W04-1013"
+        batch = await paper.get_papers_metadata(["W04-1013"])
+        assert batch["papers"][0]["_source"] == "acl_anthology"
+        assert batch["papers"][0]["_input"] == "W04-1013"
 
     @pytest.mark.asyncio
     async def test_fallback_crossref_never_applies(self, monkeypatch):
@@ -288,157 +313,36 @@ class TestAclAnthologySource:
 
         assert result["_source"] == "acl_anthology"
         assert result["_canonical_id"] == "2026.tacl-1.1"
-        assert _acl == ["2026.tacl-1.1"]
+        assert [args[0] for args, _ in _acl] == ["2026.tacl-1.1"]
 
     @pytest.mark.asyncio
     async def test_a_claimed_doi_never_asks_the_index(self, monkeypatch):
-        async def boom(doi):
-            raise AssertionError("a routed DOI must not consult the index")
-
-        monkeypatch.setattr(acl, "anthology_id_for_doi", boom)
+        stub_async_fail(
+            monkeypatch, acl, "anthology_id_for_doi", "a routed DOI must not consult the index"
+        )
 
         assert (await paper.get_paper_metadata("10.18653/v1/W04-1013"))["_source"] == (
             "acl_anthology"
         )
 
 
-def _stub_work_id(monkeypatch, mapping, *, work=None):
-    """Route ``resolve_work_id`` through *mapping* and answer ``get_work`` with *work*.
-
-    Patches the provider module object, as ``_stub_pmid`` does.
-    """
-    calls: list[str] = []
-
-    async def fake_resolve_work_id(work_id, **kwargs):
-        calls.append(work_id)
-        return mapping
-
-    async def fake_get_work(doi, **kwargs):
-        resolved_doi = None if openalex.is_work_id(doi) else f"https://doi.org/{doi}"
-        return dict(work or {}, doi=resolved_doi)
-
-    monkeypatch.setattr(openalex, "resolve_work_id", fake_resolve_work_id)
-    monkeypatch.setattr(openalex, "get_work", fake_get_work)
-    return calls
-
-
-class TestWorkIdRouting:
-    """``search_openalex`` reports an ``openalex_id`` on every hit and OpenCitations
-    on every graph row, including the ~1.4% that carry no DOI. Traded for the DOI
-    before dispatch, so neither spelling acquires a second cache identity."""
-
-    MAPPING: ClassVar[dict] = {
-        "doi": "10.1234/x",
-        "openalex_id": "https://openalex.org/W4312223440",
-    }
-
-    @pytest.mark.asyncio
-    async def test_metadata_answers_under_the_doi(self, monkeypatch):
-        _stub_work_id(monkeypatch, self.MAPPING)
-
-        result = await paper.get_paper_metadata("W4312223440")
-
-        assert result["_source"] == "openalex"
-        assert result["_canonical_id"] == "10.1234/x"
-
-    @pytest.mark.parametrize(
-        "spelling",
-        ["W4312223440", "openalex:W4312223440", "https://openalex.org/W4312223440"],
-    )
-    @pytest.mark.asyncio
-    async def test_every_spelling_agrees_with_the_doi(self, monkeypatch, spelling):
-        _stub_work_id(monkeypatch, self.MAPPING)
-
-        via_id = await paper.get_paper_metadata(spelling)
-        via_doi = await paper.get_paper_metadata("10.1234/x")
-
-        assert via_id["_canonical_id"] == via_doi["_canonical_id"]
-
-    @pytest.mark.asyncio
-    async def test_a_doi_never_reaches_the_work_id_trade(self, monkeypatch):
-        calls = _stub_work_id(monkeypatch, self.MAPPING)
-
-        await paper.get_paper_metadata("10.1234/x")
-
-        assert calls == []
-
-    @pytest.mark.asyncio
-    async def test_a_doi_less_work_id_answers_across_all_paper_tools(self, monkeypatch):
-        """Conference papers and books OpenAlex indexes without a DOI resolve under
-        their canonical work ID across metadata, authors, abstract, bibtex, and batch."""
-        _stub_work_id(
-            monkeypatch,
-            {"doi": None, "openalex_id": "https://openalex.org/W4312223440"},
-            work=make_openalex_work(
-                id="https://openalex.org/W4312223440",
-                title="NeurIPS Workshop Paper",
-                type="conference-paper",
-                authorships=[{"author": {"display_name": "Ada Lovelace", "id": "A1"}}],
-                abstract_inverted_index={"Deep": [0], "learning": [1]},
-            ),
-        )
-
-        meta = await paper.get_paper_metadata("https://openalex.org/W4312223440")
-        authors = await paper.get_paper_authors("W4312223440")
-        abstract = await paper.get_paper_abstract("openalex:W4312223440")
-        bibtex = await paper.get_paper_bibtex("W4312223440")
-        batch = await paper.get_papers_metadata(["https://openalex.org/W4312223440"])
-
-        for out in (meta, authors, abstract, bibtex, batch["papers"][0]):
-            assert out["_source"] == "openalex"
-            assert out["_canonical_id"] == "w4312223440"
-        assert meta["doi"] is None
-        assert meta["title"] == "NeurIPS Workshop Paper"
-        assert authors["authors"][0]["name"] == "Ada Lovelace"
-        assert abstract["abstract"] == "Deep learning"
-        assert "@inproceedings{" in bibtex["bibtex"]
-        assert batch["papers"][0]["_input"] == "https://openalex.org/W4312223440"
-
-    @pytest.mark.asyncio
-    async def test_a_record_without_a_doi_is_a_definitive_miss_naming_the_id(self, monkeypatch):
-        """When neither a DOI nor a usable work ID is returned, refuse with not_found."""
-        _stub_work_id(monkeypatch, {"doi": None, "openalex_id": None})
-
-        result = await paper.get_paper_metadata("W4312223440")
-
-        assert result["not_found"] is True
-        assert "W4312223440" in result["error"]
-        assert "import_paper" in result["suggestion"]
-
-    @pytest.mark.asyncio
-    async def test_a_provider_error_is_forwarded_with_a_suggestion(self, monkeypatch):
-        _stub_work_id(monkeypatch, {"error": "OpenAlex 503", "retryable": True})
-
-        result = await paper.get_paper_metadata("W4312223440")
-
-        assert result["retryable"] is True
-        assert "openalex.org" in result["suggestion"]
-
-    @pytest.mark.asyncio
-    @pytest.mark.parametrize("label", ["W1", "W2024", "W1234567"])
-    async def test_a_short_bare_id_stays_a_freeform_import_label(self, monkeypatch, label):
-        """``is_work_id``'s two tiers: claiming a sub-live-range run hijacks a label."""
-        calls = _stub_work_id(monkeypatch, self.MAPPING)
-
-        result = await paper.get_paper_metadata(label)
-
-        assert calls == []
-        assert "Cannot resolve paper provider" in result["error"]
-
-
 class TestPmcidPaperTools:
     @pytest.mark.asyncio
     async def test_get_paper_metadata_resolves_pmcid_and_surfaces_pmcid_field(self, monkeypatch):
-        async def fake_resolve(pmcid, *, force_refresh=False):
-            assert openalex.normalize_pmcid(pmcid) == "PMC1762313"
-            return {
+        resolve_calls = stub_async(
+            monkeypatch,
+            openalex,
+            "resolve_pmcid",
+            {
                 "doi": "10.1371/journal.pone.0000001",
                 "openalex_id": "https://openalex.org/W4312223440",
-            }
-
-        async def fake_work(doi, *, force_refresh=False):
-            assert doi == "10.1371/journal.pone.0000001"
-            return make_openalex_work(
+            },
+        )
+        work_calls = stub_async(
+            monkeypatch,
+            openalex,
+            "get_work",
+            make_openalex_work(
                 id="https://openalex.org/W4312223440",
                 doi="https://doi.org/10.1371/journal.pone.0000001",
                 ids={
@@ -448,13 +352,13 @@ class TestPmcidPaperTools:
                 title="PLOS ONE Paper",
                 publication_year=2006,
                 cited_by_count=50,
-            )
-
-        monkeypatch.setattr(openalex, "resolve_pmcid", fake_resolve)
-        monkeypatch.setattr(openalex, "get_work", fake_work)
+            ),
+        )
 
         result = await paper.get_paper_metadata("PMC1762313")
 
+        assert openalex.normalize_pmcid(resolve_calls[0][0][0]) == "PMC1762313"
+        assert work_calls[0][0][0] == "10.1371/journal.pone.0000001"
         assert result["_source"] == "openalex"
         assert result["_canonical_id"] == "10.1371/journal.pone.0000001"
         assert result["pmid"] == "17183631"
@@ -463,20 +367,17 @@ class TestPmcidPaperTools:
 
     @pytest.mark.asyncio
     async def test_get_papers_metadata_prebatches_pmcids(self, monkeypatch):
-        batched: list[list[str]] = []
-
-        async def fake_batch_pmcids(pmcids, *, force_refresh=False):
-            batched.append(list(pmcids))
+        def _batch_pmcids(pmcids, *, force_refresh=False):
             for raw, doi in zip(pmcids, ["10.1234/a", "10.1234/b"], strict=True):
-                canonical = openalex.canonical_pmcid(raw)
                 cache.put(
                     openalex.NAMESPACE,
                     "pmcids",
-                    canonical,
+                    openalex.canonical_pmcid(raw),
                     {"doi": doi, "openalex_id": "https://openalex.org/W1"},
                 )
             return {}
 
+        batched = stub_async(monkeypatch, openalex, "resolve_pmcids_batch", _batch_pmcids)
         stub_async(
             monkeypatch,
             openalex,
@@ -490,10 +391,9 @@ class TestPmcidPaperTools:
                 for d in dois
             },
         )
-        monkeypatch.setattr(openalex, "resolve_pmcids_batch", fake_batch_pmcids)
 
         result = await paper.get_papers_metadata(["PMC100", "PMC200"])
 
-        assert batched == [["PMC100", "PMC200"]]
+        assert [list(args[0]) for args, _ in batched] == [["PMC100", "PMC200"]]
         assert result["count"] == 2
         assert [p["pmcid"] for p in result["papers"]] == ["PMC100", "PMC200"]

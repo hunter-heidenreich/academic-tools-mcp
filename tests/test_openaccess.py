@@ -24,6 +24,7 @@ from academic_tools_mcp.net import clients
 from academic_tools_mcp.providers import acl, arxiv, biorxiv, openalex
 from academic_tools_mcp.store import cache, stems
 from academic_tools_mcp.tools import formatting, pipeline
+from tests.helpers.conversion_fakes import seed_index
 from tests.helpers.download_fakes import (
     TIMEOUT as _TIMEOUT,
     install_stream as _install_stream,
@@ -42,6 +43,13 @@ _DOI = "10.1162/tacl_a_00001"
 
 def _oa_dest() -> Path:
     return Path(routing.resolve_target(_DOI)["pdf_path"])
+
+
+def _seed_cached_pdf(data: bytes = b"%PDF-1.4 OLD cached bytes") -> Path:
+    dest = _oa_dest()
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    dest.write_bytes(data)
+    return dest
 
 
 def _stub_get_work(monkeypatch, work: dict):
@@ -210,9 +218,7 @@ class TestOaDownload:
 
     @pytest.mark.asyncio
     async def test_cache_hit_skips_network(self, monkeypatch):
-        dest = _oa_dest()
-        dest.parent.mkdir(parents=True, exist_ok=True)
-        dest.write_bytes(b"%PDF-1.4 cached")
+        _seed_cached_pdf(b"%PDF-1.4 cached")
 
         monkeypatch.setattr(openalex, "get_work", _boom)
 
@@ -267,30 +273,21 @@ class TestOaDownload:
         assert not _oa_dest().exists()
 
     @pytest.mark.asyncio
-    async def test_no_oa_url_failure_is_negative_cached(self, monkeypatch):
-        _stub_get_work(
-            monkeypatch,
-            {"open_access": {"is_oa": False, "oa_status": "closed"}},
-        )
-        result1 = await openaccess.download_pdf(_DOI)
-        assert "error" in result1
-
-        # Second call must be served from the negative cache — no OpenAlex hit.
-        monkeypatch.setattr(openalex, "get_work", _boom)
-        result2 = await openaccess.download_pdf(_DOI)
-        assert result2 == result1
-        assert "_expires_at" not in result2
-
-    @pytest.mark.asyncio
-    async def test_landing_page_failure_is_negative_cached(self, monkeypatch):
-        # OpenAlex only knows an HTML landing page (oa_url, not a pdf_url).
-        # stream_to_file rejects it; the rejection must be negative-cached so
-        # a retrying agent doesn't re-fetch-and-reject the page every call.
-        _stub_get_work(monkeypatch, {"open_access": {"oa_url": "http://x/landing"}})
-        _install_stream(
-            monkeypatch,
-            _mock_stream_response(chunks=[b"<html>paywall</html>"], content_type="text/html"),
-        )
+    @pytest.mark.parametrize(
+        ("work", "stream_resp"),
+        [
+            ({"open_access": {"is_oa": False, "oa_status": "closed"}}, None),
+            (
+                {"open_access": {"oa_url": "http://x/landing"}},
+                _mock_stream_response(chunks=[b"<html>paywall</html>"], content_type="text/html"),
+            ),
+        ],
+        ids=["no-oa-url", "landing-page"],
+    )
+    async def test_definitive_failure_is_negative_cached(self, monkeypatch, work, stream_resp):
+        _stub_get_work(monkeypatch, work)
+        if stream_resp is not None:
+            _install_stream(monkeypatch, stream_resp)
         result1 = await openaccess.download_pdf(_DOI)
         assert "error" in result1
         assert not _oa_dest().exists()
@@ -313,14 +310,7 @@ class TestOaDownload:
             monkeypatch,
             _mock_stream_response(chunks=[b"%PDF-1.4 way over the four-byte cap"]),
         )
-
-        calls = {"n": 0}
-
-        async def counting_get_work(dois, **_kw):
-            calls["n"] += 1
-            return {"best_oa_location": {"pdf_url": "http://x/p.pdf"}}
-
-        monkeypatch.setattr(openalex, "get_work", counting_get_work)
+        calls = _stub_get_work(monkeypatch, {"best_oa_location": {"pdf_url": "http://x/p.pdf"}})
 
         result1 = await openaccess.download_pdf(_DOI)
         assert "max_bytes" in result1
@@ -328,7 +318,7 @@ class TestOaDownload:
         # Second call re-resolves OpenAlex rather than serving a negative hit.
         result2 = await openaccess.download_pdf(_DOI)
         assert "max_bytes" in result2
-        assert calls["n"] == 2
+        assert len(calls) == 2
 
     @pytest.mark.asyncio
     async def test_force_refresh_ignores_negative_cache(self, monkeypatch):
@@ -375,9 +365,7 @@ class TestOaDownload:
     async def test_zero_byte_cached_file_is_a_miss(self, monkeypatch):
         # A 0-byte leftover from an interrupted write must not be served as a
         # cache hit — it's re-downloaded like the manual import path does.
-        dest = _oa_dest()
-        dest.parent.mkdir(parents=True, exist_ok=True)
-        dest.write_bytes(b"")
+        dest = _seed_cached_pdf(b"")
 
         _stub_get_work(monkeypatch, {"best_oa_location": {"pdf_url": "http://x/p.pdf"}})
         _install_stream(monkeypatch, _mock_stream_response(chunks=[b"%PDF-1.4 fresh"]))
@@ -396,14 +384,7 @@ class TestOaDownload:
         told the agent to go fetch the PDF by hand. The classifier is an
         allowlist: only ``not_found`` or ``retryable is False`` earns the hatch.
         """
-        resolves = 0
-
-        async def counting_get_work(dois, **_kw):
-            nonlocal resolves
-            resolves += 1
-            return {"error": "OpenAlex HTTP 403: <html>Forbidden</html>"}
-
-        monkeypatch.setattr(openalex, "get_work", counting_get_work)
+        calls = _stub_get_work(monkeypatch, {"error": "OpenAlex HTTP 403: <html>Forbidden</html>"})
 
         result = await openaccess.download_pdf(_DOI)
         assert result["error"] == f"{openaccess.LABEL}: OpenAlex HTTP 403: <html>Forbidden</html>"
@@ -411,7 +392,7 @@ class TestOaDownload:
 
         # And it is not negative-cached, so the next call really re-resolves.
         await openaccess.download_pdf(_DOI)
-        assert resolves == 2
+        assert len(calls) == 2
 
     @pytest.mark.asyncio
     async def test_slot_is_keyed_on_the_resolved_publisher_url(self, monkeypatch):
@@ -434,50 +415,35 @@ class TestOaDownload:
         assert seen == ["https://pub.example/p.pdf"]
 
     @pytest.mark.asyncio
-    async def test_force_refresh_preserves_the_cached_pdf_on_404(self, monkeypatch):
+    @pytest.mark.parametrize("failure_mode", ["404", "transport", "size_cap"])
+    async def test_force_refresh_preserves_the_cached_pdf_on_failure(
+        self, monkeypatch, failure_mode
+    ):
         # The OA dest lives in the shared `manual` namespace, so a destroyed
         # file may be the operator's own imported paper.
-        dest = _oa_dest()
-        dest.parent.mkdir(parents=True, exist_ok=True)
-        dest.write_bytes(b"%PDF-1.4 OLD cached bytes")
-
+        dest = _seed_cached_pdf()
         _stub_get_work(monkeypatch, {"best_oa_location": {"pdf_url": "http://x/p.pdf"}})
-        _install_stream(monkeypatch, _mock_stream_response(status_code=404))
+
+        if failure_mode == "404":
+            _install_stream(monkeypatch, _mock_stream_response(status_code=404))
+        elif failure_mode == "transport":
+            monkeypatch.setattr(
+                clients,
+                "get_client",
+                lambda *a, **kw: _exploding_client(httpx.ConnectError("boom")),
+            )
+        else:
+            monkeypatch.setenv("MAX_PDF_BYTES", "4")
+            _install_stream(monkeypatch, _mock_stream_response(chunks=[b"%PDF-1.4 far too long"]))
 
         result = await openaccess.download_pdf(_DOI, force_refresh=True)
-        assert result["retryable"] is False
-        assert dest.read_bytes() == b"%PDF-1.4 OLD cached bytes"
-        assert not list(dest.parent.glob("*.tmp")), "temp file leaked"
-
-    @pytest.mark.asyncio
-    async def test_force_refresh_preserves_the_cached_pdf_on_transport_error(self, monkeypatch):
-        dest = _oa_dest()
-        dest.parent.mkdir(parents=True, exist_ok=True)
-        dest.write_bytes(b"%PDF-1.4 OLD cached bytes")
-
-        _stub_get_work(monkeypatch, {"best_oa_location": {"pdf_url": "http://x/p.pdf"}})
-        monkeypatch.setattr(
-            clients, "get_client", lambda *a, **kw: _exploding_client(httpx.ConnectError("boom"))
-        )
-
-        result = await openaccess.download_pdf(_DOI, force_refresh=True)
-        assert result["retryable"] is True
-        assert dest.read_bytes() == b"%PDF-1.4 OLD cached bytes"
-        assert not list(dest.parent.glob("*.tmp")), "temp file leaked"
-
-    @pytest.mark.asyncio
-    async def test_force_refresh_preserves_the_cached_pdf_on_size_cap(self, monkeypatch):
-        dest = _oa_dest()
-        dest.parent.mkdir(parents=True, exist_ok=True)
-        dest.write_bytes(b"%PDF-1.4 OLD cached bytes")
-
-        monkeypatch.setenv("MAX_PDF_BYTES", "4")
-        _stub_get_work(monkeypatch, {"best_oa_location": {"pdf_url": "http://x/p.pdf"}})
-        _install_stream(monkeypatch, _mock_stream_response(chunks=[b"%PDF-1.4 far too long"]))
-
-        result = await openaccess.download_pdf(_DOI, force_refresh=True)
-        assert result["max_bytes"] == 4
-        assert "suggestion" not in result, "raise the cap, don't fetch it by hand"
+        if failure_mode == "404":
+            assert result["retryable"] is False
+        elif failure_mode == "transport":
+            assert result["retryable"] is True
+        else:
+            assert result["max_bytes"] == 4
+            assert "suggestion" not in result, "raise the cap, don't fetch it by hand"
         assert dest.read_bytes() == b"%PDF-1.4 OLD cached bytes"
         assert not list(dest.parent.glob("*.tmp")), "temp file leaked"
 
@@ -486,9 +452,7 @@ class TestOaDownload:
         """``cached_download`` skips its in-slot re-check under force_refresh —
         without that skip a refresh is a no-op exactly when a usable PDF is
         already on disk, which is the case force_refresh exists to fix."""
-        dest = _oa_dest()
-        dest.parent.mkdir(parents=True, exist_ok=True)
-        dest.write_bytes(b"%PDF-1.4 OLD cached bytes")
+        dest = _seed_cached_pdf()
 
         _stub_get_work(monkeypatch, {"best_oa_location": {"pdf_url": "http://x/p.pdf"}})
         _install_stream(monkeypatch, _mock_stream_response(chunks=[b"%PDF-1.4 NEW"]))
@@ -552,14 +516,7 @@ class TestOaDownload:
     async def test_an_empty_body_is_retryable_and_not_negative_cached(self, monkeypatch):
         """A 200 with no bytes is a blip, not a fact about the paper — the
         %PDF- sniff cannot catch it because the loop body never runs."""
-        resolves = 0
-
-        async def counting_get_work(dois, **_kw):
-            nonlocal resolves
-            resolves += 1
-            return {"best_oa_location": {"pdf_url": "http://x/p.pdf"}}
-
-        monkeypatch.setattr(openalex, "get_work", counting_get_work)
+        calls = _stub_get_work(monkeypatch, {"best_oa_location": {"pdf_url": "http://x/p.pdf"}})
         _install_stream(monkeypatch, _mock_stream_response(chunks=[]))
 
         result = await openaccess.download_pdf(_DOI)
@@ -569,7 +526,7 @@ class TestOaDownload:
         assert not _oa_dest().exists()
 
         await openaccess.download_pdf(_DOI)
-        assert resolves == 2
+        assert len(calls) == 2
 
     @pytest.mark.asyncio
     async def test_get_client_bakes_in_the_user_agent_and_pdf_timeout(self):
@@ -599,14 +556,9 @@ class TestOaDownload:
     async def test_concurrent_downloads_collapse_to_one_stream(self, monkeypatch):
         # Single-flight: five agents asking for the same DOI cost one OpenAlex
         # lookup and one publisher stream, not five of each.
-        resolves = 0
+        calls = _stub_get_work(monkeypatch, {"best_oa_location": {"pdf_url": "http://x/p.pdf"}})
         streams = 0
         gate = asyncio.Event()
-
-        async def counting_get_work(dois, **_kw):
-            nonlocal resolves
-            resolves += 1
-            return {"best_oa_location": {"pdf_url": "http://x/p.pdf"}}
 
         def make_stream(*_args, **_kwargs):
             @contextlib.asynccontextmanager
@@ -625,7 +577,6 @@ class TestOaDownload:
         class GatedClient:
             stream = staticmethod(make_stream)
 
-        monkeypatch.setattr(openalex, "get_work", counting_get_work)
         monkeypatch.setattr(clients, "get_client", lambda *a, **kw: GatedClient())
 
         tasks = [asyncio.create_task(openaccess.download_pdf(_DOI)) for _ in range(5)]
@@ -634,7 +585,7 @@ class TestOaDownload:
         results = await asyncio.gather(*tasks)
 
         assert streams == 1
-        assert resolves == 1
+        assert len(calls) == 1
         assert all(r["size_bytes"] == len(b"%PDF-1.4 shared") for r in results)
 
 
@@ -679,13 +630,9 @@ class TestServerDispatch:
     async def test_force_refresh_cascade_on_oa_path(self, monkeypatch):
         # A real OA re-download (cached=False) must drop the manual-namespace
         # markdown + section index, just like the native providers.
-
         target = routing.resolve_target(_DOI)
         ns, canonical = target["namespace"], target["canonical"]
-        md_path = stems.markdown_path(ns, canonical)
-        md_path.parent.mkdir(parents=True, exist_ok=True)
-        md_path.write_text("stale markdown")
-        cache.put(ns, "sections", stems.sections_key(canonical), {"sections": []})
+        md_path = seed_index(ns, canonical, "stale markdown", "fast")
 
         async def fake_oa_download(identifier, *, force_refresh=False):
             return {"path": "/x.pdf", "size_bytes": 10, "cached": False}

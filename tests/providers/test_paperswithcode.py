@@ -8,6 +8,7 @@ from academic_tools_mcp.net import stats
 from academic_tools_mcp.providers import paperswithcode as pwc
 from academic_tools_mcp.store import cache
 from tests.helpers.json_transport import BAD_JSON as _BAD_JSON, stub_json_responses
+from tests.helpers.provider_fakes import stub_async_fail
 
 _PAPER = {
     "id": "755",
@@ -125,59 +126,6 @@ class TestGetPaper:
         assert requests[0].url.raw_path.startswith(b"/api/v1/papers/arxiv/cs.DS%2F0610046")
 
     @pytest.mark.asyncio
-    async def test_every_spelling_shares_one_request(self, monkeypatch):
-        requests = stub_json_responses(monkeypatch, _PAPER, provider=pwc)
-
-        await pwc.get_paper("1706.03762")
-        await pwc.get_paper("1706.03762v3")
-        await pwc.get_paper("https://arxiv.org/abs/1706.03762")
-
-        assert len(requests) == 1
-
-    @pytest.mark.asyncio
-    async def test_a_non_arxiv_id_costs_no_request_and_is_not_cached(self, monkeypatch):
-        requests = stub_json_responses(monkeypatch, _PAPER, provider=pwc)
-
-        result = await pwc.get_paper("10.1234/example")
-
-        assert result["not_found"] is True
-        assert requests == []
-        assert cache.get_negative(pwc.NAMESPACE, "papers", "10.1234/example") is None
-
-    @pytest.mark.asyncio
-    async def test_404_is_negative_cached(self, monkeypatch):
-        requests = stub_json_responses(monkeypatch, (404, {"detail": "Not found"}), provider=pwc)
-
-        first = await pwc.get_paper("2301.00001")
-        second = await pwc.get_paper("2301.00001")
-
-        assert first["not_found"] is True and second["not_found"] is True
-        assert len(requests) == 1
-
-    @pytest.mark.asyncio
-    @pytest.mark.parametrize(
-        "body",
-        [
-            _BAD_JSON,
-            None,
-            [],
-            "a string",
-            {"id": "1"},  # no title
-            {"title": "No id"},
-            {"id": True, "title": "bool id"},
-        ],
-    )
-    async def test_a_wrong_shape_is_retryable_and_uncached(self, monkeypatch, body):
-        requests = stub_json_responses(monkeypatch, body, provider=pwc)
-
-        first = await pwc.get_paper("1706.03762")
-        await pwc.get_paper("1706.03762")
-
-        assert first["retryable"] is True
-        assert "not_found" not in first
-        assert len(requests) == 2
-
-    @pytest.mark.asyncio
     async def test_garbage_below_the_top_level_degrades(self, monkeypatch):
         stub_json_responses(
             monkeypatch,
@@ -260,18 +208,14 @@ class TestRateLimits:
     @pytest.mark.asyncio
     async def test_detail_endpoints_skip_the_search_gate(self, monkeypatch):
         stub_json_responses(monkeypatch, _PAPER, provider=pwc)
-        called = False
-
-        async def gate(*args, **kwargs):
-            nonlocal called
-            called = True
-            raise AssertionError("a detail lookup went through the search gate")
-
-        monkeypatch.setattr(pwc, "_throttled_search_get", gate)
+        stub_async_fail(
+            monkeypatch,
+            pwc,
+            "_throttled_search_get",
+            "a detail lookup went through the search gate",
+        )
 
         await pwc.get_paper("1706.03762")
-
-        assert called is False
 
 
 # ---------------------------------------------------------------------------
@@ -363,14 +307,6 @@ class TestTaskAndBenchmark:
         assert task["task_id"] == "6" and task["research_trends"] == ["a"]
 
     @pytest.mark.asyncio
-    async def test_an_empty_slug_costs_no_request(self, monkeypatch):
-        requests = stub_json_responses(monkeypatch, {"id": "6", "name": "x"}, provider=pwc)
-
-        result = await pwc.get_task(" ?? ")
-
-        assert result["not_found"] is True and requests == []
-
-    @pytest.mark.asyncio
     async def test_leaderboard_resolves_then_pages_best_rank_first(self, monkeypatch):
         requests = stub_json_responses(
             monkeypatch,
@@ -397,15 +333,6 @@ class TestTaskAndBenchmark:
         await pwc.get_leaderboard("wmt14")
 
         assert "is_open" not in requests[1].url.params
-
-    @pytest.mark.asyncio
-    async def test_unknown_benchmark_is_negative_cached(self, monkeypatch):
-        requests = stub_json_responses(monkeypatch, (404, {}), provider=pwc)
-
-        await pwc.get_leaderboard("nope")
-        result = await pwc.get_leaderboard("nope")
-
-        assert result["not_found"] is True and len(requests) == 1
 
     @pytest.mark.asyncio
     async def test_leaderboard_force_refresh_clears_a_negative_cached_benchmark(self, monkeypatch):

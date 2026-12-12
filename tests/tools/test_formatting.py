@@ -267,7 +267,7 @@ class TestFlatMetadataFormatters:
 class TestFormatCrossrefMetadata:
     """Field-mapping unit tests for the Crossref → unified-shape formatter."""
 
-    def test_maps_list_fields_and_date(self) -> None:
+    def test_maps_list_fields_and_null_oa_fields(self) -> None:
         result = formatting.format_crossref_metadata(make_crossref_work(), "10.1162/tacl_a_99999")
         assert result["_source"] == "crossref"
         assert result["_canonical_id"] == "10.1162/tacl_a_99999"
@@ -277,86 +277,69 @@ class TestFormatCrossrefMetadata:
         assert result["publication_year"] == 2026
         assert result["publication_date"] == "2026-05"
         assert result["language"] == "en"
+        for null_field in ("pmid", "arxiv_id", "is_oa", "oa_status", "oa_url", "pdf_url"):
+            assert result[null_field] is None
 
-    def test_full_date_parts_yield_iso_day(self) -> None:
-        work = {"title": ["X"], "issued": {"date-parts": [[2025, 3, 7]]}}
-        result = formatting.format_crossref_metadata(work, "10.1/x")
-        assert result["publication_year"] == 2025
-        assert result["publication_date"] == "2025-03-07"
-
-    def test_year_only_date_parts(self) -> None:
-        work = {"title": ["X"], "issued": {"date-parts": [[2019]]}}
-        result = formatting.format_crossref_metadata(work, "10.1/x")
-        assert result["publication_year"] == 2019
-        assert result["publication_date"] == "2019"
-
-    def test_falls_back_to_published_online_when_issued_missing(self) -> None:
-        work = {"title": ["X"], "published-online": {"date-parts": [[2022, 11]]}}
-        result = formatting.format_crossref_metadata(work, "10.1/x")
-        assert result["publication_year"] == 2022
-        assert result["publication_date"] == "2022-11"
-
-    def test_missing_dates_are_none(self) -> None:
-        work = {"title": ["X"]}
-        result = formatting.format_crossref_metadata(work, "10.1/x")
-        assert result["publication_year"] is None
-        assert result["publication_date"] is None
-
-    def test_oa_fields_always_null(self) -> None:
-        result = formatting.format_crossref_metadata(make_crossref_work(), "10.1/x")
-        assert result["pmid"] is None
-        assert result["arxiv_id"] is None
-        assert result["is_oa"] is None
-        assert result["oa_status"] is None
-        assert result["oa_url"] is None
-        assert result["pdf_url"] is None
+    @pytest.mark.parametrize(
+        ("date_fields", "expected_year", "expected_date"),
+        [
+            pytest.param({"issued": {"date-parts": [[2025, 3, 7]]}}, 2025, "2025-03-07", id="full"),
+            pytest.param({"issued": {"date-parts": [[2019]]}}, 2019, "2019", id="year_only"),
+            pytest.param(
+                {"published-online": {"date-parts": [[2022, 11]]}},
+                2022,
+                "2022-11",
+                id="published_online_fallback",
+            ),
+            pytest.param({}, None, None, id="missing"),
+            pytest.param(
+                {"posted": {"date-parts": [[2025, 11, 3]]}}, 2025, "2025-11-03", id="posted_only"
+            ),
+            pytest.param(
+                {
+                    "issued": {"date-parts": [[2024, 6]]},
+                    "posted": {"date-parts": [[2023, 1]]},
+                },
+                2024,
+                "2024-06",
+                id="issued_preferred_over_posted",
+            ),
+        ],
+    )
+    def test_date_extraction(
+        self, date_fields: dict, expected_year: int | None, expected_date: str | None
+    ) -> None:
+        result = formatting.format_crossref_metadata({"title": ["X"], **date_fields}, "10.1/x")
+        assert result["publication_year"] == expected_year
+        assert result["publication_date"] == expected_date
 
     def test_empty_title_list_is_none(self) -> None:
-        work = {"title": [], "container-title": []}
-        result = formatting.format_crossref_metadata(work, "10.1/x")
+        result = formatting.format_crossref_metadata({"title": [], "container-title": []}, "10.1/x")
         assert result["title"] is None
         assert result["venue"] is None
-
-    def test_posted_only_date_yields_year(self) -> None:
-        # Preprint-only Crossref records carry just `posted` (no issued /
-        # published-*). The date walk must include it, or a non-arXiv/bioRxiv
-        # preprint DOI reached via fallback_crossref returns year=None.
-        work = {"title": ["A Preprint"], "posted": {"date-parts": [[2025, 11, 3]]}}
-        result = formatting.format_crossref_metadata(work, "10.1/x")
-        assert result["publication_year"] == 2025
-        assert result["publication_date"] == "2025-11-03"
-
-    def test_issued_preferred_over_posted(self) -> None:
-        # When both a formal `issued` date and a preprint `posted` date are
-        # present, the canonical (issued) date wins.
-        work = {
-            "title": ["X"],
-            "issued": {"date-parts": [[2024, 6]]},
-            "posted": {"date-parts": [[2023, 1]]},
-        }
-        result = formatting.format_crossref_metadata(work, "10.1/x")
-        assert result["publication_year"] == 2024
-        assert result["publication_date"] == "2024-06"
 
 
 class TestCrossrefCitedByCount:
     """Crossref keeps the same number under its own name, `is-referenced-by-count`."""
 
-    def test_reads_crossrefs_own_counter(self) -> None:
-        work = {"title": ["X"], "is-referenced-by-count": 868}
-        assert formatting.format_crossref_metadata(work, "10.1/x")["cited_by_count"] == 868
-
-    def test_absent_is_none(self) -> None:
-        assert (
-            formatting.format_crossref_metadata({"title": ["X"]}, "10.1/x")["cited_by_count"]
-            is None
-        )
-
-    @pytest.mark.parametrize("value", ["868", None, {}, [], 8.5, True, False])
-    def test_a_non_int_degrades_to_none(self, value: object) -> None:
-        """Nothing below a Crossref item is typed, so the value is guarded, not trusted."""
-        work = {"title": ["X"], "is-referenced-by-count": value}
-        assert formatting.format_crossref_metadata(work, "10.1/x")["cited_by_count"] is None
+    @pytest.mark.parametrize(
+        ("extra", "expected"),
+        [
+            pytest.param({"is-referenced-by-count": 868}, 868, id="valid_int"),
+            pytest.param({}, None, id="absent"),
+            *(
+                pytest.param(
+                    {"is-referenced-by-count": value},
+                    None,
+                    id=f"non_int_{type(value).__name__}_{value!r}",
+                )
+                for value in ("868", None, {}, [], 8.5, True, False)
+            ),
+        ],
+    )
+    def test_cited_by_count_extraction(self, extra: dict, expected: int | None) -> None:
+        result = formatting.format_crossref_metadata({"title": ["X"], **extra}, "10.1/x")
+        assert result["cited_by_count"] == expected
 
 
 class TestFormatOpenalexWorkTriage:

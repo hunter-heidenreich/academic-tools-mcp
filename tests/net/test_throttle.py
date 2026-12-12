@@ -79,43 +79,23 @@ class TestSlotPacingAndConcurrency:
         assert waited < 0.05
 
     @pytest.mark.asyncio
-    async def test_slot_caps_peak_concurrency(self):
-        """No more than max_concurrent bodies run inside slot() at once."""
-        t = _make(max_concurrent=4, max_pending=100)
-        in_flight = 0
-        peak = 0
-
-        async def worker():
-            nonlocal in_flight, peak
-            async with t.slot("http://example.com"):
-                in_flight += 1
-                peak = max(peak, in_flight)
-                await asyncio.sleep(0.01)
-                in_flight -= 1
-
-        await asyncio.gather(*[worker() for _ in range(12)])
-        assert peak <= 4
-
-    @pytest.mark.asyncio
-    async def test_per_host_mode_still_caps_global_concurrency(self):
-        """max_concurrent bounds *our* egress, so it stays global under per_host.
-
-        Making the semaphore per-host would let a 12-publisher walk open 12
-        parallel streams, however polite that is to each publisher individually.
-        """
-        t = _make(max_concurrent=4, max_pending=100, per_host=True)
+    @pytest.mark.parametrize("per_host", [False, True], ids=["global", "per-host"])
+    async def test_slot_caps_peak_concurrency(self, per_host):
+        """max_concurrent bounds egress globally, even under per_host mode."""
+        t = _make(max_concurrent=4, max_pending=100, per_host=per_host)
         in_flight = 0
         peak = 0
 
         async def worker(i: int):
             nonlocal in_flight, peak
-            async with t.slot(f"http://h{i}.example/x"):
+            url = f"http://h{i}.example/x" if per_host else "http://example.com"
+            async with t.slot(url):
                 in_flight += 1
                 peak = max(peak, in_flight)
                 await asyncio.sleep(0.01)
                 in_flight -= 1
 
-        await asyncio.gather(*[worker(i) for i in range(12)])
+        await asyncio.gather(*(worker(i) for i in range(12)))
         assert peak <= 4
 
     @pytest.mark.asyncio
@@ -313,24 +293,19 @@ class TestThrottleGet:
 
 
 class TestPolicyIsClamped:
-    """A typo'd policy constant must degrade, not hang.
+    """A typo'd policy constant must degrade, not hang."""
 
-    Mirrors ``get_with_retry``'s clamp of ``max_attempts``: nothing validates a
-    provider module's constants, and the failure modes are silent — Semaphore(0)
-    waits forever with no timeout, and max_pending=0 refuses every caller.
-    """
-
-    def test_max_concurrent_floors_at_one(self):
-        assert _make(max_concurrent=0).max_concurrent == 1
-
-    def test_max_pending_floors_at_one(self):
-        assert _make(max_pending=0).max_pending == 1
-
-    def test_retry_attempts_floors_at_one(self):
-        assert _make(retry_attempts=0).retry_attempts == 1
-
-    def test_gap_floors_at_zero(self):
-        assert _make(min_gap_seconds=-5.0).min_gap_seconds == 0.0
+    @pytest.mark.parametrize(
+        ("attr", "raw", "expected"),
+        [
+            ("max_concurrent", 0, 1),
+            ("max_pending", 0, 1),
+            ("retry_attempts", 0, 1),
+            ("min_gap_seconds", -5.0, 0.0),
+        ],
+    )
+    def test_policy_floors(self, attr, raw, expected):
+        assert getattr(_make(**{attr: raw}), attr) == expected
 
     @pytest.mark.asyncio
     async def test_a_zero_concurrency_throttle_still_serves(self):
@@ -346,47 +321,36 @@ class TestPolicyIsClamped:
 # ---------------------------------------------------------------------------
 # Per-host pacing (opt-in)
 # ---------------------------------------------------------------------------
-#
-# For a client whose URLs are not one API. `openaccess` resolves DOIs to
-# arbitrary publisher CDNs, and a reference walk through one journal lands many
-# of them on the same domain — which a single global timestamp either paces far
-# too loosely (gap 0) or paces every unrelated host for (one global gap).
-# Verified here once rather than per provider.
 
 
 class TestPerHostPacing:
     @pytest.mark.asyncio
-    async def test_per_host_gap_delays_a_repeat_host(self):
-        t = _make(min_gap_seconds=0.05, per_host=True)
+    @pytest.mark.parametrize(
+        ("per_host", "gap", "url1", "url2", "expect_delay"),
+        [
+            (True, 0.05, "http://a.example/one", "http://a.example/two", True),
+            (True, 0.20, "http://a.example/one", "http://b.example/one", False),
+            (False, 0.05, "http://a.example/one", "http://b.example/one", True),
+            (True, 0.05, "http://A.Example/one", "http://a.example/two", True),
+            (True, 0.20, "http://a.example:8080/one", "http://a.example:9090/one", False),
+        ],
+        ids=[
+            "per-host-same-host",
+            "per-host-different-host",
+            "global-different-host",
+            "case-insensitive-netloc",
+            "distinct-ports",
+        ],
+    )
+    async def test_gap_keying(self, per_host, gap, url1, url2, expect_delay):
+        t = _make(min_gap_seconds=gap, per_host=per_host)
         start = time.monotonic()
-        async with t.slot("http://a.example/one"):
+        async with t.slot(url1):
             pass
-        async with t.slot("http://a.example/two"):
+        async with t.slot(url2):
             pass
-        # Keyed on netloc, not the whole URL: two paths on one host share pacing.
-        assert time.monotonic() - start >= 0.05
-
-    @pytest.mark.asyncio
-    async def test_per_host_gap_does_not_delay_a_different_host(self):
-        t = _make(min_gap_seconds=0.20, per_host=True)
-        start = time.monotonic()
-        async with t.slot("http://a.example/one"):
-            pass
-        async with t.slot("http://b.example/one"):
-            pass
-        assert time.monotonic() - start < 0.20
-
-    @pytest.mark.asyncio
-    async def test_global_mode_still_delays_across_hosts(self):
-        # Pins that the seven API providers did NOT change: with per_host off, two
-        # distinct hosts still pace against one timestamp.
-        t = _make(min_gap_seconds=0.05)
-        start = time.monotonic()
-        async with t.slot("http://a.example/one"):
-            pass
-        async with t.slot("http://b.example/one"):
-            pass
-        assert time.monotonic() - start >= 0.05
+        elapsed = time.monotonic() - start
+        assert (elapsed >= gap) if expect_delay else (elapsed < gap)
 
     @pytest.mark.asyncio
     async def test_global_mode_keeps_one_key(self):
@@ -401,18 +365,10 @@ class TestPerHostPacing:
 
     @pytest.mark.asyncio
     async def test_concurrent_distinct_hosts_do_not_serialise(self):
-        """The acceptance criterion for the reservation design.
-
-        ``slot`` reserves its start instant under the lock and sleeps outside it.
-        Holding the lock across the sleep instead would make host A's wait block
-        host B's lock acquisition, collapsing the effective rate back to
-        1/min_gap globally — at which point ``per_host`` buys nothing over just
-        setting a global gap. This test fails under that arrangement.
-        """
+        """``slot`` reserves its start instant under the lock and sleeps outside it,
+        so a slow host's wait does not block an unrelated host."""
         t = _make(max_concurrent=4, min_gap_seconds=0.30, per_host=True)
 
-        # Prime only the slow host, so it owes a full gap while the other is
-        # brand new and owes nothing.
         async with t.slot("http://slow.example/x"):
             pass
 
@@ -425,36 +381,10 @@ class TestPerHostPacing:
 
         await asyncio.gather(touch("slow"), touch("fresh"))
 
-        # The unrelated host must not queue behind the sleeper. Under
-        # sleep-inside-lock it cannot even compute its own wait until the slow
-        # host's 0.3s sleep releases the shared lock.
         assert latencies["slow"] >= 0.25
         assert latencies["fresh"] < 0.10, (
             f"an unrelated host waited {latencies['fresh']:.2f}s behind a paced one"
         )
-
-    @pytest.mark.asyncio
-    async def test_netloc_key_is_case_insensitive(self):
-        # RFC 3986 makes netloc case-insensitive, and OpenAlex-supplied URLs are
-        # inconsistently cased — treating them as two hosts would halve the gap.
-        t = _make(min_gap_seconds=0.05, per_host=True)
-        start = time.monotonic()
-        async with t.slot("http://A.Example/one"):
-            pass
-        async with t.slot("http://a.example/two"):
-            pass
-        assert time.monotonic() - start >= 0.05
-
-    @pytest.mark.asyncio
-    async def test_port_is_part_of_the_host_key(self):
-        # One host on two ports is two services.
-        t = _make(min_gap_seconds=0.20, per_host=True)
-        start = time.monotonic()
-        async with t.slot("http://a.example:8080/one"):
-            pass
-        async with t.slot("http://a.example:9090/one"):
-            pass
-        assert time.monotonic() - start < 0.20
 
     @pytest.mark.asyncio
     async def test_reset_clears_per_host_state(self):
@@ -542,9 +472,13 @@ class TestQuotaGate:
             **{"namespace": "openalex", "label": "OpenAlex", "max_concurrent": 4, **overrides}
         )
 
+    @staticmethod
+    def _spend_budget() -> None:
+        stats.record_quota("openalex", limit=1000, remaining=0, reset_seconds=100.0, refused=True)
+
     @pytest.mark.asyncio
     async def test_a_spent_budget_refuses_before_any_request(self):
-        stats.record_quota("openalex", limit=1000, remaining=0, reset_seconds=100.0, refused=True)
+        self._spend_budget()
 
         with pytest.raises(http.QuotaExhaustedError) as excinfo:
             async with self._throttle().slot("https://api.openalex.org/works"):
@@ -555,12 +489,8 @@ class TestQuotaGate:
 
     @pytest.mark.asyncio
     async def test_an_unmetered_caller_passes_a_spent_budget(self):
-        """A spent budget is a claim about credits, and a free class spends none.
-
-        Regression: the lockout was namespace-wide, so one 429 earned by a paid call
-        refused openalex's zero-credit classes until the window refilled.
-        """
-        stats.record_quota("openalex", limit=1000, remaining=0, reset_seconds=100.0, refused=True)
+        """A spent budget is a claim about credits, and a free class spends none."""
+        self._spend_budget()
         admitted = False
 
         async with self._throttle().slot("https://api.openalex.org/works/W1", metered=False):
@@ -580,7 +510,7 @@ class TestQuotaGate:
     @pytest.mark.asyncio
     async def test_a_metered_caller_is_still_refused_alongside_a_free_one(self):
         """The two classes part company at the gate, in the same window."""
-        stats.record_quota("openalex", limit=1000, remaining=0, reset_seconds=100.0, refused=True)
+        self._spend_budget()
         throttle = self._throttle()
 
         throttle.admit(metered=False)
@@ -604,7 +534,7 @@ class TestQuotaGate:
 
     @pytest.mark.asyncio
     async def test_the_refusal_is_counted_and_costs_no_http_call(self):
-        stats.record_quota("openalex", limit=1000, remaining=0, reset_seconds=100.0, refused=True)
+        self._spend_budget()
 
         with pytest.raises(http.QuotaExhaustedError):
             async with self._throttle().slot("https://api.openalex.org/works"):
@@ -617,7 +547,7 @@ class TestQuotaGate:
     @pytest.mark.asyncio
     async def test_the_refusal_does_not_leak_a_pending_slot(self):
         """Raised before `pending += 1`, so it cannot also exhaust the burst cap."""
-        stats.record_quota("openalex", limit=1000, remaining=0, reset_seconds=100.0, refused=True)
+        self._spend_budget()
         throttle = self._throttle()
 
         for _ in range(10):
@@ -630,7 +560,7 @@ class TestQuotaGate:
     @pytest.mark.asyncio
     async def test_quota_outranks_the_burst_cap(self):
         """Both would refuse; the quota verdict is the one an agent can act on."""
-        stats.record_quota("openalex", limit=1000, remaining=0, reset_seconds=100.0, refused=True)
+        self._spend_budget()
         throttle = self._throttle()
         throttle.pending = throttle.max_pending
 
@@ -640,12 +570,7 @@ class TestQuotaGate:
 
     @pytest.mark.asyncio
     async def test_a_budget_spent_while_queued_refuses_the_waiting_caller(self):
-        """The quota is re-checked once a permit is won, not only on arrival.
-
-        A caller can sit on the semaphore for as long as the holder's retries take,
-        and sending it upstream on a budget a sibling already spent is the request
-        the lockout exists to prevent.
-        """
+        """The quota is re-checked once a permit is won, not only on arrival."""
         throttle = self._throttle(max_concurrent=1, max_pending=3)
         entered, release = asyncio.Event(), asyncio.Event()
 
@@ -663,7 +588,7 @@ class TestQuotaGate:
         waiting = asyncio.create_task(queued())
         await _until(lambda: throttle.pending == 2)
 
-        stats.record_quota("openalex", limit=1000, remaining=0, reset_seconds=100.0, refused=True)
+        self._spend_budget()
         release.set()
 
         with pytest.raises(http.QuotaExhaustedError):
@@ -678,9 +603,7 @@ class TestQuotaGate:
         ran = False
 
         async with throttle.slot("https://api.openalex.org/works"):
-            stats.record_quota(
-                "openalex", limit=1000, remaining=0, reset_seconds=100.0, refused=True
-            )
+            self._spend_budget()
             ran = True
 
         assert ran
@@ -794,46 +717,30 @@ class TestSubGap:
 class TestWiden:
     """A provider that learns upstream granted it a faster tier can take it, but
     only in that direction: the semaphore is built once and can gain permits,
-    never shed them, so a policy taken on a guess would be unrecoverable.
+    never shed them.
     """
 
-    def test_raises_the_concurrency_cap(self):
-        t = _make(max_concurrent=1)
-        t.widen(max_concurrent=3, min_gap_seconds=0.0)
-        assert t.max_concurrent == 3
-
-    def test_adds_the_matching_permits(self):
-        t = _make(max_concurrent=1)
-        t.widen(max_concurrent=3, min_gap_seconds=0.0)
-        assert t._sem._value == 3
-
-    def test_lowers_the_gap(self):
-        t = _make(min_gap_seconds=0.2)
-        t.widen(max_concurrent=1, min_gap_seconds=0.1)
-        assert t.min_gap_seconds == pytest.approx(0.1)
-
-    def test_a_narrower_policy_is_a_no_op(self):
-        t = _make(max_concurrent=3, min_gap_seconds=0.1)
-        t.widen(max_concurrent=1, min_gap_seconds=0.2)
-        assert t.max_concurrent == 3
-        assert t.min_gap_seconds == pytest.approx(0.1)
-
-    def test_repeating_it_does_not_keep_adding_permits(self):
-        t = _make(max_concurrent=1)
-        for _ in range(4):
-            t.widen(max_concurrent=3, min_gap_seconds=0.0)
-        assert t.max_concurrent == 3
-        assert t._sem._value == 3
-
-    def test_the_concurrency_floor_still_holds(self):
-        t = _make(max_concurrent=1)
-        t.widen(max_concurrent=0, min_gap_seconds=0.0)
-        assert t.max_concurrent == 1
-
-    def test_the_gap_floor_still_holds(self):
-        t = _make(min_gap_seconds=0.2)
-        t.widen(max_concurrent=1, min_gap_seconds=-5.0)
-        assert t.min_gap_seconds == 0.0
+    @pytest.mark.parametrize(
+        ("init_conc", "init_gap", "widen_conc", "widen_gap", "repeats", "exp_conc", "exp_gap"),
+        [
+            (1, 0.0, 3, 0.0, 1, 3, 0.0),  # raises cap and adds matching permits
+            (4, 0.2, 1, 0.1, 1, 4, 0.1),  # lowers gap
+            (3, 0.1, 1, 0.2, 1, 3, 0.1),  # narrower policy is a no-op
+            (1, 0.0, 3, 0.0, 4, 3, 0.0),  # repeating is idempotent
+            (1, 0.0, 0, 0.0, 1, 1, 0.0),  # concurrency floor holds
+            (4, 0.2, 1, -5.0, 1, 4, 0.0),  # gap floor holds
+        ],
+        ids=["raises-cap", "lowers-gap", "narrower-noop", "idempotent", "conc-floor", "gap-floor"],
+    )
+    def test_widen_policy(
+        self, init_conc, init_gap, widen_conc, widen_gap, repeats, exp_conc, exp_gap
+    ):
+        t = _make(max_concurrent=init_conc, min_gap_seconds=init_gap)
+        for _ in range(repeats):
+            t.widen(max_concurrent=widen_conc, min_gap_seconds=widen_gap)
+        assert t.max_concurrent == exp_conc
+        assert t._sem._value == exp_conc
+        assert t.min_gap_seconds == pytest.approx(exp_gap)
 
     @pytest.mark.asyncio
     async def test_the_added_permits_are_usable(self):
@@ -854,30 +761,23 @@ class TestWiden:
 
 
 class TestSubGapWiden:
-    """The sub-gap's half of a confirmed promotion: a provider moves both gates the
-    same way, so search pacing cannot stay at the public rate while singles speed up.
-    """
+    """The sub-gap's half of a confirmed promotion."""
 
-    def test_lowers_the_gap(self):
-        gap = SubGap(_make(), min_gap_seconds=1.0)
-        gap.widen(min_gap_seconds=0.334)
-        assert gap.min_gap_seconds == pytest.approx(0.334)
-
-    def test_a_narrower_gap_is_a_no_op(self):
-        gap = SubGap(_make(), min_gap_seconds=0.334)
-        gap.widen(min_gap_seconds=1.0)
-        assert gap.min_gap_seconds == pytest.approx(0.334)
-
-    def test_the_floor_still_holds(self):
-        gap = SubGap(_make(), min_gap_seconds=1.0)
-        gap.widen(min_gap_seconds=-5.0)
-        assert gap.min_gap_seconds == 0.0
-
-    def test_repeating_it_changes_nothing(self):
-        gap = SubGap(_make(), min_gap_seconds=1.0)
-        for _ in range(4):
-            gap.widen(min_gap_seconds=0.334)
-        assert gap.min_gap_seconds == pytest.approx(0.334)
+    @pytest.mark.parametrize(
+        ("init_gap", "widen_gap", "repeats", "expected"),
+        [
+            (1.0, 0.334, 1, 0.334),
+            (0.334, 1.0, 1, 0.334),
+            (1.0, -5.0, 1, 0.0),
+            (1.0, 0.334, 4, 0.334),
+        ],
+        ids=["lowers-gap", "narrower-noop", "floor-holds", "idempotent"],
+    )
+    def test_widen_policy(self, init_gap, widen_gap, repeats, expected):
+        gap = SubGap(_make(), min_gap_seconds=init_gap)
+        for _ in range(repeats):
+            gap.widen(min_gap_seconds=widen_gap)
+        assert gap.min_gap_seconds == pytest.approx(expected)
 
     @pytest.mark.asyncio
     async def test_the_next_caller_waits_the_widened_gap(self):

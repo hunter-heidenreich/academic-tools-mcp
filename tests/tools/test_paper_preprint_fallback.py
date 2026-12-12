@@ -150,13 +150,8 @@ def _serve(
     spec: _PreprintSpec,
     preprint_result: dict[str, Any],
     openalex_result: dict[str, Any],
-) -> list[tuple[str, bool]]:
-    """Stub the preprint provider (singleton + arXiv batch) and OpenAlex.
-
-    Returns the list of ``(doi, force_refresh)`` calls made to ``openalex.get_work``.
-    """
-    asked: list[tuple[str, bool]] = []
-
+) -> list[tuple[tuple[Any, ...], dict[str, Any]]]:
+    """Stub the preprint provider (singleton + arXiv batch) and OpenAlex."""
     if spec.source == "arxiv":
         stub_async(monkeypatch, arxiv, "get_paper", preprint_result)
         stub_async(
@@ -168,85 +163,52 @@ def _serve(
     else:
         stub_async(monkeypatch, biorxiv, "get_paper", preprint_result)
 
-    async def fake_openalex(doi: str, *, force_refresh: bool = False) -> dict[str, Any]:
-        asked.append((doi, force_refresh))
-        return dict(openalex_result)
+    return stub_async(monkeypatch, openalex, "get_work", openalex_result)
 
-    monkeypatch.setattr(openalex, "get_work", fake_openalex)
-    return asked
+
+def _oa_calls(calls: list[tuple[tuple[Any, ...], dict[str, Any]]]) -> list[tuple[str, bool]]:
+    return [(args[0], bool(kw.get("force_refresh", False))) for args, kw in calls]
 
 
 @pytest.mark.parametrize("spec", _PREPRINTS)
 class TestFallsBackOnUpstreamTransient:
     @pytest.mark.asyncio
-    async def test_metadata(self, monkeypatch: pytest.MonkeyPatch, spec: _PreprintSpec) -> None:
-        asked = _serve(monkeypatch, spec, spec.transient_error, spec.work)
+    @pytest.mark.parametrize("tool_name", ["metadata", "authors", "abstract", "bibtex", "batch"])
+    async def test_falls_back_across_all_paper_tools(
+        self, monkeypatch: pytest.MonkeyPatch, spec: _PreprintSpec, tool_name: str
+    ) -> None:
+        calls = _serve(monkeypatch, spec, spec.transient_error, spec.work)
 
-        result = await paper.get_paper_metadata(spec.identifier)
+        if tool_name == "batch":
+            entry = (await paper.get_papers_metadata([spec.identifier]))["papers"][0]
+            assert entry["_input"] == spec.identifier
+            assert entry["title"] == spec.work["title"]
+        else:
+            entry = await getattr(paper, f"get_paper_{tool_name}")(spec.identifier)
+            if tool_name == "metadata":
+                assert entry["title"] == spec.work["title"]
+            elif tool_name == "authors":
+                assert entry["authors"][0]["name"] == spec.expected_author
+                assert entry["page_institutions"] == [spec.expected_institution]
+            elif tool_name == "abstract":
+                assert entry["abstract"] == spec.expected_abstract
+            elif tool_name == "bibtex":
+                assert spec.expected_bibtex_substr in entry["bibtex"]
 
-        assert asked == [(spec.expected_doi, False)]
-        assert result["_source"] == "openalex"
-        assert result["_canonical_id"] == spec.identifier
-        assert result["title"] == spec.work["title"]
-        assert result[spec.unavailable_flag] is True
-
-    @pytest.mark.asyncio
-    async def test_authors(self, monkeypatch: pytest.MonkeyPatch, spec: _PreprintSpec) -> None:
-        _serve(monkeypatch, spec, spec.transient_error, spec.work)
-
-        result = await paper.get_paper_authors(spec.identifier)
-
-        assert result["_source"] == "openalex"
-        assert result["_canonical_id"] == spec.identifier
-        assert result["authors"][0]["name"] == spec.expected_author
-        assert result["page_institutions"] == [spec.expected_institution]
-        assert result[spec.unavailable_flag] is True
-
-    @pytest.mark.asyncio
-    async def test_abstract(self, monkeypatch: pytest.MonkeyPatch, spec: _PreprintSpec) -> None:
-        _serve(monkeypatch, spec, spec.transient_error, spec.work)
-
-        result = await paper.get_paper_abstract(spec.identifier)
-
-        assert result["_source"] == "openalex"
-        assert result["_canonical_id"] == spec.identifier
-        assert result["abstract"] == spec.expected_abstract
-        assert result[spec.unavailable_flag] is True
-
-    @pytest.mark.asyncio
-    async def test_bibtex(self, monkeypatch: pytest.MonkeyPatch, spec: _PreprintSpec) -> None:
-        _serve(monkeypatch, spec, spec.transient_error, spec.work)
-
-        result = await paper.get_paper_bibtex(spec.identifier)
-
-        assert result["_source"] == "openalex"
-        assert result["_canonical_id"] == spec.identifier
-        assert spec.expected_bibtex_substr in result["bibtex"]
-        assert result[spec.unavailable_flag] is True
-
-    @pytest.mark.asyncio
-    async def test_batch(self, monkeypatch: pytest.MonkeyPatch, spec: _PreprintSpec) -> None:
-        asked = _serve(monkeypatch, spec, spec.transient_error, spec.work)
-
-        result = await paper.get_papers_metadata([spec.identifier])
-
-        assert asked == [(spec.expected_doi, False)]
-        entry = result["papers"][0]
-        assert entry["_input"] == spec.identifier
+        assert _oa_calls(calls) == [(spec.expected_doi, False)]
         assert entry["_source"] == "openalex"
         assert entry["_canonical_id"] == spec.identifier
-        assert entry["title"] == spec.work["title"]
         assert entry[spec.unavailable_flag] is True
 
     @pytest.mark.asyncio
     async def test_follow_published_does_not_chain_from_a_fallback(
         self, monkeypatch: pytest.MonkeyPatch, spec: _PreprintSpec
     ) -> None:
-        asked = _serve(monkeypatch, spec, spec.transient_error, spec.work)
+        calls = _serve(monkeypatch, spec, spec.transient_error, spec.work)
 
         result = await paper.get_paper_metadata(spec.identifier, follow_published=True)
 
-        assert asked == [(spec.expected_doi, False)], "only the fallback lookup; no journal chain"
+        assert _oa_calls(calls) == [(spec.expected_doi, False)]
         assert result["_source"] == "openalex"
         assert result["_canonical_id"] == spec.identifier
         assert result[spec.unavailable_flag] is True
@@ -256,11 +218,11 @@ class TestFallsBackOnUpstreamTransient:
     async def test_a_served_preprint_record_carries_no_flag(
         self, monkeypatch: pytest.MonkeyPatch, spec: _PreprintSpec
     ) -> None:
-        asked = _serve(monkeypatch, spec, spec.native_record, spec.work)
+        calls = _serve(monkeypatch, spec, spec.native_record, spec.work)
 
         result = await paper.get_paper_metadata(spec.identifier)
 
-        assert asked == []
+        assert calls == []
         assert result["_source"] == spec.source
         assert spec.unavailable_flag not in result
 
@@ -278,11 +240,11 @@ class TestArxivTransientErrorVariants:
     async def test_every_transient_arxiv_error_triggers_fallback(
         self, monkeypatch: pytest.MonkeyPatch, error: dict[str, Any]
     ) -> None:
-        asked = _serve(monkeypatch, _ARXIV_SPEC, error, _ARXIV_WORK)
+        calls = _serve(monkeypatch, _ARXIV_SPEC, error, _ARXIV_WORK)
 
         result = await paper.get_paper_metadata(_ARXIV_ID)
 
-        assert asked == [(_DATACITE_DOI, False)]
+        assert _oa_calls(calls) == [(_DATACITE_DOI, False)]
         assert result["_source"] == "openalex"
         assert result["arxiv_unavailable"] is True
 
@@ -317,11 +279,11 @@ class TestDataCiteDoiConstruction:
         expected_canonical: str,
         expected_doi: str,
     ) -> None:
-        asked = _serve(monkeypatch, _ARXIV_SPEC, _EDGE_403_ERROR, _ARXIV_WORK)
+        calls = _serve(monkeypatch, _ARXIV_SPEC, _EDGE_403_ERROR, _ARXIV_WORK)
 
         result = await paper.get_paper_metadata(identifier)
 
-        assert asked == [(expected_doi, False)]
+        assert _oa_calls(calls) == [(expected_doi, False)]
         assert result["_source"] == "openalex"
         assert result["_canonical_id"] == expected_canonical
         assert result["arxiv_unavailable"] is True
@@ -329,35 +291,29 @@ class TestDataCiteDoiConstruction:
 
 class TestForceRefreshPropagation:
     @pytest.mark.asyncio
-    async def test_singleton_propagates_force_refresh(
-        self, monkeypatch: pytest.MonkeyPatch
+    @pytest.mark.parametrize("is_batch", [False, True], ids=["singleton", "batch"])
+    async def test_propagates_force_refresh(
+        self, monkeypatch: pytest.MonkeyPatch, is_batch: bool
     ) -> None:
-        asked = _serve(monkeypatch, _ARXIV_SPEC, _EDGE_403_ERROR, _ARXIV_WORK)
+        calls = _serve(monkeypatch, _ARXIV_SPEC, _EDGE_403_ERROR, _ARXIV_WORK)
 
-        result = await paper.get_paper_metadata(_ARXIV_ID, force_refresh=True)
+        entry = (
+            (await paper.get_papers_metadata([_ARXIV_ID], force_refresh=True))["papers"][0]
+            if is_batch
+            else await paper.get_paper_metadata(_ARXIV_ID, force_refresh=True)
+        )
 
-        assert asked == [(_DATACITE_DOI, True)]
-        assert result["arxiv_unavailable"] is True
-
-    @pytest.mark.asyncio
-    async def test_batch_propagates_force_refresh(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        asked = _serve(monkeypatch, _ARXIV_SPEC, _EDGE_403_ERROR, _ARXIV_WORK)
-
-        result = await paper.get_papers_metadata([_ARXIV_ID], force_refresh=True)
-
-        assert asked == [(_DATACITE_DOI, True)]
-        assert result["papers"][0]["arxiv_unavailable"] is True
+        assert _oa_calls(calls) == [(_DATACITE_DOI, True)]
+        assert entry["arxiv_unavailable"] is True
 
 
 class TestDoesNotFallBack:
     @pytest.mark.asyncio
     @pytest.mark.parametrize("spec", _PREPRINTS)
-    @pytest.mark.parametrize(
-        "kind",
-        ["not_found", "backpressure", "quota", "unflagged"],
-    )
+    @pytest.mark.parametrize("kind", ["not_found", "backpressure", "quota", "unflagged"])
+    @pytest.mark.parametrize("is_batch", [False, True], ids=["singleton", "batch"])
     async def test_non_upstream_transient_errors_stay_preprint_errors(
-        self, monkeypatch: pytest.MonkeyPatch, spec: _PreprintSpec, kind: str
+        self, monkeypatch: pytest.MonkeyPatch, spec: _PreprintSpec, kind: str, is_batch: bool
     ) -> None:
         error_by_kind: dict[str, dict[str, Any]] = {
             "not_found": {"error": f"No paper found for: {spec.identifier}", "not_found": True},
@@ -370,42 +326,15 @@ class TestDoesNotFallBack:
             "unflagged": spec.unflagged_error,
         }
         error = error_by_kind[kind]
-        asked = _serve(monkeypatch, spec, error, spec.work)
+        calls = _serve(monkeypatch, spec, error, spec.work)
 
-        result = await paper.get_paper_metadata(spec.identifier)
+        entry = (
+            (await paper.get_papers_metadata([spec.identifier]))["papers"][0]
+            if is_batch
+            else await paper.get_paper_metadata(spec.identifier)
+        )
 
-        assert asked == []
-        assert result["error"] == error["error"]
-        assert "suggestion" in result
-        assert "openalex_fallback_retryable" not in result
-
-    @pytest.mark.asyncio
-    @pytest.mark.parametrize(
-        "error",
-        [
-            pytest.param(
-                {"error": f"No paper found for arXiv ID: {_ARXIV_ID}", "not_found": True},
-                id="not_found",
-            ),
-            pytest.param(
-                {"error": "Local backpressure", "retryable": True, "backpressure": True},
-                id="backpressure",
-            ),
-            pytest.param(
-                {"error": "quota spent", "retryable": True, "quota_exhausted": True},
-                id="quota",
-            ),
-        ],
-    )
-    async def test_arxiv_batch_non_upstream_transient_errors_do_not_fall_back(
-        self, monkeypatch: pytest.MonkeyPatch, error: dict[str, Any]
-    ) -> None:
-        asked = _serve(monkeypatch, _ARXIV_SPEC, error, _ARXIV_WORK)
-
-        result = await paper.get_papers_metadata([_ARXIV_ID])
-
-        assert asked == []
-        entry = result["papers"][0]
+        assert calls == []
         assert entry["error"] == error["error"]
         assert "suggestion" in entry
         assert "openalex_fallback_retryable" not in entry
@@ -414,32 +343,36 @@ class TestDoesNotFallBack:
 class TestOpenAlexAlsoFails:
     @pytest.mark.asyncio
     @pytest.mark.parametrize("spec", _PREPRINTS)
-    async def test_a_transient_openalex_failure_is_flagged(
-        self, monkeypatch: pytest.MonkeyPatch, spec: _PreprintSpec
+    @pytest.mark.parametrize(
+        ("oa_error", "expect_flag"),
+        [
+            pytest.param({"error": "OpenAlex 503", "retryable": True}, True, id="transient"),
+            pytest.param({"error": "No work found", "not_found": True}, False, id="definitive"),
+        ],
+    )
+    @pytest.mark.parametrize("tool_name", ["bibtex", "abstract", "batch"])
+    async def test_double_failure_signals_whether_fallback_is_retryable(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        spec: _PreprintSpec,
+        oa_error: dict[str, Any],
+        expect_flag: bool,
+        tool_name: str,
     ) -> None:
-        _serve(
-            monkeypatch, spec, spec.transient_error, {"error": "OpenAlex 503", "retryable": True}
-        )
+        _serve(monkeypatch, spec, spec.transient_error, oa_error)
 
-        result = await paper.get_paper_bibtex(spec.identifier)
+        if tool_name == "batch":
+            entry = (await paper.get_papers_metadata([spec.identifier]))["papers"][0]
+            assert entry["_input"] == spec.identifier
+        else:
+            entry = await getattr(paper, f"get_paper_{tool_name}")(spec.identifier)
 
-        assert result["error"] == spec.transient_error["error"]
-        assert result["retryable"] is True
-        assert result["openalex_fallback_retryable"] is True
-
-    @pytest.mark.asyncio
-    @pytest.mark.parametrize("spec", _PREPRINTS)
-    async def test_a_definitive_openalex_miss_returns_the_preprint_error_unflagged(
-        self, monkeypatch: pytest.MonkeyPatch, spec: _PreprintSpec
-    ) -> None:
-        _serve(
-            monkeypatch, spec, spec.transient_error, {"error": "No work found", "not_found": True}
-        )
-
-        result = await paper.get_paper_abstract(spec.identifier)
-
-        assert result["error"] == spec.transient_error["error"]
-        assert "openalex_fallback_retryable" not in result
+        assert entry["error"] == spec.transient_error["error"]
+        if expect_flag:
+            assert entry["retryable"] is True
+            assert entry["openalex_fallback_retryable"] is True
+        else:
+            assert "openalex_fallback_retryable" not in entry
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize("spec", _PREPRINTS)
@@ -455,40 +388,3 @@ class TestOpenAlexAlsoFails:
         assert source == spec.source
         assert canonical == spec.identifier
         assert "suggestion" not in obj  # still un-enriched
-
-    @pytest.mark.asyncio
-    async def test_arxiv_batch_transient_openalex_failure_is_flagged(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        _serve(
-            monkeypatch,
-            _ARXIV_SPEC,
-            _EDGE_403_ERROR,
-            {"error": "OpenAlex HTTP 503", "retryable": True},
-        )
-
-        result = await paper.get_papers_metadata([_ARXIV_ID])
-
-        entry = result["papers"][0]
-        assert entry["_input"] == _ARXIV_ID
-        assert entry["error"] == _EDGE_403_ERROR["error"]
-        assert entry["retryable"] is True
-        assert entry["openalex_fallback_retryable"] is True
-
-    @pytest.mark.asyncio
-    async def test_arxiv_batch_definitive_openalex_miss_returns_the_arxiv_error_unflagged(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        _serve(
-            monkeypatch,
-            _ARXIV_SPEC,
-            _EDGE_403_ERROR,
-            {"error": "No work found", "not_found": True},
-        )
-
-        result = await paper.get_papers_metadata([_ARXIV_ID])
-
-        entry = result["papers"][0]
-        assert entry["_input"] == _ARXIV_ID
-        assert entry["error"] == _EDGE_403_ERROR["error"]
-        assert "openalex_fallback_retryable" not in entry

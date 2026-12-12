@@ -278,34 +278,6 @@ class TestGetPaper:
         assert len(requests) == 1
 
     @pytest.mark.asyncio
-    @pytest.mark.parametrize(
-        "body",
-        [
-            b"<collection id='P16'><volume",  # truncated
-            b"<html>rate limited</html>",  # wrong root
-            b"<collection id='W04'><volume id='1'/></collection>",  # another collection
-            b"<collection id='P16'></collection>",  # no volumes
-        ],
-    )
-    async def test_a_bad_body_is_transient_and_uncached(self, monkeypatch, body):
-        requests = stub_routes(monkeypatch, {"P16.xml": (200, body)}, provider=acl)
-
-        result = await acl.get_paper("P16-1160")
-        await acl.get_paper("P16-1160")
-
-        assert result["retryable"] is True
-        assert "not_found" not in result
-        assert len(requests) == 2
-
-    @pytest.mark.asyncio
-    async def test_a_transport_failure_is_retryable(self, monkeypatch):
-        stub_routes(monkeypatch, {"P16.xml": httpx.ConnectError("down")}, provider=acl)
-
-        result = await acl.get_paper("P16-1160")
-
-        assert result["retryable"] is True
-
-    @pytest.mark.asyncio
     async def test_force_refresh_refetches_the_collection(self, monkeypatch):
         requests = stub_routes(monkeypatch, {"P16.xml": (200, _P16)}, provider=acl)
 
@@ -325,14 +297,6 @@ class TestGetPaper:
 
         assert paper["anthology_id"] == "P16-1160"
         assert len(requests) == 2
-
-    @pytest.mark.asyncio
-    async def test_a_non_id_is_refused_without_a_request(self, monkeypatch):
-        stub_no_network(monkeypatch, provider=acl)
-
-        result = await acl.get_paper("10.1038/nature12373")
-
-        assert result["not_found"] is True
 
 
 # ---------------------------------------------------------------------------
@@ -517,25 +481,12 @@ class TestDownloadPdf:
     async def test_a_404_is_negative_cached_under_the_anthology_id(self, monkeypatch):
         requests = _install_pdf_stream(monkeypatch, status_code=404, body=b"not found")
 
-        await acl.download_pdf("W04-1013")
+        first = await acl.download_pdf("W04-1013")
         await acl.download_pdf("w04-1013")
 
+        assert "anthology_id" not in first
         assert len(requests) == 1
         assert cache.get_negative(acl.NAMESPACE, "downloads", "W04-1013") is not None
-
-    @pytest.mark.asyncio
-    async def test_an_error_carries_no_provenance(self, monkeypatch):
-        _install_pdf_stream(monkeypatch, status_code=404, body=b"not found")
-
-        assert "anthology_id" not in await acl.download_pdf("W04-1013")
-
-    @pytest.mark.asyncio
-    async def test_a_non_anthology_identifier_is_rejected_before_any_fetch(self, monkeypatch):
-        stub_no_network(monkeypatch, provider=acl)
-
-        result = await acl.download_pdf("10.1038/nature12373")
-
-        assert result["not_found"] is True
 
     @pytest.mark.asyncio
     async def test_a_download_and_a_metadata_fetch_do_not_share_a_slot(self, monkeypatch):

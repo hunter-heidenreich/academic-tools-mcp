@@ -7,6 +7,7 @@ what the driver does with an outcome, never that a real converter works.
 import asyncio
 import shlex
 import signal
+import sys
 from pathlib import Path
 
 import pytest
@@ -27,8 +28,10 @@ from academic_tools_mcp.store import cache, stems
 from tests.helpers.checksums import markdown_checksum
 from tests.helpers.conversion_fakes import (
     env,
+    failing_spawn,
     fake_proc,
     hanging_proc,
+    seed_index,
     seed_markdown,
     spawning,
 )
@@ -52,95 +55,50 @@ class TestConvertPdfCachePaths:
     the slow subprocess — even if the sections cache is missing or stale.
     """
 
-    @pytest.fixture
-    def fail_if_subprocess(self, monkeypatch):
-        # Any attempt to spawn a subprocess in this test is a bug
-        async def _fail(*args, **kwargs):
-            raise AssertionError("convert_pdf should not invoke the subprocess on this path")
-
-        monkeypatch.setattr(asyncio, "create_subprocess_exec", _fail)
-
-    _seed_markdown = staticmethod(seed_markdown)
-
     @pytest.mark.asyncio
-    async def test_serves_cached_markdown_without_the_subprocess(
-        self, isolated_cache, fail_if_subprocess
-    ):
+    async def test_serves_cached_markdown_without_the_subprocess(self, isolated_cache, no_spawn):
         ns, canonical = "test", "doc-1"
-        md_path = self._seed_markdown(ns, canonical, "## A\n\nx\n\n## B\n\ny\n")
-        sections = papers.parse_sections(md_path.read_text())
-        cache.put(
-            ns,
-            "sections",
-            stems.sections_key(canonical),
-            {
-                "sections": sections,
-                "markdown_checksum": markdown_checksum(md_path),
-            },
-        )
+        body = "## A\n\nx\n\n## B\n\ny\n"
+        seed_index(ns, canonical, body, "full")
+        sections = papers.parse_sections(body)
 
         result = await convert_pdf(Path("/nonexistent.pdf"), ns, canonical)
         assert result["cached"] is True
         assert result["sections"] == sections
 
     @pytest.mark.asyncio
-    async def test_reparses_when_sections_cache_missing(self, isolated_cache, fail_if_subprocess):
-        # The bug fix: markdown exists, sections cache missing -> re-parse,
-        # do NOT re-run the subprocess (which would also overwrite markdown).
+    async def test_reparses_when_sections_cache_missing(self, isolated_cache, no_spawn):
+        # Markdown exists, sections cache missing -> re-parse, do NOT re-run subprocess.
         ns, canonical = "test", "doc-2"
-        self._seed_markdown(ns, canonical, "## Intro\n\nhi\n\n## Methods\n\nstuff\n")
+        seed_markdown(ns, canonical, "## Intro\n\nhi\n\n## Methods\n\nstuff\n")
 
         result = await convert_pdf(Path("/nonexistent.pdf"), ns, canonical)
         assert result["cached"] is True
-        titles = [s["title"] for s in result["sections"]]
-        assert titles == ["Intro", "Methods"]
+        assert [s["title"] for s in result["sections"]] == ["Intro", "Methods"]
 
-        # And the sections cache is now populated for next time
         refreshed = cache.get(ns, "sections", stems.sections_key(canonical))
         assert refreshed is not None
         assert refreshed["sections"] == result["sections"]
 
     @pytest.mark.asyncio
-    async def test_reparses_when_checksum_stale(self, isolated_cache, fail_if_subprocess):
-        # Markdown was edited externally so the cached checksum no longer matches.
-        ns, canonical = "test", "doc-3"
-        self._seed_markdown(ns, canonical, "## Old\n\nold body\n")
-        cache.put(
-            ns,
-            "sections",
-            stems.sections_key(canonical),
-            {
-                "sections": [{"index": 0, "title": "Old", "h3s": [], "approx_tokens": 1}],
-                "markdown_checksum": "deadbeef",  # deliberately wrong
-            },
-        )
-
-        result = await convert_pdf(Path("/nonexistent.pdf"), ns, canonical)
-        assert result["cached"] is True
-        # Re-parsed from current markdown, not the stale cache
-        assert [s["title"] for s in result["sections"]] == ["Old"]
-
-        refreshed = cache.get(ns, "sections", stems.sections_key(canonical))
-        assert refreshed["markdown_checksum"] != "deadbeef"
-
-    @pytest.mark.asyncio
-    async def test_reparses_when_checksum_missing(self, isolated_cache, fail_if_subprocess):
-        # A sections cache entry written before the checksum field existed
-        # (or by any path that didn't persist one) must be treated as stale,
-        # not valid — otherwise external edits to the markdown go undetected.
-        ns, canonical = "test", "doc-5"
-        md_path = self._seed_markdown(ns, canonical, "## Fresh\n\nbody\n")
+    @pytest.mark.parametrize("stale_checksum", ["deadbeef", None], ids=["mismatched", "missing"])
+    async def test_reparses_when_checksum_stale_or_missing(
+        self, isolated_cache, no_spawn, stale_checksum
+    ):
+        ns, canonical = "test", f"doc-stale-{stale_checksum}"
+        md_path = seed_markdown(ns, canonical, "## Fresh\n\nbody\n")
         cache.put(
             ns,
             "sections",
             stems.sections_key(canonical),
             {
                 "sections": [{"index": 0, "title": "Stale", "h3s": [], "approx_tokens": 1}],
-                "markdown_checksum": None,
+                "markdown_checksum": stale_checksum,
             },
         )
 
         result = await convert_pdf(Path("/nonexistent.pdf"), ns, canonical)
+        assert result["cached"] is True
         assert [s["title"] for s in result["sections"]] == ["Fresh"]
 
         refreshed = cache.get(ns, "sections", stems.sections_key(canonical))
@@ -148,27 +106,15 @@ class TestConvertPdfCachePaths:
 
     @pytest.mark.asyncio
     async def test_errors_when_neither_markdown_nor_pdf_exists(self, isolated_cache):
-        ns, canonical = "test", "doc-4"
-        result = await convert_pdf(Path("/nonexistent.pdf"), ns, canonical)
+        result = await convert_pdf(Path("/nonexistent.pdf"), "test", "doc-4")
         assert "error" in result
         assert "PDF not found" in result["error"]
 
     @pytest.mark.asyncio
     async def test_force_refresh_drops_markdown_and_sections(self, isolated_cache):
-        # force_refresh must blow away the cached markdown AND the
-        # sections cache, so the next call falls through to "PDF not
-        # found" (no PDF here) — proving both halves were cleared.
+        # force_refresh must blow away cached markdown AND sections cache.
         ns, canonical = "test", "doc-force-refresh"
-        md_path = self._seed_markdown(ns, canonical, "## A\n\nbody\n")
-        cache.put(
-            ns,
-            "sections",
-            stems.sections_key(canonical),
-            {
-                "sections": [{"index": 0, "title": "A", "h3s": [], "approx_tokens": 1}],
-                "markdown_checksum": markdown_checksum(md_path),
-            },
-        )
+        md_path = seed_index(ns, canonical, "## A\n\nbody\n", "full")
 
         result = await convert_pdf(Path("/nonexistent.pdf"), ns, canonical, force_refresh=True)
         assert "error" in result
@@ -179,14 +125,12 @@ class TestConvertPdfCachePaths:
 
     @pytest.mark.asyncio
     async def test_concurrent_callers_reparse_only_once(
-        self, isolated_cache, fail_if_subprocess, monkeypatch
+        self, isolated_cache, no_spawn, monkeypatch
     ):
-        # Two concurrent callers on the same paper with no sections cache
-        # must serialise via the per-paper lock: only the first re-parses,
-        # the second sees the freshly written cache entry. Without the lock
-        # both would re-parse and race to write.
+        # Concurrent callers on the same paper with no sections cache serialise via
+        # the per-paper lock: only the first re-parses.
         ns, canonical = "test", "concurrent-1"
-        self._seed_markdown(ns, canonical, "## A\n\nx\n\n## B\n\ny\n")
+        seed_markdown(ns, canonical, "## A\n\nx\n\n## B\n\ny\n")
 
         parse_calls = 0
         real_parse = papers.index.parse_sections_and_detect
@@ -199,44 +143,31 @@ class TestConvertPdfCachePaths:
         monkeypatch.setattr(papers.index, "parse_sections_and_detect", counting_parse)
 
         results = await asyncio.gather(
-            convert_pdf(Path("/nonexistent.pdf"), ns, canonical),
-            convert_pdf(Path("/nonexistent.pdf"), ns, canonical),
-            convert_pdf(Path("/nonexistent.pdf"), ns, canonical),
+            *(convert_pdf(Path("/nonexistent.pdf"), ns, canonical) for _ in range(3))
         )
 
         assert all(r.get("cached") is True for r in results)
-        titles = [s["title"] for s in results[0]["sections"]]
-        assert titles == ["A", "B"]
+        assert [s["title"] for s in results[0]["sections"]] == ["A", "B"]
         assert parse_calls == 1, (
             f"expected exactly one re-parse under the per-paper lock, got {parse_calls}"
         )
 
     @pytest.mark.asyncio
-    async def test_markdown_unlinked_between_exists_and_lock_is_a_miss(
-        self, isolated_cache, monkeypatch
-    ):
-        # TOCTOU regression: convert_pdf checks md_path.exists() *before*
-        # acquiring the per-paper lock, then reads inside it. A concurrent
-        # unlink (force_refresh, or the download_pdf cascade which doesn't take
-        # the lock) in that gap must NOT raise FileNotFoundError — it must be
-        # treated as a cache miss and fall through cleanly.
+    async def test_markdown_unlinked_between_exists_and_lock_is_a_miss(self, isolated_cache):
+        # TOCTOU regression: concurrent unlink between exists() and lock acquisition
+        # must be treated as a cache miss, not FileNotFoundError.
         ns, canonical = "test", "toctou-1"
-        md_path = self._seed_markdown(ns, canonical, "## A\n\nbody\n")
+        md_path = seed_markdown(ns, canonical, "## A\n\nbody\n")
 
-        # Hold the paper's lock so the convert_pdf task blocks after its outer
-        # exists() check (which sees the file) and before its read.
         lock = papers.sections_lock(ns, canonical)
         await lock.acquire()
 
         task = asyncio.create_task(convert_pdf(Path("/nonexistent.pdf"), ns, canonical))
-        # Let the task run up to the lock acquisition.
         await asyncio.sleep(0)
 
-        # Simulate the unsynchronised cascade delete, then release the lock.
         md_path.unlink()
         lock.release()
 
-        # Pre-fix this raised FileNotFoundError; post-fix it's a clean miss.
         result = await task
         assert "error" in result
         assert "PDF not found" in result["error"]
@@ -252,10 +183,11 @@ class TestConvertPdfSubprocessFailures:
     async def test_spawn_failure_returns_error_dict(
         self, isolated_cache, real_pdf, monkeypatch, mode
     ):
-        async def _spawn_fail(*args, **kwargs):
-            raise FileNotFoundError("converter: not found")
-
-        monkeypatch.setattr(asyncio, "create_subprocess_exec", _spawn_fail)
+        monkeypatch.setattr(
+            asyncio,
+            "create_subprocess_exec",
+            failing_spawn(FileNotFoundError("converter: not found")),
+        )
         result = await convert_pdf(real_pdf, "test", f"spawn-fail-{mode}", mode=mode)
         assert "error" in result
         assert "Could not start" in result["error"]
@@ -430,31 +362,16 @@ class TestConvertPdfTempDirCleanup:
     async def test_cleanup_on_spawn_failure(
         self, isolated_cache, real_pdf, extract_dir, monkeypatch
     ):
-        async def _spawn_fail(*args, **kwargs):
-            raise FileNotFoundError("bash: not found")
-
-        monkeypatch.setattr(asyncio, "create_subprocess_exec", _spawn_fail)
+        monkeypatch.setattr(
+            asyncio, "create_subprocess_exec", failing_spawn(FileNotFoundError("bash: not found"))
+        )
         result = await convert_pdf(real_pdf, "test", "tmp-spawn-fail")
         assert "error" in result
         assert not extract_dir.exists()
 
     @pytest.mark.asyncio
     async def test_cleanup_on_timeout(self, isolated_cache, real_pdf, extract_dir, monkeypatch):
-        class HangingProc:
-            pid = 525252
-            returncode = None
-
-            async def communicate(self):
-                await asyncio.sleep(3600)
-
-            async def wait(self):
-                self.returncode = -9
-                return -9
-
-        async def _fake_spawn(*args, **kwargs):
-            return HangingProc()
-
-        monkeypatch.setattr(asyncio, "create_subprocess_exec", _fake_spawn)
+        monkeypatch.setattr(asyncio, "create_subprocess_exec", spawning(hanging_proc(pid=525252)))
         monkeypatch.setattr("academic_tools_mcp.papers.convert.os.getpgid", lambda pid: pid)
         monkeypatch.setattr("academic_tools_mcp.papers.convert.os.killpg", lambda pgid, sig: None)
         monkeypatch.setattr(
@@ -511,23 +428,24 @@ class TestConvertPdfTempDirCleanup:
 class TestBuildConverterCommand:
     """Tests for the configurable PDF converter command builder."""
 
-    def test_default_is_mineru(self):
-        with env():
+    @pytest.mark.parametrize(
+        ("overrides", "expected"),
+        [
+            ({}, "mineru -p /a/b.pdf -o /tmp/out"),
+            ({"PDF_CONVERTER": "marker"}, "marker_single /a/b.pdf --output_dir /tmp/out"),
+            (
+                {"PDF_CONVERTER": "my-tool convert --src {input} --dst {output_dir}"},
+                "my-tool convert --src /a/b.pdf --dst /tmp/out",
+            ),
+        ],
+        ids=["default-mineru", "named-marker", "custom-template"],
+    )
+    def test_command_shapes(self, overrides, expected):
+        with env(**overrides):
             cmd = _build_converter_command(Path("/a/b.pdf"), Path("/tmp/out"))
-        # Paths with no shell-special chars shlex.quote to themselves (no quotes).
-        assert cmd == "mineru -p /a/b.pdf -o /tmp/out"
-
-    def test_named_marker_backend(self):
-        with env(PDF_CONVERTER="marker"):
-            cmd = _build_converter_command(Path("/a/b.pdf"), Path("/tmp/out"))
-        assert cmd == "marker_single /a/b.pdf --output_dir /tmp/out"
-
-    def test_custom_command_template(self):
-        # Custom templates use BARE placeholders (values arrive shell-quoted).
-        custom = "my-tool convert --src {input} --dst {output_dir}"
-        with env(PDF_CONVERTER=custom):
-            cmd = _build_converter_command(Path("/a/b.pdf"), Path("/tmp/out"))
-        assert cmd == "my-tool convert --src /a/b.pdf --dst /tmp/out"
+        assert cmd == expected
+        assert "source" not in cmd
+        assert "activate" not in cmd
 
     def test_venv_activation(self):
         with env(PDF_CONVERTER="mineru", PDF_CONVERTER_VENV="~/.venvs/mineru"):
@@ -536,16 +454,12 @@ class TestBuildConverterCommand:
         assert ".venvs/mineru/bin/activate" in cmd
         assert cmd.endswith("mineru -p /a/b.pdf -o /tmp/out")
 
-    def test_no_venv_by_default(self):
-        with env(PDF_CONVERTER="marker"):
-            cmd = _build_converter_command(Path("/a/b.pdf"), Path("/tmp/out"))
-        assert "source" not in cmd
-        assert "activate" not in cmd
-
 
 # ---------------------------------------------------------------------------
 # _resolve_convert_timeout / _resolve_fast_convert_timeout
 # ---------------------------------------------------------------------------
+
+_USE_DEFAULT = object()
 
 
 @pytest.mark.parametrize(
@@ -559,40 +473,28 @@ class TestBuildConverterCommand:
 class TestResolveConvertTimeout:
     """PDF_CONVERT_TIMEOUT and PDF_FAST_CONVERT_TIMEOUT parsing — bad input must never raise."""
 
-    def test_unset_uses_default(self, env_var, resolve, default):
-        with env(**{env_var: None}):
-            assert resolve() == default
-
-    def test_explicit_seconds(self, env_var, resolve, default):
-        with env(**{env_var: "600"}):
-            assert resolve() == 600.0
-
-    def test_float_seconds(self, env_var, resolve, default):
-        with env(**{env_var: "90.5"}):
-            assert resolve() == 90.5
-
-    def test_zero_disables(self, env_var, resolve, default):
-        with env(**{env_var: "0"}):
-            assert resolve() is None
-
-    def test_negative_disables(self, env_var, resolve, default):
-        with env(**{env_var: "-1"}):
-            assert resolve() is None
-
-    def test_word_disables(self, env_var, resolve, default):
-        for word in ("none", "off", "disabled", "NONE", "Off"):
-            with env(**{env_var: word}):
-                assert resolve() is None, word
-
-    def test_garbage_falls_back_to_default(self, env_var, resolve, default):
-        with env(**{env_var: "not-a-number"}):
-            assert resolve() == default
-
-    def test_non_finite_falls_back_to_default(self, env_var, resolve, default):
-        """``float("nan")`` is neither ``> 0`` nor ``<= 0``."""
-        for word in ("nan", "inf", "-inf"):
-            with env(**{env_var: word}):
-                assert resolve() == default, word
+    @pytest.mark.parametrize(
+        ("raw", "expected"),
+        [
+            (None, _USE_DEFAULT),
+            ("600", 600.0),
+            ("90.5", 90.5),
+            ("0", None),
+            ("-1", None),
+            ("none", None),
+            ("off", None),
+            ("disabled", None),
+            ("NONE", None),
+            ("Off", None),
+            ("not-a-number", _USE_DEFAULT),
+            ("nan", _USE_DEFAULT),
+            ("inf", _USE_DEFAULT),
+            ("-inf", _USE_DEFAULT),
+        ],
+    )
+    def test_parsing(self, env_var, resolve, default, raw, expected):
+        with env(**{env_var: raw}):
+            assert resolve() == (default if expected is _USE_DEFAULT else expected)
 
 
 # ---------------------------------------------------------------------------
@@ -605,24 +507,24 @@ class TestBuildFastConverterCommand:
     stdout and has no output-dir. {python} expands to the server interpreter.
     """
 
-    def test_default_is_pdftotext(self):
-        with env():
-            cmd = _build_fast_converter_command(Path("/a/b.pdf"))
-        assert cmd == "pdftotext -layout /a/b.pdf -"
-
-    def test_named_pymupdf_uses_server_interpreter(self):
-        import sys
-
-        with env(PDF_FAST_CONVERTER="pymupdf"):
-            cmd = _build_fast_converter_command(Path("/a/b.pdf"))
-        assert cmd == (f"{shlex.quote(sys.executable)} -m academic_tools_mcp.fast_extract /a/b.pdf")
-
-    def test_custom_command_template(self):
-        # Bare placeholder per the shell-quoted-substitution contract.
-        custom = "my-extractor --src {input}"
-        with env(PDF_FAST_CONVERTER=custom):
-            cmd = _build_fast_converter_command(Path("/a/b.pdf"))
-        assert cmd == "my-extractor --src /a/b.pdf"
+    @pytest.mark.parametrize(
+        ("overrides", "expected"),
+        [
+            ({}, "pdftotext -layout /a/b.pdf -"),
+            (
+                {"PDF_FAST_CONVERTER": "pymupdf"},
+                f"{shlex.quote(sys.executable)} -m academic_tools_mcp.fast_extract /a/b.pdf",
+            ),
+            (
+                {"PDF_FAST_CONVERTER": "my-extractor --src {input}"},
+                "my-extractor --src /a/b.pdf",
+            ),
+        ],
+        ids=["default-pdftotext", "named-pymupdf", "custom-template"],
+    )
+    def test_command_shapes(self, overrides, expected):
+        with env(**overrides):
+            assert _build_fast_converter_command(Path("/a/b.pdf")) == expected
 
 
 # ---------------------------------------------------------------------------
@@ -635,28 +537,21 @@ class TestConvertPdfFastMode:
     the global conversion lock and tags its output conversion_mode='fast'.
     """
 
-    @staticmethod
-    def _stdout_proc(text: bytes, returncode: int = 0, stderr: bytes = b""):
-        return fake_proc(returncode=returncode, stdout=text, stderr=stderr)
-
     @pytest.mark.asyncio
     async def test_fast_extraction_caches_markdown_and_sections(
         self, isolated_cache, real_pdf, monkeypatch
     ):
-        proc_cls = self._stdout_proc(b"## Intro\n\nHello from pdftotext.")
-
-        async def _fake_spawn(*args, **kwargs):
-            return proc_cls()
-
-        monkeypatch.setattr(asyncio, "create_subprocess_exec", _fake_spawn)
+        monkeypatch.setattr(
+            asyncio,
+            "create_subprocess_exec",
+            spawning(fake_proc(stdout=b"## Intro\n\nHello from pdftotext.")),
+        )
         result = await convert_pdf(real_pdf, "test", "fast-1", mode="fast")
 
         assert result["cached"] is False
         assert result["conversion_mode"] == "fast"
         assert result["sections"]
 
-        # Markdown landed in the cache and the section index carries the
-        # checksum plus the conversion_mode tag.
         md_path = stems.markdown_path("test", "fast-1")
         assert md_path.exists()
         cached = cache.get("test", "sections", stems.sections_key("fast-1"))
@@ -665,18 +560,14 @@ class TestConvertPdfFastMode:
 
     @pytest.mark.asyncio
     async def test_fast_mode_runs_outside_global_lock(self, isolated_cache, real_pdf, monkeypatch):
-        # Hold the global convert lock — a full conversion would get `busy`.
-        # Fast mode must succeed anyway because it never takes the lock.
-        monkeypatch.setattr(papers.convert, "_global_convert_lock", asyncio.Lock())
-        monkeypatch.setattr(papers.convert, "_current_conversion", None)
+        # Hold the global convert lock — fast mode must succeed anyway.
         await papers.convert._global_convert_lock.acquire()
         try:
-            proc_cls = self._stdout_proc(b"Plain extracted text.")
-
-            async def _fake_spawn(*args, **kwargs):
-                return proc_cls()
-
-            monkeypatch.setattr(asyncio, "create_subprocess_exec", _fake_spawn)
+            monkeypatch.setattr(
+                asyncio,
+                "create_subprocess_exec",
+                spawning(fake_proc(stdout=b"Plain extracted text.")),
+            )
             result = await convert_pdf(real_pdf, "test", "fast-nolock", mode="fast")
 
             assert result.get("busy") is not True
@@ -687,52 +578,24 @@ class TestConvertPdfFastMode:
 
     @pytest.mark.asyncio
     async def test_fast_mode_cached_markdown_skips_subprocess(
-        self, isolated_cache, real_pdf, monkeypatch
+        self, isolated_cache, real_pdf, no_spawn
     ):
-        # Seed the markdown cache, then assert the subprocess is never spawned.
-        md_path = stems.markdown_path("test", "fast-cached")
-        md_path.parent.mkdir(parents=True, exist_ok=True)
-        md_path.write_text("## Cached\n\nAlready converted.")
-
-        async def _fail(*args, **kwargs):
-            raise AssertionError("fast mode must not spawn when markdown is cached")
-
-        monkeypatch.setattr(asyncio, "create_subprocess_exec", _fail)
+        seed_markdown("test", "fast-cached", "## Cached\n\nAlready converted.")
         result = await convert_pdf(real_pdf, "test", "fast-cached", mode="fast")
         assert result["cached"] is True
         assert result["sections"]
 
     @pytest.mark.asyncio
     async def test_fast_convert_cached_preserves_full_conversion_mode(
-        self, isolated_cache, real_pdf, monkeypatch
+        self, isolated_cache, real_pdf, no_spawn
     ):
-        # _convert_fast's cached re-check fires when a racing writer creates
-        # the markdown after convert_pdf's top-level cache miss. In that window
-        # it must NOT relabel a previously FULL-converted paper as degraded
-        # "fast". Call _convert_fast directly to exercise exactly that branch.
+        # _convert_fast's cached re-check must NOT relabel a FULL-converted paper as "fast".
         ns, canonical = "test", "fast-preserve-full"
-        md_path = stems.markdown_path(ns, canonical)
-        md_path.parent.mkdir(parents=True, exist_ok=True)
-        md_path.write_text("## Intro\n\nFull-quality body.")
-        cache.put(
-            ns,
-            "sections",
-            stems.sections_key(canonical),
-            {
-                "sections": papers.parse_sections(md_path.read_text()),
-                "markdown_checksum": markdown_checksum(md_path),
-                "conversion_mode": "full",
-            },
-        )
+        md_path = seed_index(ns, canonical, "## Intro\n\nFull-quality body.", "full")
 
-        async def _fail(*args, **kwargs):
-            raise AssertionError("must not spawn when markdown is cached")
-
-        monkeypatch.setattr(asyncio, "create_subprocess_exec", _fail)
         result = await papers.convert._convert_fast(real_pdf, ns, canonical, md_path, 0.1)
         assert result["cached"] is True
         assert result["conversion_mode"] == "full"
-        # And the recorded mode in the sections cache stays "full".
         cached = cache.get(ns, "sections", stems.sections_key(canonical))
         assert cached["conversion_mode"] == "full"
 
@@ -743,7 +606,7 @@ class TestConvertPdfFastMode:
         monkeypatch.setattr(
             asyncio,
             "create_subprocess_exec",
-            spawning(self._stdout_proc(b"", returncode=2, stderr=b"pdftotext: boom")),
+            spawning(fake_proc(returncode=2, stderr=b"pdftotext: boom")),
         )
         result = await convert_pdf(real_pdf, "test", "fast-fail", mode="fast")
         assert "error" in result
@@ -760,13 +623,12 @@ class TestConvertPdfFastMode:
         monkeypatch.setattr(
             asyncio,
             "create_subprocess_exec",
-            spawning(self._stdout_proc(b"   \n\f\n  ", returncode=0)),
+            spawning(fake_proc(stdout=b"   \n\f\n  ")),
         )
         result = await convert_pdf(real_pdf, "test", "fast-empty", mode="fast")
         assert "error" in result
         assert "no text" in result["error"]
         assert result["conversion_mode"] == "fast"
-        # Nothing should have been cached.
         assert not stems.markdown_path("test", "fast-empty").exists()
 
 
@@ -776,45 +638,36 @@ class TestConvertPdfFastMode:
 
 
 class TestFinalizeMarkdown:
-    """``_finalize_markdown``'s two rewrites, previously asserted nowhere.
-
-    ``imports.import_markdown`` pins the *opposite* side (an operator's own file
-    is stored verbatim), which left the converter side — the one that runs on
-    every conversion — unguarded.
+    """``_finalize_markdown``'s two rewrites: stripping image paths while keeping
+    captions, and normalising trailing whitespace per line.
     """
 
-    def _finalize(self, raw):
+    @pytest.mark.parametrize(
+        ("raw", "expected"),
+        [
+            ("![Figure 1](images/fig1.png)\n", "![Figure 1]()\n"),
+            # Parenthesised image path (e.g. Elsevier PII DOI) must not leak `.png)` into body.
+            ("![Figure 1](images/10.1002_(sici)_fig1.png)\n", "![Figure 1]()\n"),
+            # Bracketed caption still loses its path.
+            ("![see [1] for detail](/tmp/x/f.png)\n", "![see [1] for detail]()\n"),
+            (
+                "See [the paper](https://example.org/a).\n",
+                "See [the paper](https://example.org/a).\n",
+            ),
+            ("## A   \n\nbody\t\n", "## A\n\nbody\n"),
+        ],
+        ids=[
+            "strip-image-path",
+            "parenthesised-image-path",
+            "bracketed-caption",
+            "ordinary-link-untouched",
+            "trailing-whitespace",
+        ],
+    )
+    def test_rewrites(self, raw, expected):
         md_path = stems.markdown_path("test", "finalize")
         papers.convert._finalize_markdown("test", "finalize", md_path, raw, "full")
-        return md_path.read_text(encoding="utf-8")
-
-    def test_image_paths_are_stripped_but_captions_kept(self):
-        out = self._finalize("![Figure 1](images/fig1.png)\n")
-        assert out == "![Figure 1]()\n"
-
-    def test_a_parenthesised_image_path_does_not_leak_into_the_body(self):
-        # A flat ``\([^)]*\)`` stops at the first ``)`` inside the path and
-        # leaves ``.png)`` behind as body text the agent reads as content.
-        # Converter leaf filenames derive from the PDF stem, and an Elsevier
-        # PII DOI carries parentheses.
-        raw = "![Figure 1](images/10.1002_(sici)_fig1.png)\n"
-        out = self._finalize(raw)
-        assert out == "![Figure 1]()\n"
-        assert ".png" not in out
-
-    def test_a_bracketed_caption_still_loses_its_path(self):
-        # A flat ``\[([^\]]*)\]`` skips this entirely, leaving a path into the
-        # deleted extraction dir in agent-visible markdown.
-        out = self._finalize("![see [1] for detail](/tmp/x/f.png)\n")
-        assert out == "![see [1] for detail]()\n"
-
-    def test_ordinary_links_are_untouched(self):
-        out = self._finalize("See [the paper](https://example.org/a).\n")
-        assert out == "See [the paper](https://example.org/a).\n"
-
-    def test_trailing_whitespace_is_normalised_per_line(self):
-        out = self._finalize("## A   \n\nbody\t\n")
-        assert out == "## A\n\nbody\n"
+        assert md_path.read_text(encoding="utf-8") == expected
 
 
 class TestDisabledTimeouts:
@@ -882,9 +735,7 @@ class TestErrorShape:
     ):
         # The MCP boundary types this Literal, so only a direct library caller
         # reaches here — and a typo must not start a 20-minute full conversion.
-        md_path = stems.markdown_path("test", "bad-mode")
-        md_path.parent.mkdir(parents=True, exist_ok=True)
-        md_path.write_text("## A\n\nbody\n", encoding="utf-8")
+        md_path = seed_markdown("test", "bad-mode", "## A\n\nbody\n")
 
         result = await convert_pdf(real_pdf, "test", "bad-mode", mode="fasst", force_refresh=True)
         assert "Unknown conversion mode" in result["error"]
@@ -1147,60 +998,63 @@ class TestEveryErrorNamesItsMode:
     the provenance of any markdown — nothing was produced.
     """
 
-    def _spawn_fail(self):
-        async def _f(*args, **kwargs):
-            raise FileNotFoundError("not installed")
-
-        return _f
-
     @pytest.mark.parametrize(
-        ("converter", "proc", "spawn_fails"),
+        ("mode", "env_var", "converter", "proc", "spawn_fails"),
         [
-            ("mytool {nope}", None, False),  # malformed template
-            ("mytool {input}", None, True),  # spawn failure
-            ("mytool {input}", {"returncode": 3, "stderr": b"boom"}, False),  # non-zero exit
-            ("mytool {input}", {"returncode": 0, "stdout": b"   "}, False),  # no text
+            ("fast", "PDF_FAST_CONVERTER", "mytool {nope}", None, False),
+            ("fast", "PDF_FAST_CONVERTER", "mytool {input}", None, True),
+            (
+                "fast",
+                "PDF_FAST_CONVERTER",
+                "mytool {input}",
+                {"returncode": 3, "stderr": b"boom"},
+                False,
+            ),
+            (
+                "fast",
+                "PDF_FAST_CONVERTER",
+                "mytool {input}",
+                {"returncode": 0, "stdout": b"   "},
+                False,
+            ),
+            ("full", "PDF_CONVERTER", "mytool {nope}", None, False),
+            ("full", "PDF_CONVERTER", "mytool {input}", None, True),
+            (
+                "full",
+                "PDF_CONVERTER",
+                "mytool {input} {output_dir}",
+                {"returncode": 3, "stderr": b"boom"},
+                False,
+            ),
+            ("full", "PDF_CONVERTER", "mytool {input} {output_dir}", {"returncode": 0}, False),
+        ],
+        ids=[
+            "fast-bad-template",
+            "fast-spawn-fail",
+            "fast-nonzero",
+            "fast-empty-text",
+            "full-bad-template",
+            "full-spawn-fail",
+            "full-nonzero",
+            "full-no-markdown",
         ],
     )
     @pytest.mark.asyncio
-    async def test_fast_errors_are_uniform(
-        self, isolated_cache, real_pdf, monkeypatch, converter, proc, spawn_fails
+    async def test_errors_are_uniform(
+        self, isolated_cache, real_pdf, monkeypatch, mode, env_var, converter, proc, spawn_fails
     ):
-        monkeypatch.setenv("PDF_FAST_CONVERTER", converter)
+        monkeypatch.setenv(env_var, converter)
         monkeypatch.setattr(
             asyncio,
             "create_subprocess_exec",
-            self._spawn_fail() if spawn_fails else spawning(fake_proc(**(proc or {}))),
+            failing_spawn(FileNotFoundError("not installed"))
+            if spawn_fails
+            else spawning(fake_proc(**(proc or {}))),
         )
-        result = await convert_pdf(real_pdf, "test", "uniform-fast", mode="fast")
+        result = await convert_pdf(real_pdf, "test", f"uniform-{mode}", mode=mode)
         assert "error" in result, result
         assert result["retryable"] is False
-        assert result["conversion_mode"] == "fast"
-        assert "pdf_size_mb" in result
-
-    @pytest.mark.parametrize(
-        ("converter", "proc", "spawn_fails"),
-        [
-            ("mytool {nope}", None, False),
-            ("mytool {input}", None, True),
-            ("mytool {input} {output_dir}", {"returncode": 3, "stderr": b"boom"}, False),
-            ("mytool {input} {output_dir}", {"returncode": 0}, False),  # no markdown
-        ],
-    )
-    @pytest.mark.asyncio
-    async def test_full_errors_are_uniform(
-        self, isolated_cache, real_pdf, monkeypatch, converter, proc, spawn_fails
-    ):
-        monkeypatch.setenv("PDF_CONVERTER", converter)
-        monkeypatch.setattr(
-            asyncio,
-            "create_subprocess_exec",
-            self._spawn_fail() if spawn_fails else spawning(fake_proc(**(proc or {}))),
-        )
-        result = await convert_pdf(real_pdf, "test", "uniform-full")
-        assert "error" in result, result
-        assert result["retryable"] is False
-        assert result["conversion_mode"] == "full"
+        assert result["conversion_mode"] == mode
         assert "pdf_size_mb" in result
 
 
@@ -1212,6 +1066,12 @@ _RENDERING = (
     '<article class="ltx_document"><h1 class="ltx_title ltx_title_document">T</h1>'
     '<section><h2 class="ltx_title ltx_title_section">1 Intro</h2><p>Body.</p></section>'
     "</article>"
+)
+
+_JATS = (
+    "<article><front><article-meta><title-group><article-title>T</article-title>"
+    "</title-group></article-meta></front><body><sec><title>1 Intro</title><p>Body.</p>"
+    "</sec></body></article>"
 )
 
 
@@ -1226,27 +1086,48 @@ def _fetching(*results):
     return fetch, calls
 
 
-class TestConvertHtml:
+class TestConvertMarkup:
+    @pytest.mark.parametrize(
+        ("ns", "canonical", "mode", "markup"),
+        [
+            ("arxiv", "2301.00001", "html", _RENDERING),
+            ("biorxiv", "10.1101/x", "jats", _JATS),
+        ],
+        ids=["html", "jats"],
+    )
     @pytest.mark.asyncio
-    async def test_a_rendering_is_stored_as_html_provenance(self):
-        fetch, _ = _fetching({"markup": _RENDERING})
+    async def test_rendering_is_stored_with_mode_provenance(self, ns, canonical, mode, markup):
+        fetch, _ = _fetching({"markup": markup})
 
-        result = await papers.convert_markup("arxiv", "2301.00001", fetch, mode="html")
+        result = await papers.convert_markup(ns, canonical, fetch, mode=mode)
 
-        assert result["conversion_mode"] == "html"
+        assert result["conversion_mode"] == mode
         assert result["cached"] is False
         assert result["sections_detected"] is True
         assert [s["title"] for s in result["sections"]] == ["1 Intro"]
-        md = stems.markdown_path("arxiv", "2301.00001").read_text(encoding="utf-8")
+        md = stems.markdown_path(ns, canonical).read_text(encoding="utf-8")
         assert md.startswith("# T\n\n## 1 Intro\n\nBody.")
-        assert papers.recorded_conversion_mode("arxiv", "2301.00001") == "html"
+        assert papers.recorded_conversion_mode(ns, canonical) == mode
+
+    @pytest.mark.parametrize(
+        ("ns", "canonical", "mode", "err_msg"),
+        [
+            ("arxiv", "2301.00001", "html", "arXiv server error (HTTP 503)."),
+            ("biorxiv", "10.1101/x", "jats", "bioRxiv HTTP 503"),
+        ],
+        ids=["html", "jats"],
+    )
+    @pytest.mark.asyncio
+    async def test_a_transient_failure_names_the_mode(self, ns, canonical, mode, err_msg):
+        fetch, _ = _fetching({"error": err_msg, "retryable": True})
+
+        result = await papers.convert_markup(ns, canonical, fetch, mode=mode)
+
+        assert result == {"error": err_msg, "retryable": True, "conversion_mode": mode}
 
     @pytest.mark.asyncio
     async def test_cached_markdown_never_fetches(self):
-        stems.markdown_path("arxiv", "2301.00001").parent.mkdir(parents=True, exist_ok=True)
-        store_markdown_and_index(
-            "arxiv", "2301.00001", stems.markdown_path("arxiv", "2301.00001"), "## A\n\nb\n", "full"
-        )
+        seed_index("arxiv", "2301.00001", "## A\n\nb\n", "full")
         fetch, calls = _fetching({"markup": _RENDERING})
 
         result = await papers.convert_markup("arxiv", "2301.00001", fetch, mode="html")
@@ -1280,9 +1161,7 @@ class TestConvertHtml:
     @pytest.mark.asyncio
     async def test_a_forced_refresh_that_fails_keeps_the_cached_markdown(self, failure):
         """Regression: a failed forced refresh deleted the markdown."""
-        md_path = stems.markdown_path("arxiv", "2301.00001")
-        md_path.parent.mkdir(parents=True, exist_ok=True)
-        store_markdown_and_index("arxiv", "2301.00001", md_path, "## A\n\nb\n", "imported")
+        md_path = seed_index("arxiv", "2301.00001", "## A\n\nb\n", "imported")
         fetch, _ = _fetching(failure)
 
         await papers.convert_markup("arxiv", "2301.00001", fetch, mode="html", force_refresh=True)
@@ -1297,67 +1176,27 @@ class TestConvertHtml:
         assert await papers.convert_markup("arxiv", "2301.00001", fetch, mode="html") is None
         assert not stems.markdown_path("arxiv", "2301.00001").exists()
 
+    @pytest.mark.parametrize(
+        ("ns", "canonical", "mode", "markup"),
+        [
+            ("arxiv", "2301.00001", "html", '<article class="ltx_document"></article>'),
+            ("arxiv", "2301.00001", "html", "   "),
+            (
+                "arxiv",
+                "2301.00001",
+                "html",
+                '<article class="ltx_document">' + "<span>" * 5000 + "x" + "</span>" * 5000,
+            ),
+            ("biorxiv", "10.1101/x", "jats", "<article><body>"),
+        ],
+        ids=["html-empty-article", "html-whitespace", "html-deep-nesting", "jats-malformed-xml"],
+    )
     @pytest.mark.asyncio
-    async def test_a_transient_failure_names_the_html_mode(self):
-        fetch, _ = _fetching({"error": "arXiv server error (HTTP 503).", "retryable": True})
+    async def test_unusable_markup_is_none_so_caller_falls_back(self, ns, canonical, mode, markup):
+        fetch, _ = _fetching({"markup": markup})
 
-        result = await papers.convert_markup("arxiv", "2301.00001", fetch, mode="html")
-
-        assert result == {
-            "error": "arXiv server error (HTTP 503).",
-            "retryable": True,
-            "conversion_mode": "html",
-        }
-
-    @pytest.mark.parametrize("html", ['<article class="ltx_document"></article>', "   "])
-    @pytest.mark.asyncio
-    async def test_a_rendering_with_no_text_is_none(self, html):
-        fetch, _ = _fetching({"markup": html})
-
-        assert await papers.convert_markup("arxiv", "2301.00001", fetch, mode="html") is None
-
-    @pytest.mark.asyncio
-    async def test_nesting_past_the_renderer_stack_is_none_not_a_raise(self):
-        deep = '<article class="ltx_document">' + "<span>" * 5000 + "x" + "</span>" * 5000
-        fetch, _ = _fetching({"markup": deep})
-
-        assert await papers.convert_markup("arxiv", "2301.00001", fetch, mode="html") is None
-
-
-_JATS = (
-    "<article><front><article-meta><title-group><article-title>T</article-title>"
-    "</title-group></article-meta></front><body><sec><title>1 Intro</title><p>Body.</p>"
-    "</sec></body></article>"
-)
-
-
-class TestConvertMarkupJats:
-    @pytest.mark.asyncio
-    async def test_jats_is_rendered_and_stored_as_jats_provenance(self):
-        fetch, _ = _fetching({"markup": _JATS})
-
-        result = await papers.convert_markup("biorxiv", "10.1101/x", fetch, mode="jats")
-
-        assert result["conversion_mode"] == "jats"
-        assert [s["title"] for s in result["sections"]] == ["1 Intro"]
-        md = stems.markdown_path("biorxiv", "10.1101/x").read_text(encoding="utf-8")
-        assert md.startswith("# T\n\n## 1 Intro\n\nBody.")
-        assert papers.recorded_conversion_mode("biorxiv", "10.1101/x") == "jats"
-
-    @pytest.mark.asyncio
-    async def test_a_transient_failure_names_the_jats_mode(self):
-        fetch, _ = _fetching({"error": "bioRxiv HTTP 503", "retryable": True})
-
-        result = await papers.convert_markup("biorxiv", "10.1101/x", fetch, mode="jats")
-
-        assert result == {"error": "bioRxiv HTTP 503", "retryable": True, "conversion_mode": "jats"}
-
-    @pytest.mark.asyncio
-    async def test_xml_that_does_not_parse_is_none_so_the_caller_falls_back(self):
-        fetch, _ = _fetching({"markup": "<article><body>"})
-
-        assert await papers.convert_markup("biorxiv", "10.1101/x", fetch, mode="jats") is None
-        assert not stems.markdown_path("biorxiv", "10.1101/x").exists()
+        assert await papers.convert_markup(ns, canonical, fetch, mode=mode) is None
+        assert not stems.markdown_path(ns, canonical).exists()
 
 
 class TestAConversionThatCannotStoreItsMarkdown:
@@ -1550,70 +1389,63 @@ class TestConverterTemplateErrors:
     """
 
     @pytest.mark.parametrize(
-        "template",
+        ("env_var", "template"),
         [
-            "mytool --in {input} --out {outputdir}",  # unknown placeholder
-            "mytool --in {0}",  # positional
-            "mytool --in {input",  # unbalanced brace
-            "mytool --in {input.nope}",  # attribute access -> AttributeError
-            "mytool --in {input[nope]}",  # subscript -> TypeError
-            "mytool --in {input:>99999999999999}",  # width spec -> MemoryError
+            ("PDF_CONVERTER", "mytool --in {input} --out {outputdir}"),  # unknown placeholder
+            ("PDF_CONVERTER", "mytool --in {0}"),  # positional
+            ("PDF_CONVERTER", "mytool --in {input"),  # unbalanced brace
+            ("PDF_CONVERTER", "mytool --in {input.nope}"),  # attribute access -> AttributeError
+            ("PDF_CONVERTER", "mytool --in {input[nope]}"),  # subscript -> TypeError
+            ("PDF_CONVERTER", "mytool --in {input:>99999999999999}"),  # width spec -> MemoryError
+            ("PDF_FAST_CONVERTER", "mytool {nope}"),
+            ("PDF_FAST_CONVERTER", "mytool {input"),
+            ("PDF_FAST_CONVERTER", "mytool {input.nope}"),
+            ("PDF_FAST_CONVERTER", "mytool {input[nope]}"),
         ],
     )
-    def test_full_builder_raises_named_error(self, monkeypatch, template, tmp_path):
-        monkeypatch.setenv("PDF_CONVERTER", template)
+    def test_builder_raises_named_error(self, monkeypatch, tmp_path, env_var, template):
+        monkeypatch.setenv(env_var, template)
         with pytest.raises(papers.convert.ConverterTemplateError) as exc:
-            papers.convert._build_converter_command(tmp_path / "x.pdf", tmp_path / "out")
-        assert "PDF_CONVERTER" in str(exc.value)
-
-    @pytest.mark.parametrize(
-        "template",
-        ["mytool {nope}", "mytool {input", "mytool {input.nope}", "mytool {input[nope]}"],
-    )
-    def test_fast_builder_raises_named_error(self, monkeypatch, template, tmp_path):
-        monkeypatch.setenv("PDF_FAST_CONVERTER", template)
-        with pytest.raises(papers.convert.ConverterTemplateError) as exc:
-            papers.convert._build_fast_converter_command(tmp_path / "x.pdf")
-        assert "PDF_FAST_CONVERTER" in str(exc.value)
+            if env_var == "PDF_CONVERTER":
+                _build_converter_command(tmp_path / "x.pdf", tmp_path / "out")
+            else:
+                _build_fast_converter_command(tmp_path / "x.pdf")
+        assert env_var in str(exc.value)
 
     def test_error_names_the_valid_placeholders(self, monkeypatch, tmp_path):
         monkeypatch.setenv("PDF_CONVERTER", "mytool {wrong}")
         with pytest.raises(papers.convert.ConverterTemplateError) as exc:
-            papers.convert._build_converter_command(tmp_path / "x.pdf", tmp_path / "out")
+            _build_converter_command(tmp_path / "x.pdf", tmp_path / "out")
         assert "{input}" in str(exc.value) and "{output_dir}" in str(exc.value)
 
-    def test_valid_templates_still_build(self, monkeypatch, tmp_path):
-        monkeypatch.setenv("PDF_CONVERTER", "mytool --in {input} --out {output_dir}")
-        cmd = papers.convert._build_converter_command(tmp_path / "x.pdf", tmp_path / "out")
-        assert "x.pdf" in cmd and "out" in cmd
+    @pytest.mark.parametrize(
+        ("template", "expected_substrings"),
+        [
+            ("mytool --in {input} --out {output_dir}", ("x.pdf", "out")),
+            ("mytool {{literal}} {input} {output_dir}", ("{literal}",)),
+        ],
+        ids=["valid", "literal-braces"],
+    )
+    def test_valid_templates_still_build(
+        self, monkeypatch, tmp_path, template, expected_substrings
+    ):
+        monkeypatch.setenv("PDF_CONVERTER", template)
+        cmd = _build_converter_command(tmp_path / "x.pdf", tmp_path / "out")
+        for sub in expected_substrings:
+            assert sub in cmd
 
-    def test_literal_braces_can_be_doubled(self, monkeypatch, tmp_path):
-        monkeypatch.setenv("PDF_CONVERTER", "mytool {{literal}} {input} {output_dir}")
-        cmd = papers.convert._build_converter_command(tmp_path / "x.pdf", tmp_path / "out")
-        assert "{literal}" in cmd
-
+    @pytest.mark.parametrize(
+        ("env_var", "mode"),
+        [("PDF_CONVERTER", "full"), ("PDF_FAST_CONVERTER", "fast")],
+        ids=["full", "fast"],
+    )
     @pytest.mark.asyncio
-    async def test_bad_fast_template_returns_error_contract(self, monkeypatch, tmp_path):
-        monkeypatch.setenv("PDF_FAST_CONVERTER", "mytool {nope}")
-        pdf = tmp_path / "p.pdf"
-        pdf.write_bytes(b"%PDF-1.4\n")
-
-        result = await papers.convert_pdf(pdf, "manual", "p", mode="fast")
-
+    async def test_bad_template_returns_error_contract(self, monkeypatch, real_pdf, env_var, mode):
+        monkeypatch.setenv(env_var, "mytool {nope}")
+        result = await papers.convert_pdf(real_pdf, "manual", "p", mode=mode)
         assert "error" in result
         assert result["retryable"] is False
-        assert "PDF_FAST_CONVERTER" in result["error"]
-
-    @pytest.mark.asyncio
-    async def test_bad_full_template_returns_error_contract(self, monkeypatch, tmp_path):
-        monkeypatch.setenv("PDF_CONVERTER", "mytool {nope}")
-        pdf = tmp_path / "p.pdf"
-        pdf.write_bytes(b"%PDF-1.4\n")
-
-        result = await papers.convert_pdf(pdf, "manual", "p")
-
-        assert "error" in result
-        assert result["retryable"] is False
+        assert env_var in result["error"]
 
 
 class TestCancellationKillsTheConverter:
@@ -1646,10 +1478,8 @@ class TestCancellationKillsTheConverter:
     )
     @pytest.mark.asyncio
     async def test_cancelling_a_conversion_kills_the_subprocess(
-        self, monkeypatch, tmp_path, env_var, mode
+        self, monkeypatch, real_pdf, env_var, mode
     ):
-        pdf = tmp_path / "p.pdf"
-        pdf.write_bytes(b"%PDF-1.4\n")
         monkeypatch.setenv(env_var, "sleep 60")
 
         started: list[object] = []
@@ -1662,7 +1492,7 @@ class TestCancellationKillsTheConverter:
 
         monkeypatch.setattr(asyncio, "create_subprocess_exec", spy)
 
-        task = asyncio.create_task(papers.convert_pdf(pdf, "manual", "p", mode=mode))
+        task = asyncio.create_task(papers.convert_pdf(real_pdf, "manual", "p", mode=mode))
         for _ in range(200):
             await asyncio.sleep(0.01)
             if started:

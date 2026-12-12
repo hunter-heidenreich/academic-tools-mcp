@@ -11,7 +11,7 @@ from typing import Any
 import pytest
 
 from academic_tools_mcp.providers import openalex, paperswithcode
-from academic_tools_mcp.tools import paperswithcode as catalog, paperswithcode as pwc_tools
+from academic_tools_mcp.tools import paperswithcode as pwc_tools
 from tests.helpers.provider_fakes import stub_async
 
 _RECORD: dict[str, Any] = {
@@ -83,34 +83,30 @@ def _patch_paper(monkeypatch, result):
 
 class TestGetPaperCode:
     @pytest.mark.asyncio
-    async def test_ranks_official_first_then_stars_and_truncates(self, monkeypatch):
-        _patch_paper(monkeypatch, _RECORD)
+    @pytest.mark.parametrize(
+        ("repo_count", "max_repos", "expected_urls", "expected_count", "expected_truncated"),
+        [
+            pytest.param(4, 3, ["u-official", "u-many", "u-few"], 4, True, id="ranked_and_capped"),
+            pytest.param(
+                595, 50, ["u-official", "u-many", "u-few", "u-none"], 595, True, id="upstream_more"
+            ),
+            pytest.param(
+                None, 50, ["u-official", "u-many", "u-few", "u-none"], 4, False, id="missing_total"
+            ),
+        ],
+    )
+    async def test_repository_ranking_and_truncation(
+        self, monkeypatch, repo_count, max_repos, expected_urls, expected_count, expected_truncated
+    ):
+        _patch_paper(monkeypatch, {**_RECORD, "repository_count": repo_count})
 
-        result = await pwc_tools.get_paper_code("arXiv:1706.03762v7", max_repositories=3)
+        result = await pwc_tools.get_paper_code("arXiv:1706.03762v7", max_repositories=max_repos)
 
-        assert [r["url"] for r in result["repositories"]] == ["u-official", "u-many", "u-few"]
-        assert result["repositories_truncated"] is True
-        assert result["repository_count"] == 4
+        assert [r["url"] for r in result["repositories"]] == expected_urls
+        assert result["repository_count"] == expected_count
+        assert result["repositories_truncated"] is expected_truncated
         assert result["arxiv_id"] == "1706.03762"
         assert result["pwc_url"] == "https://paperswithcode.co/paper/1706.03762"
-
-    @pytest.mark.asyncio
-    async def test_upstream_total_beyond_the_list_still_reads_truncated(self, monkeypatch):
-        _patch_paper(monkeypatch, {**_RECORD, "repository_count": 595})
-
-        result = await pwc_tools.get_paper_code("1706.03762", max_repositories=50)
-
-        assert len(result["repositories"]) == 4
-        assert result["repositories_truncated"] is True
-
-    @pytest.mark.asyncio
-    async def test_a_missing_total_falls_back_to_the_list(self, monkeypatch):
-        _patch_paper(monkeypatch, {**_RECORD, "repository_count": None})
-
-        result = await pwc_tools.get_paper_code("1706.03762", max_repositories=50)
-
-        assert result["repository_count"] == 4
-        assert result["repositories_truncated"] is False
 
     @pytest.mark.asyncio
     async def test_a_doi_gets_the_arxiv_suggestion(self, monkeypatch):
@@ -118,22 +114,6 @@ class TestGetPaperCode:
 
         assert result["not_found"] is True
         assert "get_paper_metadata" in result["suggestion"]
-
-    @pytest.mark.asyncio
-    async def test_an_uncatalogued_paper_points_at_search(self, monkeypatch):
-        _patch_paper(monkeypatch, {"error": "none", "not_found": True})
-
-        result = await pwc_tools.get_paper_code("2301.00001")
-
-        assert "search_paperswithcode" in result["suggestion"]
-
-    @pytest.mark.asyncio
-    async def test_a_rate_limit_says_stop_calling(self, monkeypatch):
-        _patch_paper(monkeypatch, {"error": "429", "retryable": True, "retry_after_seconds": 30})
-
-        result = await pwc_tools.get_paper_code("1706.03762")
-
-        assert "retry_after_seconds" in result["suggestion"]
 
 
 class TestGetPaperCatalog:
@@ -213,37 +193,36 @@ class TestPagedTools:
 
 
 class TestSuggestionsCoverEveryVerdict:
-    """`_suggest`'s four branches, two of which nothing reached.
-
-    The advice is the branch: a transient failure and a rejected request need
-    opposite actions, so one falling through to the other's wording is a real bug
-    that no assertion on `error` would catch.
-    """
+    """`_suggest`'s four branches produce tailored advice per error classification."""
 
     @pytest.mark.asyncio
-    async def test_a_transient_failure_without_a_retry_after_says_retry(self, monkeypatch):
-        _patch_paper(monkeypatch, {"error": "503", "retryable": True})
+    @pytest.mark.parametrize(
+        ("error_payload", "expected_in", "expected_not_in"),
+        [
+            ({"error": "none", "not_found": True}, "search_paperswithcode", None),
+            (
+                {"error": "429", "retryable": True, "retry_after_seconds": 30},
+                "retry_after_seconds",
+                None,
+            ),
+            ({"error": "503", "retryable": True}, "retry shortly", "retry_after_seconds"),
+            ({"error": "400 Bad Request"}, "rejected the request", None),
+        ],
+        ids=["not_found", "rate_limit", "transient_no_retry_after", "unclassified_refusal"],
+    )
+    async def test_error_suggestions(
+        self, monkeypatch, error_payload, expected_in, expected_not_in
+    ):
+        _patch_paper(monkeypatch, error_payload)
 
         result = await pwc_tools.get_paper_code("1706.03762")
 
-        assert "retry shortly" in result["suggestion"]
-        assert "retry_after_seconds" not in result["suggestion"]
-
-    @pytest.mark.asyncio
-    async def test_an_unclassified_refusal_blames_the_arguments(self, monkeypatch):
-        _patch_paper(monkeypatch, {"error": "400 Bad Request"})
-
-        result = await pwc_tools.get_paper_code("1706.03762")
-
-        assert "rejected the request" in result["suggestion"]
+        assert expected_in in result["suggestion"]
+        if expected_not_in is not None:
+            assert expected_not_in not in result["suggestion"]
 
     @pytest.mark.asyncio
     async def test_the_suggestion_survives_the_return_from_paper(self, monkeypatch):
-        """`_paper` used to drop `_suggest`'s return and rely on in-place mutation.
-
-        Every Papers with Code paper tool promises `{error, suggestion}`, so the three
-        are checked together: a pure `enrich_error` would empty all of them at once.
-        """
         _patch_paper(monkeypatch, {"error": "none", "not_found": True})
 
         for tool in (pwc_tools.get_paper_code, pwc_tools.get_paper_catalog):
@@ -251,56 +230,46 @@ class TestSuggestionsCoverEveryVerdict:
 
 
 class TestCatalogForceRefreshThreading:
-    """`force_refresh` reaches the paper record on every tool that reads one.
-
-    `get_paper_evaluations` used to hardcode `False`, so a caller busting the cache
-    still read `pwc_id` out of a stale record.
-    """
+    """`force_refresh` reaches every underlying provider call."""
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize("flag", [True, False])
-    async def test_paper_tools_thread_the_flag(self, monkeypatch, flag):
-        calls = _patch_paper(monkeypatch, _RECORD)
+    @pytest.mark.parametrize(
+        ("tool", "arg", "expected_providers"),
+        [
+            (pwc_tools.get_paper_code, "1706.03762", ("paper",)),
+            (pwc_tools.get_paper_catalog, "1706.03762", ("paper",)),
+            (pwc_tools.get_paper_evaluations, "1706.03762", ("paper", "evals")),
+            (pwc_tools.get_benchmark_leaderboard, "wmt14", ("leaderboard",)),
+        ],
+        ids=["code", "catalog", "evaluations", "leaderboard"],
+    )
+    async def test_force_refresh_threading(self, monkeypatch, flag, tool, arg, expected_providers):
+        recorded = {
+            "paper": _patch_paper(monkeypatch, _RECORD),
+            "evals": stub_async(
+                monkeypatch,
+                paperswithcode,
+                "get_paper_evaluations",
+                {"total_results": 1, "next_page": None, "evaluations": []},
+            ),
+            "leaderboard": stub_async(
+                monkeypatch,
+                paperswithcode,
+                "get_leaderboard",
+                {
+                    "benchmark": {"name": "WMT14"},
+                    "total_results": 1,
+                    "next_page": None,
+                    "evaluations": [],
+                },
+            ),
+        }
 
-        await pwc_tools.get_paper_code("1706.03762", force_refresh=flag)
-        await pwc_tools.get_paper_catalog("1706.03762", force_refresh=flag)
+        await tool(arg, force_refresh=flag)
 
-        assert [kw["force_refresh"] for _, kw in calls] == [flag, flag]
-
-    @pytest.mark.asyncio
-    @pytest.mark.parametrize("flag", [True, False])
-    async def test_evaluations_threads_it_to_both_calls(self, monkeypatch, flag):
-        paper_calls = _patch_paper(monkeypatch, _RECORD)
-        eval_calls = stub_async(
-            monkeypatch,
-            paperswithcode,
-            "get_paper_evaluations",
-            {"total_results": 1, "next_page": None, "evaluations": []},
-        )
-
-        await pwc_tools.get_paper_evaluations("1706.03762", force_refresh=flag)
-
-        assert [kw["force_refresh"] for _, kw in paper_calls] == [flag]
-        assert [kw["force_refresh"] for _, kw in eval_calls] == [flag]
-
-    @pytest.mark.asyncio
-    @pytest.mark.parametrize("flag", [True, False])
-    async def test_leaderboard_threads_the_flag(self, monkeypatch, flag):
-        calls = stub_async(
-            monkeypatch,
-            paperswithcode,
-            "get_leaderboard",
-            {
-                "benchmark": {"name": "WMT14"},
-                "total_results": 1,
-                "next_page": None,
-                "evaluations": [],
-            },
-        )
-
-        await pwc_tools.get_benchmark_leaderboard("wmt14", force_refresh=flag)
-
-        assert [kw["force_refresh"] for _, kw in calls] == [flag]
+        for key in expected_providers:
+            assert [kw["force_refresh"] for _, kw in recorded[key]] == [flag]
 
 
 class TestCatalogNonArxivResolution:
@@ -392,45 +361,51 @@ class TestCatalogNonArxivResolution:
         assert [kw["force_refresh"] for _, kw in oa_calls] == [False]
 
     @pytest.mark.asyncio
-    async def test_doi_without_arxiv_id_in_openalex_returns_not_arxiv_suggestion(self, monkeypatch):
-        stub_async(
-            monkeypatch,
-            openalex,
-            "get_work",
-            {"id": "https://openalex.org/W1", "doi": "https://doi.org/10.1038/nature12373"},
-        )
+    @pytest.mark.parametrize(
+        ("oa_attr", "oa_payload", "identifier", "expected_flag", "expected_in_suggestion"),
+        [
+            (
+                "get_work",
+                {"id": "https://openalex.org/W1", "doi": "https://doi.org/10.1038/nature12373"},
+                "10.1038/nature12373",
+                "not_found",
+                "get_paper_metadata",
+            ),
+            (
+                "get_work",
+                {"error": "503", "retryable": True},
+                "10.5555/3295222.3295349",
+                "retryable",
+                "get_paper_metadata",
+            ),
+            (
+                "resolve_pmid",
+                {"error": "503", "retryable": True},
+                "pmid:20079334",
+                "retryable",
+                "pubmed.ncbi.nlm.nih.gov",
+            ),
+        ],
+        ids=["doi_without_arxiv_id", "transient_openalex_error", "pmid_trade_error"],
+    )
+    async def test_non_arxiv_error_cases(
+        self, monkeypatch, oa_attr, oa_payload, identifier, expected_flag, expected_in_suggestion
+    ):
+        stub_async(monkeypatch, openalex, oa_attr, oa_payload)
 
-        result = await pwc_tools.get_paper_code("10.1038/nature12373")
+        result = await pwc_tools.get_paper_code(identifier)
 
-        assert result["not_found"] is True
-        assert "get_paper_metadata" in result["suggestion"]
-
-    @pytest.mark.asyncio
-    async def test_transient_openalex_error_forwards_retryable_with_suggestion(self, monkeypatch):
-        stub_async(monkeypatch, openalex, "get_work", {"error": "503", "retryable": True})
-
-        result = await pwc_tools.get_paper_code("10.5555/3295222.3295349")
-
-        assert result["retryable"] is True
-        assert "get_paper_metadata" in result["suggestion"]
-
-    @pytest.mark.asyncio
-    async def test_pmid_trade_error_returns_without_calling_pwc(self, monkeypatch):
-        stub_async(monkeypatch, openalex, "resolve_pmid", {"error": "503", "retryable": True})
-
-        result = await pwc_tools.get_paper_code("pmid:20079334")
-
-        assert result["retryable"] is True
-        assert "pubmed.ncbi.nlm.nih.gov" in result["suggestion"]
+        assert result[expected_flag] is True
+        assert expected_in_suggestion in result["suggestion"]
 
 
 _TOOLS = (
-    catalog.get_paper_code,
-    catalog.get_paper_catalog,
-    catalog.get_paper_evaluations,
-    catalog.get_pwc_task,
-    catalog.get_benchmark_leaderboard,
-    catalog.search_paperswithcode,
+    pwc_tools.get_paper_code,
+    pwc_tools.get_paper_catalog,
+    pwc_tools.get_paper_evaluations,
+    pwc_tools.get_pwc_task,
+    pwc_tools.get_benchmark_leaderboard,
+    pwc_tools.search_paperswithcode,
 )
 
 
@@ -451,14 +426,14 @@ def test_bounds_bind_to_the_provider_constants(tool):
             assert le == expected, name
             checked += 1
     # get_pwc_task and get_paper_catalog take no bounded parameter.
-    assert checked or tool in (catalog.get_pwc_task, catalog.get_paper_catalog)
+    assert checked or tool in (pwc_tools.get_pwc_task, pwc_tools.get_paper_catalog)
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("name", ["get_paper_code", "get_paper_catalog"])
 async def test_every_returned_key_is_named_in_the_docstring(monkeypatch, name):
     _patch_paper(monkeypatch, _RECORD)
-    tool = getattr(catalog, name)
+    tool = getattr(pwc_tools, name)
 
     result = await tool("1706.03762")
 
