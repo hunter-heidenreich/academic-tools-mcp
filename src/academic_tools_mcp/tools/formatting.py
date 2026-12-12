@@ -88,6 +88,17 @@ _ACL_KEYS = (
     "url",
     "pdf_url",
 )
+_OPENREVIEW_KEYS = (
+    "openreview_id",
+    "forum",
+    "title",
+    "venue",
+    "venueid",
+    "year",
+    "url",
+    "has_pdf",
+    "is_dblp",
+)
 
 
 def format_arxiv_metadata(paper: dict[str, Any], canonical_id: str | None) -> dict[str, Any]:
@@ -114,6 +125,11 @@ def format_biorxiv_metadata(paper: dict[str, Any], canonical_id: str | None) -> 
 def format_acl_metadata(paper: dict[str, Any], canonical_id: str | None) -> dict[str, Any]:
     """Shape an ACL Anthology record into the ``get_paper_metadata`` response envelope."""
     return {"_source": "acl_anthology", "_canonical_id": canonical_id, **_pick(paper, _ACL_KEYS)}
+
+
+def format_openreview_metadata(note: dict[str, Any], canonical_id: str | None) -> dict[str, Any]:
+    """Shape an OpenReview note into the ``get_paper_metadata`` response envelope."""
+    return {"_source": "openreview", "_canonical_id": canonical_id, **_pick(note, _OPENREVIEW_KEYS)}
 
 
 _UNIFIED_METADATA_NULLS: dict[str, None] = {
@@ -193,6 +209,7 @@ _METADATA_FORMATTERS: dict[PaperSource, Callable[[dict[str, Any], str | None], d
     "arxiv": format_arxiv_metadata,
     "biorxiv": format_biorxiv_metadata,
     "acl_anthology": format_acl_metadata,
+    "openreview": format_openreview_metadata,
     "openalex": format_openalex_metadata,
     "crossref": format_crossref_metadata,
 }
@@ -235,6 +252,17 @@ def authors_page(
         "page_institution_count": len(page_institutions),
         "page_institutions": page_institutions,
     }
+
+
+def format_openreview_authors(note: dict[str, Any], start: int, end: int) -> dict[str, Any]:
+    """Format one page of OpenReview authors, pairing display names with ``authorids``."""
+    names = str_list(note.get("authors"))
+    authorids = str_list(note.get("authorids"))
+    rows = [
+        {"name": name, "openreview_id": authorids[i] if i < len(authorids) else None}
+        for i, name in enumerate(names)
+    ]
+    return authors_page(rows, start, end)
 
 
 def format_crossref_authors(work: dict[str, Any], start: int, end: int) -> dict[str, Any]:

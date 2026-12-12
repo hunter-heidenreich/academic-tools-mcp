@@ -604,3 +604,27 @@ def generate_acl_bibtex(paper: dict[str, Any]) -> str:
 
     entry_type = "article" if is_journal else "inproceedings"
     return _render_entry(entry_type, key, fields)
+
+
+def generate_openreview_bibtex(note: dict[str, Any]) -> str:
+    """Return OpenReview's verbatim ``_bibtex`` entry, or synthesize a fallback if absent."""
+    raw = _str(note.get("bibtex")).strip()
+    if raw:
+        return raw
+
+    authors = str_list(note.get("authors"))
+    raw_year = as_int(note.get("year"))
+    year = str(raw_year) if raw_year is not None and raw_year > 0 else _year_from_date(note, "year")
+    key, fields, _ = _init_entry(
+        _str(note.get("title")),
+        authors,
+        year,
+        lambda name: name if isinstance(name, str) else "",
+    )
+    venue = _str(note.get("venue")).strip()
+    if venue:
+        _add_escaped(fields, "booktitle", venue)
+    _add_braced(fields, "year", year)
+    if url := _str(note.get("url")).strip():
+        _add_braced(fields, "url", _escaped_url(url))
+    return _render_entry("inproceedings" if venue else "misc", key, fields)

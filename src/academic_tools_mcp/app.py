@@ -64,7 +64,8 @@ mcp = FastMCP(
         "Academic paper research: OpenAlex, arXiv, bioRxiv/medRxiv, Crossref, "
         "OpenCitations, ACL Anthology, OpenReview, Wikipedia, Papers with Code.\n\n"
         "get_paper_metadata / _authors / _abstract / _bibtex take an arXiv ID, "
-        "an ACL Anthology ID (P16-1160, 2023.acl-long.1) or URL, any DOI, a "
+        "an ACL Anthology ID (P16-1160, 2023.acl-long.1) or URL, an OpenReview "
+        "ID (openreview:<id> or openreview.net/forum?id=<id>), any DOI, a "
         "PMID, a PMCID, or an OpenAlex work ID and route to the right provider; each "
         "response tags `_source`. "
         "A DOI the Anthology hosts answers from it. Both work everywhere a DOI does, "
@@ -159,7 +160,7 @@ DOI = Annotated[
 PAPER_ID = Annotated[
     str,
     Field(
-        description="Paper identifier: arXiv ID, bioRxiv/medRxiv DOI, ACL Anthology ID/URL, DOI, PMID, PMCID (PMC...), or OpenAlex work ID (W...). Pipeline tools also accept freeform import labels."
+        description="Paper identifier: arXiv ID, bioRxiv/medRxiv DOI, ACL Anthology ID/URL, OpenReview ID/URL (openreview:<id>), DOI, PMID, PMCID (PMC...), or OpenAlex work ID (W...). Pipeline tools also accept freeform import labels."
     ),
 ]
 
@@ -180,7 +181,9 @@ PAGE = Annotated[
 
 CACHE_SEARCH_NAMESPACE = Annotated[
     str | None,
-    Field(description="Optional cache namespace filter (arxiv, biorxiv, acl_anthology, manual)."),
+    Field(
+        description="Optional cache namespace filter (arxiv, biorxiv, acl_anthology, openreview, manual)."
+    ),
 ]
 
 

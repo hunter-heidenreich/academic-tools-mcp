@@ -27,9 +27,10 @@ from ..bibtex import (
     generate_bibtex,
     generate_biorxiv_bibtex,
     generate_crossref_bibtex,
+    generate_openreview_bibtex,
 )
 from ..net import http
-from ..providers import acl, arxiv, biorxiv, crossref, openalex
+from ..providers import acl, arxiv, biorxiv, crossref, openalex, openreview
 from ..util import doinorm
 from ..util.jsonshape import dict_list, unwrap_first
 from .formatting import (
@@ -42,6 +43,7 @@ from .formatting import (
     format_metadata_by_source,
     format_openalex_authors,
     format_openalex_via_preprint,
+    format_openreview_authors,
 )
 
 FALLBACK_CROSSREF = Annotated[
@@ -56,8 +58,9 @@ def _unknown_identifier_error(identifier: str) -> dict[str, Any]:
         "error": (
             f"Cannot resolve paper provider for identifier: {identifier!r}. "
             "Use an arXiv ID (e.g. 2301.00001), an ACL Anthology ID (e.g. P16-1160), "
+            "an OpenReview ID (e.g. openreview:sGpCzsfd1K), "
             "a DOI (e.g. 10.1038/...), or call search_arxiv / "
-            "search_crossref_by_title to find one."
+            "search_openreview / search_crossref_by_title to find one."
         ),
     }
 
@@ -66,6 +69,10 @@ _METADATA_HINT_BY_SOURCE: dict[routing.MetadataSource, str] = {
     "arxiv": "Check the arXiv ID format (e.g. 2301.00001) or use search_arxiv.",
     "biorxiv": "Check the DOI format (10.1101/...) or use search_crossref_by_title.",
     "acl_anthology": "Check the Anthology ID on aclanthology.org (e.g. P16-1160, 2023.acl-long.1).",
+    "openreview": (
+        "Check the OpenReview ID (openreview:<id> or openreview.net/forum?id=<id>), "
+        "verify OPENREVIEW_USERNAME/OPENREVIEW_PASSWORD, or use search_openreview."
+    ),
     "openalex": "Check the DOI format or use search_crossref_by_title to find the correct DOI.",
 }
 
@@ -73,6 +80,7 @@ _BIBTEX_GENERATORS: dict[PaperSource, Callable[[dict[str, Any]], str]] = {
     "arxiv": generate_arxiv_bibtex,
     "biorxiv": generate_biorxiv_bibtex,
     "acl_anthology": generate_acl_bibtex,
+    "openreview": generate_openreview_bibtex,
     "openalex": generate_bibtex,
     "crossref": lambda cr: generate_crossref_bibtex(cr, year=crossref.work_date(cr)[0]),
 }
@@ -94,6 +102,8 @@ async def _fetch_resolved(
         )
     elif source == "acl_anthology":
         obj = await acl.get_paper(routed, force_refresh=force_refresh)
+    elif source == "openreview":
+        obj = await openreview.get_note(routed, force_refresh=force_refresh)
     else:
         obj = await openalex.get_work(routed, force_refresh=force_refresh)
     return source, canonical_id, obj
@@ -506,7 +516,10 @@ async def get_papers_metadata(
         )
         if plan is not None:
             plan.pending.append((i, routed, ident))
-        elif source in ("biorxiv", "acl_anthology", "openalex") and canonical is not None:
+        elif (
+            source in ("biorxiv", "acl_anthology", "openreview", "openalex")
+            and canonical is not None
+        ):
             singleton_tasks.append(
                 asyncio.create_task(_singleton_one(i, source, canonical, routed, ident))
             )
@@ -582,6 +595,8 @@ async def get_paper_authors(
             page_slice = format_crossref_authors(obj, start, end)
         elif source == "openalex":
             page_slice = format_openalex_authors(obj, start, end)
+        elif source == "openreview":
+            page_slice = format_openreview_authors(obj, start, end)
         else:
             page_slice = authors_page(dict_list(obj.get("authors")), start, end)
         result = authors_envelope(source, canonical_id, page, page_size, end, page_slice)
@@ -620,7 +635,7 @@ async def get_paper_abstract(
             title = obj.get("title")
             if source == "arxiv":
                 abstract = obj.get("summary")
-            elif source in ("biorxiv", "acl_anthology"):
+            elif source in ("biorxiv", "acl_anthology", "openreview"):
                 abstract = obj.get("abstract")
             else:
                 abstract = openalex.reconstruct_abstract(obj.get("abstract_inverted_index")) or None
