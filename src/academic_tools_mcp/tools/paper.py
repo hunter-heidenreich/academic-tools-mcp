@@ -16,7 +16,6 @@ from ..app import (
     enrich_error,
     mcp,
     openalex_refresh_needed,
-    page_bounds,
     prebatch_openalex_trades,
     resolve_doi_identifier,
     resolve_paper_identifier,
@@ -37,15 +36,11 @@ from ..util import doinorm
 from ..util.jsonshape import dict_list, unwrap_first
 from .formatting import (
     PaperSource,
-    authors_envelope,
-    authors_page,
     format_author_profile,
-    format_crossref_authors,
+    format_authors_by_source,
     format_institution_profile,
     format_metadata_by_source,
-    format_openalex_authors,
     format_openalex_via_preprint,
-    format_openreview_authors,
 )
 
 FALLBACK_CROSSREF = Annotated[
@@ -258,16 +253,6 @@ def _flag_fallback(result: dict[str, Any], obj: dict[str, Any]) -> dict[str, Any
     return result
 
 
-def _provider_error(
-    obj: dict[str, Any], source: routing.MetadataSource, *, crossref_retryable: bool
-) -> dict[str, Any]:
-    """A provider error with its per-source hint, plus the fallback's own verdict."""
-    result = enrich_error(obj, _METADATA_HINT_BY_SOURCE[source])
-    if crossref_retryable:
-        result["crossref_fallback_retryable"] = True
-    return result
-
-
 async def _finish_paper_dispatch(
     source: routing.MetadataSource,
     canonical_id: str | None,
@@ -284,7 +269,10 @@ async def _finish_paper_dispatch(
     if cr is not None:
         return on_source("crossref", canonical_id, cr)
     if "error" in obj:
-        return _provider_error(obj, source, crossref_retryable=cr_retryable)
+        result = enrich_error(obj, _METADATA_HINT_BY_SOURCE[source])
+        if cr_retryable:
+            result["crossref_fallback_retryable"] = True
+        return result
     return _flag_fallback(on_source(source, canonical_id, obj), obj)
 
 
@@ -358,25 +346,6 @@ async def get_paper_metadata(
     )
 
 
-def _versions_envelope(
-    source: str,
-    canonical_id: str,
-    record: dict[str, Any],
-    *,
-    extra: dict[str, Any],
-) -> dict[str, Any]:
-    versions = dict_list(record.get("versions"))
-    return {
-        "_source": source,
-        "_canonical_id": canonical_id,
-        **extra,
-        "submitter": record.get("submitter"),
-        "license": record.get("license"),
-        "versions": versions,
-        "version_count": len(versions),
-    }
-
-
 @mcp.tool(annotations=READ_ONLY_NETWORK_ANNOTATIONS)
 async def get_paper_versions(
     identifier: Annotated[
@@ -417,7 +386,16 @@ async def get_paper_versions(
 
     if "error" in record:
         return enrich_error(record, _METADATA_HINT_BY_SOURCE[source])
-    return _versions_envelope(source, canonical_id, record, extra=extra)
+    versions = dict_list(record.get("versions"))
+    return {
+        "_source": source,
+        "_canonical_id": canonical_id,
+        **extra,
+        "submitter": record.get("submitter"),
+        "license": record.get("license"),
+        "versions": versions,
+        "version_count": len(versions),
+    }
 
 
 _REVIEW_TEXT_KEYS = ("summary", "strengths", "weaknesses", "questions")
@@ -560,10 +538,10 @@ async def get_papers_metadata(
     async def _fill_slot(
         slot: int,
         ident: str,
-        fetch: Callable[[], Awaitable[tuple[routing.MetadataSource, str, dict[str, Any]]]],
+        coro: Awaitable[tuple[routing.MetadataSource, str, dict[str, Any]]],
     ) -> None:
         async with singleton_sem:
-            final_source, final_canonical, obj = await fetch()
+            final_source, final_canonical, obj = await coro
         results[slot] = _format_batch_slot(final_source, final_canonical, obj, ident)
 
     prebatched_idents = await prebatch_openalex_trades(identifiers, force_refresh=force_refresh)
@@ -598,9 +576,7 @@ async def get_papers_metadata(
                     _fill_slot(
                         i,
                         ident,
-                        lambda s=source, c=canonical, r=routed, fr=sub_refresh: _fetch_resolved(  # type: ignore[misc]
-                            s, c, r, force_refresh=fr
-                        ),
+                        _fetch_resolved(source, canonical, routed, force_refresh=sub_refresh),
                     )
                 )
             )
@@ -633,11 +609,7 @@ async def get_papers_metadata(
 
             await asyncio.gather(
                 *(
-                    _fill_slot(
-                        slot,
-                        ident,
-                        lambda c=canonical, e=err: _run_fallback(c, e),  # type: ignore[misc]
-                    )
+                    _fill_slot(slot, ident, _run_fallback(canonical, err))
                     for slot, canonical, ident, err in fallback_slots
                 )
             )
@@ -670,30 +642,13 @@ async def get_paper_authors(
     ``openalex_id`` (chain into ``get_author``), ``position``, ``is_corresponding``,
     and ``institutions``; bioRxiv carries ``author_corresponding`` fields.
     """
-    start, end = page_bounds(page, page_size)
-
-    def _on_source(
-        source: PaperSource, canonical_id: str | None, obj: dict[str, Any]
-    ) -> dict[str, Any]:
-        if source == "crossref":
-            page_slice = format_crossref_authors(obj, start, end)
-        elif source == "openalex":
-            page_slice = format_openalex_authors(obj, start, end)
-        elif source == "openreview":
-            page_slice = format_openreview_authors(obj, start, end)
-        else:
-            page_slice = authors_page(dict_list(obj.get("authors")), start, end)
-        result = authors_envelope(source, canonical_id, page, page_size, end, page_slice)
-        if source == "biorxiv":
-            result["author_corresponding"] = obj.get("author_corresponding")
-            result["author_corresponding_institution"] = obj.get("author_corresponding_institution")
-        return result
-
     return await _dispatch_paper_tool(
         identifier,
         force_refresh=force_refresh,
         fallback_crossref=fallback_crossref,
-        on_source=_on_source,
+        on_source=lambda source, cid, obj: format_authors_by_source(
+            source, obj, cid, page, page_size
+        ),
     )
 
 

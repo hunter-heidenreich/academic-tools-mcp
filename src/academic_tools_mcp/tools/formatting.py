@@ -4,7 +4,7 @@ from collections.abc import Callable
 from typing import Any, Literal
 
 from .. import routing
-from ..app import openalex_arxiv_id, page_meta
+from ..app import openalex_arxiv_id, page_bounds, page_meta
 from ..providers import arxiv, crossref, openalex
 from ..util import doinorm
 from ..util.jsonshape import as_dict, as_int, dict_list, non_empty_str, str_list, unwrap_first
@@ -331,23 +331,33 @@ def format_openalex_authors(work: dict[str, Any], start: int, end: int) -> dict[
     return authors_page(dict_list(work.get("authorships")), start, end, build=build)
 
 
-def authors_envelope(
-    source: str,
+def format_authors_by_source(
+    source: PaperSource,
+    obj: dict[str, Any],
     canonical_id: str | None,
     page: int,
     page_size: int,
-    end: int,
-    page_slice: dict[str, Any],
 ) -> dict[str, Any]:
-    """Wrap a sliced author page in the shared paginated response envelope."""
-    return {
+    """Dispatch author paging and wrap in the shared paginated response envelope."""
+    start, end = page_bounds(page, page_size)
+    if source == "crossref":
+        page_slice = format_crossref_authors(obj, start, end)
+    elif source == "openalex":
+        page_slice = format_openalex_authors(obj, start, end)
+    elif source == "openreview":
+        page_slice = format_openreview_authors(obj, start, end)
+    else:
+        page_slice = authors_page(dict_list(obj.get("authors")), start, end)
+    result: dict[str, Any] = {
         "_source": source,
         "_canonical_id": canonical_id,
-        **page_meta(
-            page, page_size, page_slice["author_count"], has_more=end < page_slice["author_count"]
-        ),
+        **page_meta(page, page_size, page_slice["author_count"]),
         **page_slice,
     }
+    if source == "biorxiv":
+        result["author_corresponding"] = obj.get("author_corresponding")
+        result["author_corresponding_institution"] = obj.get("author_corresponding_institution")
+    return result
 
 
 def _openalex_entity_base(entity: dict[str, Any]) -> dict[str, Any]:

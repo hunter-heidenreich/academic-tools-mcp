@@ -4,7 +4,7 @@ from typing import Any
 
 from .app import READ_ONLY_LOCAL_ANNOTATIONS, mcp
 from .net import stats
-from .tools import (  # noqa: F401 — side-effect import registers @mcp.tool handlers
+from .tools import (
     graph,
     paper,
     paperswithcode,
@@ -14,59 +14,24 @@ from .tools import (  # noqa: F401 — side-effect import registers @mcp.tool ha
 )
 from .util import config
 
+_TOOL_MODULES = {
+    "paper": paper,
+    "pipeline": pipeline,
+    "graph": graph,
+    "search": search,
+    "wikipedia": wikipedia,
+    "paperswithcode": paperswithcode,
+}
+
 # Tool groups operators can disable at startup via DISABLED_TOOL_GROUPS.
 TOOL_GROUPS: dict[str, tuple[str, ...]] = {
-    "paper": (
-        "get_paper_metadata",
-        "get_papers_metadata",
-        "get_paper_authors",
-        "get_paper_abstract",
-        "get_paper_bibtex",
-        "get_paper_versions",
-        "get_paper_reviews",
-        "get_author",
-        "get_institution",
-        "get_paper_updates",
-    ),
-    "pipeline": (
-        "download_pdf",
-        "convert_paper",
-        "get_paper_sections",
-        "get_paper_section",
-        "get_paper_markdown",
-        "get_paper_links",
-        "get_paper_page_text",
-        "render_paper_page",
-        "import_paper",
-        "list_cached_papers",
-    ),
-    "graph": (
-        "get_paper_references_count",
-        "get_paper_references",
-        "get_paper_citations_count",
-        "get_paper_citations",
-    ),
-    "search": (
-        "search_arxiv",
-        "search_crossref_by_title",
-        "search_openreview",
-        "search_pmlr",
-        "search_neurips",
-        "search_openalex",
-        "search_authors",
-        "autocomplete_openalex",
-        "find_in_paper",
-        "search_cached_papers",
-    ),
-    "wikipedia": ("search_wikipedia", "get_wikipedia_summary"),
-    "paperswithcode": (
-        "get_paper_code",
-        "get_paper_catalog",
-        "get_paper_evaluations",
-        "get_pwc_task",
-        "get_benchmark_leaderboard",
-        "search_paperswithcode",
-    ),
+    group: tuple(
+        meta.name or name
+        for name, obj in vars(mod).items()
+        if (meta := getattr(obj, "__fastmcp__", None)) is not None
+        and getattr(meta, "type", None) == "tool"
+    )
+    for group, mod in _TOOL_MODULES.items()
 }
 
 
