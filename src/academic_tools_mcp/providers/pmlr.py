@@ -193,12 +193,17 @@ async def _get_volume_papers(volume: str, *, force_refresh: bool = False) -> dic
 def _match_volumes(
     catalog: list[dict[str, Any]], *, venue: str | None, year: int | None
 ) -> list[dict[str, Any]]:
-    needle = VENUE_ALIASES.get(venue.strip().lower(), venue.strip().lower()) if venue else None
+    needles: tuple[str, ...] = ()
+    if venue:
+        raw = venue.strip().lower()
+        alias = VENUE_ALIASES.get(raw)
+        needles = (raw, alias) if alias else (raw,)
     matched = []
     for vol in catalog:
         if year is not None and vol.get("year") != year:
             continue
-        if needle is not None and needle not in str(vol.get("title", "")).lower():
+        title_low = str(vol.get("title", "")).lower()
+        if needles and not any(n in title_low for n in needles):
             continue
         matched.append(vol)
     return matched
