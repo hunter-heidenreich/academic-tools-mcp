@@ -297,22 +297,18 @@ def _finalize_markdown(
     return stored
 
 
-async def _cached_response_locked(
-    namespace: str, canonical: str, md_path: Path
-) -> dict[str, Any] | None:
-    """Re-parse and wrap cached markdown while holding ``sections_lock``, else ``None``."""
-    payload = await reparse_sections_locked(namespace, canonical, md_path)
-    return _cached_response(md_path, payload) if payload is not None else None
-
-
 async def _cached_response_or_none(
-    namespace: str, canonical: str, md_path: Path
+    namespace: str, canonical: str, md_path: Path, *, locked: bool = False
 ) -> dict[str, Any] | None:
     """Return the cached conversion response (re-parsing if stale), or ``None`` to convert."""
+    if locked:
+        payload = await reparse_sections_locked(namespace, canonical, md_path)
+        return _cached_response(md_path, payload) if payload is not None else None
     if not md_path.exists():
         return None
     async with sections_lock(namespace, canonical):
-        return await _cached_response_locked(namespace, canonical, md_path)
+        payload = await reparse_sections_locked(namespace, canonical, md_path)
+        return _cached_response(md_path, payload) if payload is not None else None
 
 
 # A PDF conversion backend, by the provenance it is stored under.
@@ -366,7 +362,9 @@ async def convert_markup(
         if force_refresh:
             drop_derived(namespace, canonical)
         # A racing caller may have written the markdown since the outer check.
-        elif (cached := await _cached_response_locked(namespace, canonical, md_path)) is not None:
+        elif (
+            cached := await _cached_response_or_none(namespace, canonical, md_path, locked=True)
+        ) is not None:
             return cached
         return await asyncio.to_thread(
             _finalize_markdown, namespace, canonical, md_path, markdown, mode
@@ -392,7 +390,9 @@ async def _convert_fast(
     """Lightweight text extraction outside the global lock (serialized per paper via ``sections_lock``)."""
     async with sections_lock(namespace, canonical):
         # A racing caller may have written the markdown since the outer check.
-        if (cached := await _cached_response_locked(namespace, canonical, md_path)) is not None:
+        if (
+            cached := await _cached_response_or_none(namespace, canonical, md_path, locked=True)
+        ) is not None:
             return cached
 
         failed = _failed_meta("fast", pdf_size_mb)

@@ -39,7 +39,9 @@ def recorded_conversion_mode(namespace: str, canonical: str) -> str | None:
 
     Caller must hold :func:`sections_lock`.
     """
-    return sections_summary(namespace, sections_key(canonical))[1]
+    entry = cache.get(namespace, "sections", sections_key(canonical), count=False)
+    raw = entry.get("conversion_mode") if entry is not None else None
+    return raw if isinstance(raw, str) else None
 
 
 def recorded_canonical_id(namespace: str, stem: str) -> str | None:

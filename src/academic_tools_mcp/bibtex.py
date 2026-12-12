@@ -1,5 +1,6 @@
 """BibTeX rendering: citation keys, name formatting and LaTeX escaping."""
 
+import calendar
 import re
 from collections.abc import Callable
 from typing import Any
@@ -274,14 +275,15 @@ def _add_venue(
     institution: str = "",
 ) -> None:
     """Append the venue field matching ``entry_type`` (journal / booktitle / school / institution)."""
-    if entry_type == "article":
-        _add_escaped(fields, "journal", venue)
-    elif entry_type in ("inproceedings", "incollection"):
-        _add_escaped(fields, "booktitle", venue)
-    elif entry_type == "phdthesis":
-        _add_escaped(fields, "school", school)
-    elif entry_type == "techreport":
-        _add_escaped(fields, "institution", institution or venue)
+    mapping = {
+        "article": ("journal", venue),
+        "inproceedings": ("booktitle", venue),
+        "incollection": ("booktitle", venue),
+        "phdthesis": ("school", school),
+        "techreport": ("institution", institution or venue),
+    }
+    if target := mapping.get(entry_type):
+        _add_escaped(fields, target[0], target[1])
 
 
 def _add_arxiv_eprint(fields: list[tuple[str, str]], eprint: str) -> None:
@@ -523,23 +525,7 @@ def generate_crossref_bibtex(work: dict[str, Any], *, year: Any = None) -> str:
 
 
 # Emitted bare, so a style can localise them.
-_MONTH_MACROS = {
-    m: m[:3]
-    for m in [
-        "january",
-        "february",
-        "march",
-        "april",
-        "may",
-        "june",
-        "july",
-        "august",
-        "september",
-        "october",
-        "november",
-        "december",
-    ]
-}
+_MONTH_MACROS = {m.lower(): m[:3].lower() for m in calendar.month_name[1:]}
 
 # "Computational Linguistics, Volume 49, Issue 1" → the journal precedes the volume.
 _JOURNAL_FROM_BOOKTITLE_RE = re.compile(r"^(.*?),\s*Volume\b")
@@ -608,10 +594,7 @@ def _render_proceedings_bibtex(
     if raw:
         return raw
 
-    raw_year = as_int(paper.get("year"))
-    year = (
-        str(raw_year) if raw_year is not None and raw_year > 0 else _year_from_date(paper, "year")
-    )
+    year = _key_year(paper.get("year")) or _year_from_date(paper, "year")
 
     key, fields, _ = _init_entry(
         _str(paper.get("title")),
