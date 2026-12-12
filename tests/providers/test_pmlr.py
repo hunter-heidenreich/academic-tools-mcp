@@ -47,7 +47,7 @@ _VOLUME_HTML = """<html><body>
 </body></html>"""
 
 _CATALOG_HTML = """<html><body><ul>
-<li><a href="v235">Volume 235</a> Proceedings of the 41st International Conference on Machine Learning, 2024</li>
+<li><a href="v235"><b>Volume 235</b></a> Proceedings of ICML 2024</li>
 <li><a href="v238">Volume 238</a> Proceedings of The 27th International Conference on Artificial Intelligence and Statistics, 2024</li>
 </ul></body></html>"""
 
