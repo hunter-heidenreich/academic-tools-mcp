@@ -15,26 +15,28 @@ grouped by milestone rather than per commit.
 
 ## [Unreleased]
 
+## [2026.12.12.post1] — 2026-12-12
+
 ### Added
 
 - **NeurIPS proceedings provider (`proceedings.neurips.cc`).** Added
   `providers/neurips.py` and `providers/neurips_parse.py` covering NeurIPS 1987–present
   with zero auth: `search_neurips` (30-day cached annual index), `neurips:<year>/<hash>`
   routing across all five unified paper tools (including verbatim `-Bibtex.bib`), and
-  `download_pdf("neurips:...")`.
+  `download_pdf("neurips:...")` ([#278]).
 
 - **PMLR proceedings provider (`proceedings.mlr.press`).** Added `providers/pmlr.py`
   and `providers/pmlr_parse.py` covering ICML, AISTATS, COLT, CoRL, and CHIL with
   zero auth: `search_pmlr` (volume search by `volume` or `venue` + `year`, 30-day
   volume cache), `pmlr:v<N>/<slug>` routing across all five unified paper tools
-  (including verbatim `@InProceedings` BibTeX), and `download_pdf("pmlr:...")`.
+  (including verbatim `@InProceedings` BibTeX), and `download_pdf("pmlr:...")` ([#277], [#279]).
 
 - **Local PDF inspection tools (`get_paper_links`, `get_paper_page_text`, `render_paper_page`).**
   Added `papers/pdf_inspect.py` and three read-only local pipeline tools over cached PDFs:
   `get_paper_links` extracts deduplicated `/URI` link annotations + page-1 plain-text URLs
   (filtering DOI/arXiv citation links by default), `get_paper_page_text` returns
   layout-preserved text for a page slice (max 10 pages, with `pdftotext -layout` fallback),
-  and `render_paper_page` returns a PNG image for visual table/figure verification.
+  and `render_paper_page` returns a PNG image for visual table/figure verification ([#276]).
 
 ### Changed
 
@@ -46,7 +48,7 @@ grouped by milestone rather than per commit.
   - arXiv LaTeXML HTML conversion (`papers/latexml.py`) now preserves external
     `http(s)://` `<a href>` link targets as Markdown `[text](url)`.
   - OpenAlex `get_work` automatically toggles `/v1` on definitive 404 for legacy
-    `10.26434/chemrxiv.*` DOIs.
+    `10.26434/chemrxiv.*` DOIs ([#280]).
 
 ## [2026.12.12] — 2026-12-12
 
@@ -2515,6 +2517,7 @@ say which.
 - Configurable external PDF converter, env-based API configuration
   (mailto / keys), MIT license, and a public-facing README.
 
+[2026.12.12.post1]: https://github.com/hunter-heidenreich/academic-tools-mcp/compare/v2026.12.12...v2026.12.12.post1
 [2026.12.12]: https://github.com/hunter-heidenreich/academic-tools-mcp/compare/v2026.12.06...v2026.12.12
 [2026.12.06]: https://github.com/hunter-heidenreich/academic-tools-mcp/compare/v2026.11.21...v2026.12.06
 [2026.11.21]: https://github.com/hunter-heidenreich/academic-tools-mcp/compare/v2026.11.15...v2026.11.21
@@ -2721,4 +2724,9 @@ say which.
 [#272]: https://github.com/hunter-heidenreich/academic-tools-mcp/pull/272
 [#273]: https://github.com/hunter-heidenreich/academic-tools-mcp/pull/273
 [#274]: https://github.com/hunter-heidenreich/academic-tools-mcp/pull/274
+[#276]: https://github.com/hunter-heidenreich/academic-tools-mcp/pull/276
+[#277]: https://github.com/hunter-heidenreich/academic-tools-mcp/pull/277
+[#278]: https://github.com/hunter-heidenreich/academic-tools-mcp/pull/278
+[#279]: https://github.com/hunter-heidenreich/academic-tools-mcp/pull/279
+[#280]: https://github.com/hunter-heidenreich/academic-tools-mcp/pull/280
 [#71]: https://github.com/hunter-heidenreich/academic-tools-mcp/issues/71
