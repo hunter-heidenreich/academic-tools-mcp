@@ -12,7 +12,7 @@ from ..download import streaming
 from ..net import clients, http
 from ..net.throttle import SubGap, Throttle
 from ..store import cache, singleflight, stems
-from ..util import doinorm, jsonshape, useragent
+from ..util import doinorm, jsonshape, textnorm, useragent
 from . import fetch
 
 NAMESPACE = "biorxiv"
@@ -117,14 +117,7 @@ def _parse_authors(author_str: Any) -> list[dict[str, str]]:
         part = raw_part.strip()
         if not part:
             continue
-        # "Last, First M." -> {"name": "First M. Last"}
-        if "," in part:
-            last, _, first = part.partition(",")
-            last, first = last.strip(), first.strip()
-            name = f"{first} {last}".strip() if first else last
-        else:
-            name = part
-        authors.append({"name": name})
+        authors.append({"name": textnorm.flip_author_name(part)})
     return authors
 
 

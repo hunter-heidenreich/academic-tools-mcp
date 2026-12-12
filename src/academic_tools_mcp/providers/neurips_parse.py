@@ -2,12 +2,12 @@
 
 from __future__ import annotations
 
-import html
 import re
 from typing import Any
 from urllib.parse import urlsplit
 
 from ..util import textnorm
+from . import proceedings
 
 BASE_URL = "https://proceedings.neurips.cc"
 YEAR_INDEX_URL = "https://proceedings.neurips.cc/paper_files/paper/{year}"
@@ -35,15 +35,10 @@ _NEURIPS_HOSTS = frozenset(
     }
 )
 
-_META_RE = re.compile(
-    r'<meta\s+name="(citation_[^"]+)"\s+content="([^"]*)"',
-    re.IGNORECASE,
-)
 _ABSTRACT_RE = re.compile(
     r'(?:<p\s+class="paper-abstract"[^>]*>|<h4>\s*Abstract\s*</h4>)\s*(.*?)(?:</section>|</div>|<h[234]\b)',
     re.IGNORECASE | re.DOTALL,
 )
-_TAG_RE = re.compile(r"<[^>]+>")
 
 _LI_RE = re.compile(r"<li[^>]*>(.*?)</li>", re.IGNORECASE | re.DOTALL)
 _ITEM_LINK_RE = re.compile(
@@ -54,16 +49,7 @@ _AUTHORS_RE = re.compile(
     r'(?:<span\s+class="paper-authors"[^>]*>|<i>)(.*?)(?:</span>|</i>)',
     re.IGNORECASE | re.DOTALL,
 )
-_NON_ALNUM_RE = re.compile(r"[^a-z0-9]+")
-
-
-def _clean_html(raw: str) -> str:
-    return " ".join(html.unescape(_TAG_RE.sub(" ", raw)).split())
-
-
-def norm_match_text(text: str) -> str:
-    """Fold diacritics, lowercase, and collapse non-alphanumerics for fuzzy local search."""
-    return _NON_ALNUM_RE.sub(" ", textnorm.fold(text).lower()).strip()
+norm_match_text = textnorm.fold_alnum
 
 
 def extract_neurips_id(identifier: str) -> str | None:
@@ -97,15 +83,6 @@ def canonical_key(identifier: str) -> str:
     return extracted if extracted is not None else identifier.strip().lower()
 
 
-def _format_author_name(raw: str) -> str:
-    """Flip ``'Last, First'`` citation_author strings to ``'First Last'`` when unambiguous."""
-    if "," in raw:
-        last, first = raw.split(",", 1)
-        if first.strip() and last.strip():
-            return f"{first.strip()} {last.strip()}"
-    return raw.strip()
-
-
 def parse_paper_page(
     page_html: str,
     canonical: str,
@@ -114,32 +91,24 @@ def parse_paper_page(
     bibtex: str | None = None,
 ) -> dict[str, Any] | None:
     """Parse a NeurIPS abstract page into a structured record, or ``None`` if not a paper page."""
-    metas: dict[str, list[str]] = {}
-    for match in _META_RE.finditer(page_html):
-        key = match.group(1).lower()
-        val = html.unescape(match.group(2)).strip()
-        if val:
-            metas.setdefault(key, []).append(val)
-
-    title = metas.get("citation_title", [None])[0]
+    metas = proceedings.parse_citation_metas(page_html)
+    title = proceedings.first_meta(metas, "citation_title")
     if not title:
         return None
 
     year_str, paper_hash = canonical.split("/", 1)
-    authors = [_format_author_name(a) for a in metas.get("citation_author", [])]
-    first_page = metas.get("citation_firstpage", [None])[0]
-    last_page = metas.get("citation_lastpage", [None])[0]
-    pages = f"{first_page}-{last_page}" if first_page and last_page else first_page
+    authors = [textnorm.flip_author_name(a) for a in metas.get("citation_author", [])]
+    pages = proceedings.page_range(metas)
 
     abstract: str | None = None
     if ab_match := _ABSTRACT_RE.search(page_html):
-        cleaned = _clean_html(ab_match.group(1))
+        cleaned = textnorm.strip_markup(ab_match.group(1))
         abstract = cleaned or None
 
-    pdf_url = metas.get("citation_pdf_url", [None])[0] or DEFAULT_PDF_URL.format(
+    pdf_url = proceedings.first_meta(metas, "citation_pdf_url") or DEFAULT_PDF_URL.format(
         year=year_str, hash=paper_hash
     )
-    venue = metas.get("citation_journal_title", [None])[0] or (
+    venue = proceedings.first_meta(metas, "citation_journal_title") or (
         "Advances in Neural Information Processing Systems"
     )
 
@@ -149,10 +118,10 @@ def parse_paper_page(
         "authors": [{"name": a} for a in authors],
         "abstract": abstract,
         "venue": venue,
-        "volume": metas.get("citation_volume", [None])[0],
+        "volume": proceedings.first_meta(metas, "citation_volume"),
         "year": int(year_str),
-        "publication_date": metas.get("citation_publication_date", [None])[0],
-        "doi": metas.get("citation_doi", [None])[0],
+        "publication_date": proceedings.first_meta(metas, "citation_publication_date"),
+        "doi": proceedings.first_meta(metas, "citation_doi"),
         "pages": pages,
         "url": page_url,
         "pdf_url": pdf_url,
@@ -174,10 +143,14 @@ def parse_year_index(page_html: str) -> list[dict[str, Any]]:
         if neurips_id in seen:
             continue
         seen.add(neurips_id)
-        title = _clean_html(raw_title)
+        title = textnorm.strip_markup(raw_title)
         authors: list[str] = []
         if auth_match := _AUTHORS_RE.search(block):
-            authors = [a.strip() for a in _clean_html(auth_match.group(1)).split(",") if a.strip()]
+            authors = [
+                a.strip()
+                for a in textnorm.strip_markup(auth_match.group(1)).split(",")
+                if a.strip()
+            ]
         entries.append(
             {
                 "neurips_id": neurips_id,

@@ -308,4 +308,5 @@ class TestFoldAlnumAndFlipAuthor:
     def test_flip_author_name(self):
         assert textnorm.flip_author_name("Vaswani, Ashish") == "Ashish Vaswani"
         assert textnorm.flip_author_name("  Ashish   Vaswani ") == "Ashish Vaswani"
-        assert textnorm.flip_author_name("Solo, ") == "Solo,"
+        assert textnorm.flip_author_name("Solo, ") == "Solo"
+        assert textnorm.flip_author_name(", J.") == "J."
