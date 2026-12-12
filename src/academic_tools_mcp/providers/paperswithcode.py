@@ -23,6 +23,7 @@ from ..util.jsonshape import (
     as_dict as _dict,
     as_int as _int,
     dict_list as _dicts,
+    dict_list_field as _dict_list_field,
     non_empty_str as _str,
     str_list as _strs,
 )
@@ -296,13 +297,8 @@ def _page_of(data: Any) -> tuple[list[dict[str, Any]], int | None, int | None] |
 
     Non-empty ``results`` with no objects in it is malformed, not an empty page.
     """
-    if not isinstance(data, dict):
-        return None
-    results = data.get("results")
-    if not isinstance(results, list):
-        return None
-    rows = _dicts(results)
-    if results and not rows:
+    rows = _dict_list_field(data, "results", reject_all_invalid=True)
+    if rows is None:
         return None
     return rows, _int(data.get("count")), _int(data.get("next_page"))
 

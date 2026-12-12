@@ -13,6 +13,7 @@ from ..util.jsonshape import (
     as_dict,
     as_int,
     as_str,
+    coerce_int,
     dict_list,
     non_empty_str,
     str_or_none,
@@ -238,12 +239,7 @@ def _revision_of(data: Any) -> int | None:
 
     The REST summary sends it as a string (``"1366944922"``), beside an integer ``pageid``.
     """
-    if not isinstance(data, dict):
-        return None
-    raw = data.get("revision")
-    if (num := as_int(raw)) is not None:
-        return num
-    return int(raw) if isinstance(raw, str) and raw.isdecimal() else None
+    return coerce_int(data.get("revision")) if isinstance(data, dict) else None
 
 
 def _permalink(canonical: str, revision: int | None) -> str:

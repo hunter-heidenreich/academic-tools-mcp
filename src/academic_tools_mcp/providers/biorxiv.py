@@ -2,14 +2,13 @@
 
 import re
 from collections.abc import Callable
-from contextlib import AbstractAsyncContextManager
 from pathlib import Path
 from typing import Any
 from urllib.parse import quote, urlsplit
 
 import httpx
 
-from ..download import protocol, streaming
+from ..download import streaming
 from ..net import clients, http
 from ..net.throttle import SubGap, Throttle
 from ..store import cache, singleflight, stems
@@ -69,9 +68,8 @@ _CONTENT_REQUEST_GAP = 3.0
 _content_gap = SubGap(_throttle, min_gap_seconds=_CONTENT_REQUEST_GAP)
 
 
-def _request_slot(url: str) -> AbstractAsyncContextManager[None]:
-    """bioRxiv's rate-limit slot (``Throttle.slot``). Module-level: it is a test seam."""
-    return _throttle.slot(url)
+# Module-level alias: it is a test seam.
+_request_slot = _throttle.slot
 
 
 async def _throttled_get(url: str, **kwargs: Any) -> httpx.Response:
@@ -177,32 +175,12 @@ def _safe_version(entry: dict[str, Any]) -> int:
     A malformed entry must not crash ``_pick_latest_version`` (and with it the
     whole ``get_paper`` call) — an unparseable version just sorts to the bottom.
     """
-    try:
-        return int(entry.get("version", "0"))
-    except (TypeError, ValueError):
-        return 0
+    return jsonshape.coerce_int(entry.get("version")) or 0
 
 
 def _collection_of(data: Any) -> list[dict[str, Any]] | None:
-    """``None`` for a wrong-*shape* body, a list (possibly empty) for a well-formed one.
-
-    The shape check is load-bearing, not defensive padding: ``data.get(...)``
-    raises AttributeError on a JSON ``null``/scalar body and a collection of
-    non-dicts raises inside ``_pick_latest_version``, and **neither
-    AttributeError nor TypeError is in ``_PARSE_ERRORS`` or ``HTTPX_ERRORS``**
-    — so an unguarded body escapes the provider entirely instead of surfacing
-    as the uniform ``{error, retryable}`` contract.
-    """
-    if not isinstance(data, dict):
-        return None
-    collection = data.get("collection")
-    if not isinstance(collection, list):
-        return None
-    entries = jsonshape.dict_list(collection)
-    if collection and not entries:
-        # Non-empty but nothing usable in it — malformed, not "no results".
-        return None
-    return entries
+    """``None`` for a wrong-*shape* body, a list (possibly empty) for a well-formed one."""
+    return jsonshape.dict_list_field(data, "collection", reject_all_invalid=True)
 
 
 def _text_or_none(raw: dict[str, Any], key: str) -> str | None:
@@ -465,9 +443,6 @@ async def _get_details(doi: str, *, force_refresh: bool = False) -> dict[str, An
 # The only hosts a ``jatsxml`` URL is fetched from.
 _JATS_HOSTS = frozenset({"www.biorxiv.org", "www.medrxiv.org"})
 
-# In every JATS article; a 200 without it is a challenge or error page.
-_JATS_MARKER = "<article"
-
 
 async def get_jats(doi: str, *, force_refresh: bool = False) -> dict[str, Any]:
     """bioRxiv's JATS XML full text, from the record's ``jatsxml``, as ``{"markup": text}``.
@@ -496,18 +471,14 @@ async def get_jats(doi: str, *, force_refresh: bool = False) -> dict[str, Any]:
         return await _throttled_get(url, timeout=_PDF_TIMEOUT_SECONDS)
 
     # Tuple-keyed to stay distinct from get_paper's slot, which _fetch awaits.
-    return await fetch.cached_markup_get(
+    return await fetch.cached_jats_get(
         single_flight=_single_flight,
         namespace=NAMESPACE,
         label=LABEL,
-        entity="jats",
         canonical=canonical,
         neg_ttl=_NEG_TTL_SECONDS,
         fetch_response=_fetch,
         not_found_error=not_found_msg,
-        kind="JATS XML",
-        marker=_JATS_MARKER,
-        parse_detail="was not a JATS article",
         force_refresh=force_refresh,
         sf_key=("jats", canonical),
     )
@@ -526,9 +497,8 @@ async def download_pdf(doi: str, *, force_refresh: bool = False) -> dict[str, An
     lands under the same key. Concurrent callers for one DOI share a download.
     """
     canonical = canonical_key(doi)
-    dest = stems.pdf_path(NAMESPACE, canonical)
 
-    async def _fetch() -> dict[str, Any]:
+    async def _resolve_url() -> str | dict[str, Any]:
         # Threaded through: the URL embeds ``v{version}``, so a stale record would
         # re-download the old bytes.
         paper = await get_paper(doi, force_refresh=force_refresh)
@@ -546,28 +516,22 @@ async def download_pdf(doi: str, *, force_refresh: bool = False) -> dict[str, An
             await _content_gap.wait()
         except http.HTTPX_ERRORS as e:
             return http.error_dict(LABEL, e)
+        return str(pdf_url)
 
-        return await streaming.stream_to_file(
-            _get_client(),
-            pdf_url,
-            dest,
-            slot_factory=lambda: _request_slot(pdf_url),
-            namespace=NAMESPACE,
-            provider_label=LABEL,
-            timeout=_PDF_TIMEOUT_SECONDS,
-            not_found_message=f"PDF not found for DOI: {doi}",
-        )
-
-    # Tuple-keyed to stay distinct from get_paper's slot, which _fetch awaits — one key
+    # Tuple-keyed to stay distinct from get_paper's slot, which _resolve_url awaits — one key
     # for both deadlocks.
-    return await protocol.cached_download(
+    return await streaming.cached_pdf_download(
         single_flight=_single_flight,
         namespace=NAMESPACE,
+        provider_label=LABEL,
         entity=_NEG_ENTITY,
         canonical=canonical,
-        dest=dest,
-        fetch=_fetch,
+        resolve_url=_resolve_url,
+        client_factory=_get_client,
+        slot_factory=_request_slot,
+        timeout=_PDF_TIMEOUT_SECONDS,
         neg_ttl=_NEG_TTL_SECONDS,
+        not_found_message=f"PDF not found for DOI: {doi}",
         force_refresh=force_refresh,
         sf_key=("pdf", canonical),
     )

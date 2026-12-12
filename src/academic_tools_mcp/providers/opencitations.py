@@ -11,7 +11,7 @@ from ..net import clients, http
 from ..net.throttle import Throttle
 from ..store import singleflight
 from ..util import config, doinorm, useragent
-from ..util.jsonshape import dict_list, non_empty_str
+from ..util.jsonshape import coerce_int, dict_list, non_empty_str
 from . import fetch
 
 OPENCITATIONS_BASE_URL = "https://api.opencitations.net/index/v2"
@@ -143,13 +143,8 @@ def _count_of(records: Any) -> dict[str, Any] | None:
     """
     if not isinstance(records, list) or not records or not isinstance(records[0], dict):
         return None
-    raw = records[0].get("count")
-    try:
-        # `str`-guarded by `int` itself: it rejects None, a list and a dict alike, and
-        # accepts the int a future API version might send instead.
-        return {"count": int(raw)}  # type: ignore[arg-type]
-    except (TypeError, ValueError):
-        return None
+    count = coerce_int(records[0].get("count"))
+    return {"count": count} if count is not None else None
 
 
 async def _fetch_kind(
