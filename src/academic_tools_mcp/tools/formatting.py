@@ -99,6 +99,18 @@ _OPENREVIEW_KEYS = (
     "has_pdf",
     "is_dblp",
 )
+_PMLR_KEYS = (
+    "pmlr_id",
+    "volume",
+    "title",
+    "venue",
+    "year",
+    "publication_date",
+    "pages",
+    "issn",
+    "url",
+    "pdf_url",
+)
 
 
 def format_arxiv_metadata(paper: dict[str, Any], canonical_id: str | None) -> dict[str, Any]:
@@ -130,6 +142,11 @@ def format_acl_metadata(paper: dict[str, Any], canonical_id: str | None) -> dict
 def format_openreview_metadata(note: dict[str, Any], canonical_id: str | None) -> dict[str, Any]:
     """Shape an OpenReview note into the ``get_paper_metadata`` response envelope."""
     return {"_source": "openreview", "_canonical_id": canonical_id, **_pick(note, _OPENREVIEW_KEYS)}
+
+
+def format_pmlr_metadata(paper: dict[str, Any], canonical_id: str | None) -> dict[str, Any]:
+    """Shape a PMLR record into the ``get_paper_metadata`` response envelope."""
+    return {"_source": "pmlr", "_canonical_id": canonical_id, **_pick(paper, _PMLR_KEYS)}
 
 
 _UNIFIED_METADATA_NULLS: dict[str, None] = {
@@ -210,6 +227,7 @@ _METADATA_FORMATTERS: dict[PaperSource, Callable[[dict[str, Any], str | None], d
     "biorxiv": format_biorxiv_metadata,
     "acl_anthology": format_acl_metadata,
     "openreview": format_openreview_metadata,
+    "pmlr": format_pmlr_metadata,
     "openalex": format_openalex_metadata,
     "crossref": format_crossref_metadata,
 }

@@ -628,3 +628,22 @@ def generate_openreview_bibtex(note: dict[str, Any]) -> str:
     if url := _str(note.get("url")).strip():
         _add_braced(fields, "url", _escaped_url(url))
     return _render_entry("inproceedings" if venue else "misc", key, fields)
+
+
+def generate_pmlr_bibtex(paper: dict[str, Any]) -> str:
+    """Return PMLR's verbatim ``@InProceedings`` BibTeX, or synthesize a fallback if absent."""
+    raw = _str(paper.get("bibtex")).strip()
+    if raw:
+        return raw
+
+    authors = paper.get("authors")
+    raw_year = as_int(paper.get("year"))
+    year = str(raw_year) if raw_year is not None and raw_year > 0 else ""
+    key, fields, _ = _init_entry(_str(paper.get("title")), authors, year, _flat_author_name)
+    if venue := _str(paper.get("venue")).strip():
+        _add_escaped(fields, "booktitle", venue)
+    _add_braced(fields, "year", year)
+    _add_braced(fields, "pages", _pages(paper.get("pages")))
+    if url := _str(paper.get("url")).strip():
+        _add_braced(fields, "url", _escaped_url(url))
+    return _render_entry("inproceedings", key, fields)

@@ -19,7 +19,7 @@ from ..app import (
     page_bounds,
     read_markdown,
 )
-from ..providers import arxiv, crossref, openalex, openreview
+from ..providers import arxiv, crossref, openalex, openreview, pmlr
 from ..util.jsonshape import as_dict, dict_list, non_empty_str, str_list, unwrap_first
 from .formatting import format_openalex_work_triage, institution_names
 
@@ -271,6 +271,82 @@ async def search_openreview(
         results.append(row)
 
     return {**_search_envelope(response, results), "api_version": api_version}
+
+
+@mcp.tool(annotations=READ_ONLY_NETWORK_ANNOTATIONS)
+async def search_pmlr(
+    query: Annotated[
+        str,
+        Field(
+            description="Title or author keywords to match inside a PMLR volume "
+            "(case- and diacritic-insensitive). Pass an empty string only to inspect "
+            "a volume's first entries.",
+        ),
+    ],
+    volume: Annotated[
+        str | None,
+        Field(
+            description="PMLR volume number (e.g. 'v235' or '235' for ICML 2024, "
+            "'v267' for ICML 2025). Omit to resolve by venue + year from the cached catalog."
+        ),
+    ] = None,
+    venue: Annotated[
+        str | None,
+        Field(
+            description="Venue name or acronym when `volume` is omitted (e.g. 'ICML', "
+            "'AISTATS', 'COLT', 'CoRL', 'CHIL', 'UAI')."
+        ),
+    ] = None,
+    year: Annotated[
+        int | None,
+        _year_field("Conference year when resolving a volume by `venue` + `year`."),
+    ] = None,
+    max_results: Annotated[int, _max_results_field(pmlr.MAX_SEARCH_RESULTS)] = 10,
+    force_refresh: FORCE_REFRESH = False,
+) -> dict[str, Any]:
+    """Search papers in a PMLR proceedings volume (ICML, AISTATS, COLT, CoRL, CHIL; zero auth).
+
+    Returns ``{volume, total_results, result_count, results}`` where each hit
+    carries ``pmlr_id`` (chain as ``pmlr:<pmlr_id>`` into ``get_paper_metadata``,
+    ``get_paper_bibtex``, or ``download_pdf``), ``title``, ``first_author``,
+    ``author_count``, ``url``, and ``pdf_url``. Volume indexes cache for 30 days
+    (1 HTTP request per volume).
+    """
+    if volume is None and venue is None and year is None:
+        return {
+            "error": "Provide `volume` (e.g. 'v235') or `venue` + `year` (e.g. venue='ICML', year=2024).",
+            "retryable": False,
+            "suggestion": "Specify volume='v235' or venue='ICML' with year=2024 to select a PMLR volume.",
+        }
+
+    response = await pmlr.search_papers(
+        query,
+        volume=volume,
+        venue=venue,
+        year=year,
+        limit=max_results,
+        force_refresh=force_refresh,
+    )
+    if "error" in response:
+        return enrich_error(
+            response,
+            "Pass `volume` explicitly (e.g. 'v235') or check the matching_volumes list.",
+        )
+
+    results = []
+    for item in dict_list(response.get("papers")):
+        authors = str_list(item.get("authors"))
+        results.append(
+            {
+                "pmlr_id": item.get("pmlr_id"),
+                "title": item.get("title"),
+                "first_author": authors[0] if authors else None,
+                "author_count": len(authors),
+                "url": item.get("url"),
+                "pdf_url": item.get("pdf_url"),
+            }
+        )
+    return {"volume": response.get("volume"), **_search_envelope(response, results)}
 
 
 @mcp.tool(annotations=READ_ONLY_NETWORK_ANNOTATIONS)
