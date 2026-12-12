@@ -15,39 +15,41 @@ grouped by milestone rather than per commit.
 
 ## [Unreleased]
 
+## [2026.12.12] — 2026-12-12
+
 ### Added
 
 - **OpenReview forum reviews & decisions (`get_paper_reviews`).** Added
   `openreview.get_forum_reviews()` (v2 → v1 fallback, 7-day cache) and the
   `get_paper_reviews` MCP tool returning decision, per-review scores, and
   rebuttal/comment counts by default, with `include_text=True` for full review
-  prose and `meta_review` ([#71]).
+  prose and `meta_review` ([#274], [#71]).
 
 - **Authenticated OpenReview PDF downloads (`download_pdf("openreview:<id>")`).**
   Added `openreview.download_pdf()` streaming from `api2.openreview.net/pdf?id=<id>`
   with bearer auth, single 401 re-login, and v2 → v1 fallback, wired into
   `tools/pipeline.py` alongside `%PDF-` sniffing, `MAX_PDF_BYTES` enforcement, and
-  24h negative caching of genuine 404s ([#71]).
+  24h negative caching of genuine 404s ([#273], [#71]).
 
 - **Unified paper tool routing for OpenReview (`openreview:<id>`).** Wired OpenReview
   into `routing.py`, `bibtex.py` (`generate_openreview_bibtex` returning verbatim
   `_bibtex` with synthesized fallback), `tools/formatting.py`, and all five paper tools
   (`get_paper_metadata`, `get_papers_metadata`, `get_paper_authors`,
-  `get_paper_abstract`, `get_paper_bibtex`) with case-preserving canonical IDs ([#71]).
+  `get_paper_abstract`, `get_paper_bibtex`) with case-preserving canonical IDs ([#272], [#71]).
 
 - **Authenticated OpenReview ID lookups (`providers/openreview.py`).** Added
   `OPENREVIEW_USERNAME` / `OPENREVIEW_PASSWORD` bearer-token session handling
   (`POST /login` with per-version lock, expiry refresh, and single 401 re-login),
   case-sensitive ID parsing (`openreview:<id>` and `openreview.net/{forum,pdf}?id=<id>`),
   and `get_note()` with automatic v2 → v1 fallback and 7-day note / 24h negative
-  caching ([#71]).
+  caching ([#271], [#71]).
 
 - **Anonymous OpenReview forum search (`search_openreview`).** New `providers/openreview.py`
   and `providers/openreview_parse.py` client supporting both API v2 (2024+ venues such as
   ICLR, COLM, and TMLR at 20 req/min) and legacy API v1 (pre-2024 venues at 5 req/min)
   with `source=forum` filtering, optional `field` scoping (`all`/`title`/`authors`/`abstract`),
   default DBLP mirror filtering (`include_dblp=False`), optional verbatim BibTeX
-  (`include_bibtex=True`), 1-day search caching, and per-note cache warming ([#71]).
+  (`include_bibtex=True`), 1-day search caching, and per-note cache warming ([#270], [#71]).
 
 ### Changed
 
@@ -2480,6 +2482,7 @@ say which.
 - Configurable external PDF converter, env-based API configuration
   (mailto / keys), MIT license, and a public-facing README.
 
+[2026.12.12]: https://github.com/hunter-heidenreich/academic-tools-mcp/compare/v2026.12.06...v2026.12.12
 [2026.12.06]: https://github.com/hunter-heidenreich/academic-tools-mcp/compare/v2026.11.21...v2026.12.06
 [2026.11.21]: https://github.com/hunter-heidenreich/academic-tools-mcp/compare/v2026.11.15...v2026.11.21
 [2026.11.15]: https://github.com/hunter-heidenreich/academic-tools-mcp/compare/v2026.09.19...v2026.11.15
@@ -2680,4 +2683,9 @@ say which.
 [#245]: https://github.com/hunter-heidenreich/academic-tools-mcp/pull/245
 [#248]: https://github.com/hunter-heidenreich/academic-tools-mcp/pull/248
 [#251]: https://github.com/hunter-heidenreich/academic-tools-mcp/pull/251
+[#270]: https://github.com/hunter-heidenreich/academic-tools-mcp/pull/270
+[#271]: https://github.com/hunter-heidenreich/academic-tools-mcp/pull/271
+[#272]: https://github.com/hunter-heidenreich/academic-tools-mcp/pull/272
+[#273]: https://github.com/hunter-heidenreich/academic-tools-mcp/pull/273
+[#274]: https://github.com/hunter-heidenreich/academic-tools-mcp/pull/274
 [#71]: https://github.com/hunter-heidenreich/academic-tools-mcp/issues/71
