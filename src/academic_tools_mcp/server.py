@@ -51,6 +51,7 @@ TOOL_GROUPS: dict[str, tuple[str, ...]] = {
         "search_crossref_by_title",
         "search_openreview",
         "search_pmlr",
+        "search_neurips",
         "search_openalex",
         "search_authors",
         "autocomplete_openalex",

@@ -647,3 +647,28 @@ def generate_pmlr_bibtex(paper: dict[str, Any]) -> str:
     if url := _str(paper.get("url")).strip():
         _add_braced(fields, "url", _escaped_url(url))
     return _render_entry("inproceedings", key, fields)
+
+
+def generate_neurips_bibtex(paper: dict[str, Any]) -> str:
+    """Return NeurIPS's verbatim ``@inproceedings`` BibTeX, or synthesize a fallback if absent."""
+    raw = _str(paper.get("bibtex")).strip()
+    if raw:
+        return raw
+
+    authors = paper.get("authors")
+    raw_year = as_int(paper.get("year"))
+    year = str(raw_year) if raw_year is not None and raw_year > 0 else ""
+    key, fields, _ = _init_entry(_str(paper.get("title")), authors, year, _flat_author_name)
+    _add_escaped(
+        fields,
+        "booktitle",
+        _str(paper.get("venue")) or "Advances in Neural Information Processing Systems",
+    )
+    _add_escaped(fields, "volume", _str(paper.get("volume")))
+    _add_braced(fields, "year", year)
+    _add_braced(fields, "pages", _pages(paper.get("pages")))
+    if doi := doinorm.normalize(_str(paper.get("doi"))):
+        _add_doi(fields, "doi", doi)
+    if url := _str(paper.get("url")).strip():
+        _add_braced(fields, "url", _escaped_url(url))
+    return _render_entry("inproceedings", key, fields)

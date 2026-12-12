@@ -27,11 +27,12 @@ from ..bibtex import (
     generate_bibtex,
     generate_biorxiv_bibtex,
     generate_crossref_bibtex,
+    generate_neurips_bibtex,
     generate_openreview_bibtex,
     generate_pmlr_bibtex,
 )
 from ..net import http
-from ..providers import acl, arxiv, biorxiv, crossref, openalex, openreview, pmlr
+from ..providers import acl, arxiv, biorxiv, crossref, neurips, openalex, openreview, pmlr
 from ..util import doinorm
 from ..util.jsonshape import dict_list, unwrap_first
 from .formatting import (
@@ -75,6 +76,10 @@ _METADATA_HINT_BY_SOURCE: dict[routing.MetadataSource, str] = {
         "verify OPENREVIEW_USERNAME/OPENREVIEW_PASSWORD, or use search_openreview."
     ),
     "pmlr": "Check the PMLR ID (pmlr:v235/huh24a or proceedings.mlr.press URL) or use search_pmlr.",
+    "neurips": (
+        "Check the NeurIPS ID (neurips:<year>/<hash> or proceedings.neurips.cc URL) "
+        "or use search_neurips."
+    ),
     "openalex": "Check the DOI format or use search_crossref_by_title to find the correct DOI.",
 }
 
@@ -84,6 +89,7 @@ _BIBTEX_GENERATORS: dict[PaperSource, Callable[[dict[str, Any]], str]] = {
     "acl_anthology": generate_acl_bibtex,
     "openreview": generate_openreview_bibtex,
     "pmlr": generate_pmlr_bibtex,
+    "neurips": generate_neurips_bibtex,
     "openalex": generate_bibtex,
     "crossref": lambda cr: generate_crossref_bibtex(cr, year=crossref.work_date(cr)[0]),
 }
@@ -109,6 +115,8 @@ async def _fetch_resolved(
         obj = await openreview.get_note(routed, force_refresh=force_refresh)
     elif source == "pmlr":
         obj = await pmlr.get_paper(routed, force_refresh=force_refresh)
+    elif source == "neurips":
+        obj = await neurips.get_paper(routed, force_refresh=force_refresh)
     else:
         obj = await openalex.get_work(routed, force_refresh=force_refresh)
     return source, canonical_id, obj
@@ -588,7 +596,7 @@ async def get_papers_metadata(
         if plan is not None:
             plan.pending.append((i, routed, ident))
         elif (
-            source in ("biorxiv", "acl_anthology", "openreview", "pmlr", "openalex")
+            source in ("biorxiv", "acl_anthology", "openreview", "pmlr", "neurips", "openalex")
             and canonical is not None
         ):
             singleton_tasks.append(
@@ -706,7 +714,7 @@ async def get_paper_abstract(
             title = obj.get("title")
             if source == "arxiv":
                 abstract = obj.get("summary")
-            elif source in ("biorxiv", "acl_anthology", "openreview", "pmlr"):
+            elif source in ("biorxiv", "acl_anthology", "openreview", "pmlr", "neurips"):
                 abstract = obj.get("abstract")
             else:
                 abstract = openalex.reconstruct_abstract(obj.get("abstract_inverted_index")) or None

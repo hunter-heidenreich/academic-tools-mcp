@@ -111,6 +111,18 @@ _PMLR_KEYS = (
     "url",
     "pdf_url",
 )
+_NEURIPS_KEYS = (
+    "neurips_id",
+    "title",
+    "venue",
+    "volume",
+    "year",
+    "publication_date",
+    "doi",
+    "pages",
+    "url",
+    "pdf_url",
+)
 
 
 def format_arxiv_metadata(paper: dict[str, Any], canonical_id: str | None) -> dict[str, Any]:
@@ -147,6 +159,11 @@ def format_openreview_metadata(note: dict[str, Any], canonical_id: str | None) -
 def format_pmlr_metadata(paper: dict[str, Any], canonical_id: str | None) -> dict[str, Any]:
     """Shape a PMLR record into the ``get_paper_metadata`` response envelope."""
     return {"_source": "pmlr", "_canonical_id": canonical_id, **_pick(paper, _PMLR_KEYS)}
+
+
+def format_neurips_metadata(paper: dict[str, Any], canonical_id: str | None) -> dict[str, Any]:
+    """Shape a NeurIPS record into the ``get_paper_metadata`` response envelope."""
+    return {"_source": "neurips", "_canonical_id": canonical_id, **_pick(paper, _NEURIPS_KEYS)}
 
 
 _UNIFIED_METADATA_NULLS: dict[str, None] = {
@@ -228,6 +245,7 @@ _METADATA_FORMATTERS: dict[PaperSource, Callable[[dict[str, Any], str | None], d
     "acl_anthology": format_acl_metadata,
     "openreview": format_openreview_metadata,
     "pmlr": format_pmlr_metadata,
+    "neurips": format_neurips_metadata,
     "openalex": format_openalex_metadata,
     "crossref": format_crossref_metadata,
 }

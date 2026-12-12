@@ -16,7 +16,7 @@ from typing import Any, NamedTuple
 from urllib.parse import unquote
 
 from . import papers, routing
-from .providers import arxiv, biorxiv, pmlr
+from .providers import arxiv, biorxiv, neurips, pmlr
 from .store import cache, stems
 from .util import doinorm, textnorm
 
@@ -105,6 +105,7 @@ _ARXIV_OLDSTYLE_STEM_RE = re.compile(
     rf"^({arxiv.OLD_ARCHIVE_PATTERN})_({arxiv.OLD_NUMBER_PATTERN})$"
 )
 _PMLR_STEM_RE = re.compile(r"^(v\d+)_(.+)$")
+_NEURIPS_STEM_RE = re.compile(r"^(\d{4})_([0-9a-f]{8,64})$")
 
 
 def _filename_to_canonical(namespace: str, stem: str) -> str:
@@ -123,6 +124,8 @@ def _restore_slashes(namespace: str, stem: str) -> str:
         return _ARXIV_OLDSTYLE_STEM_RE.sub(r"\1/\2", stem, count=1)
     if namespace == pmlr.NAMESPACE:
         return _PMLR_STEM_RE.sub(r"\1/\2", stem, count=1)
+    if namespace == neurips.NAMESPACE:
+        return _NEURIPS_STEM_RE.sub(r"\1/\2", stem, count=1)
     if namespace == routing.NAMESPACE:
         return _MANUAL_DOI_STEM_RE.sub(r"\1/", stem, count=1)
     prefix = _NAMESPACE_DOI_PREFIXES.get(namespace, "")

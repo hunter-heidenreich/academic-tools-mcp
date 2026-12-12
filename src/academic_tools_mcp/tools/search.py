@@ -19,7 +19,7 @@ from ..app import (
     page_bounds,
     read_markdown,
 )
-from ..providers import arxiv, crossref, openalex, openreview, pmlr
+from ..providers import arxiv, crossref, neurips, openalex, openreview, pmlr
 from ..util.jsonshape import as_dict, dict_list, non_empty_str, str_list, unwrap_first
 from .formatting import format_openalex_work_triage, institution_names
 
@@ -347,6 +347,61 @@ async def search_pmlr(
             }
         )
     return {"volume": response.get("volume"), **_search_envelope(response, results)}
+
+
+@mcp.tool(annotations=READ_ONLY_NETWORK_ANNOTATIONS)
+async def search_neurips(
+    query: Annotated[
+        str,
+        Field(
+            description="Title or author keywords to match inside a NeurIPS year index "
+            "(case- and diacritic-insensitive).",
+        ),
+    ],
+    year: Annotated[
+        int,
+        Field(
+            description="NeurIPS conference year (1987–present).",
+            ge=neurips.MIN_YEAR,
+            le=SEARCH_YEAR_MAX,
+        ),
+    ],
+    max_results: Annotated[int, _max_results_field(neurips.MAX_SEARCH_RESULTS)] = 10,
+    force_refresh: FORCE_REFRESH = False,
+) -> dict[str, Any]:
+    """Search papers in a NeurIPS proceedings year index (``proceedings.neurips.cc``, zero auth).
+
+    Returns ``{year, total_results, result_count, results}`` where each hit
+    carries ``neurips_id`` (chain as ``neurips:<neurips_id>`` into
+    ``get_paper_metadata``, ``get_paper_bibtex``, or ``download_pdf``), ``title``,
+    ``first_author``, ``author_count``, and ``url``. Annual indexes cache for
+    30 days (1 HTTP request per year).
+    """
+    response = await neurips.search_papers(
+        query,
+        year=year,
+        limit=max_results,
+        force_refresh=force_refresh,
+    )
+    if "error" in response:
+        return enrich_error(
+            response,
+            "Verify the NeurIPS conference year (1987–present) or retry if proceedings.neurips.cc is temporarily unavailable.",
+        )
+
+    results = []
+    for item in dict_list(response.get("papers")):
+        authors = str_list(item.get("authors"))
+        results.append(
+            {
+                "neurips_id": item.get("neurips_id"),
+                "title": item.get("title"),
+                "first_author": authors[0] if authors else None,
+                "author_count": len(authors),
+                "url": item.get("url"),
+            }
+        )
+    return {"year": response.get("year"), **_search_envelope(response, results)}
 
 
 @mcp.tool(annotations=READ_ONLY_NETWORK_ANNOTATIONS)
