@@ -506,6 +506,18 @@ def page_bounds(page: int, page_size: int) -> tuple[int, int]:
     return start, start + page_size
 
 
+def page_meta(
+    page: int, page_size: int, total: int, *, has_more: bool | None = None
+) -> dict[str, Any]:
+    """Return the shared ``{page, page_size, has_more}`` pagination fields."""
+    _, end = page_bounds(page, page_size)
+    return {
+        "page": page,
+        "page_size": page_size,
+        "has_more": (end < total) if has_more is None else has_more,
+    }
+
+
 def openalex_arxiv_id(work: dict[str, Any]) -> str | None:
     """Extract a versionless arXiv ID from an OpenAlex work's IDs, DOI, or locations, or ``None``."""
     locations = (
