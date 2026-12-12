@@ -328,14 +328,12 @@ def _finalize_markdown(
     return stored
 
 
-async def _clear_cached(namespace: str, canonical: str) -> None:
-    """Drop this paper's markdown and section index so a converter re-runs.
-
-    Both halves under one lock, so a reader can't catch a half-cleared state:
-    markdown gone, sections entry still on the old checksum.
-    """
-    async with sections_lock(namespace, canonical):
-        drop_derived(namespace, canonical)
+async def _cached_response_locked(
+    namespace: str, canonical: str, md_path: Path
+) -> dict[str, Any] | None:
+    """Re-parse and wrap cached markdown while holding ``sections_lock``, else ``None``."""
+    payload = await reparse_sections_locked(namespace, canonical, md_path)
+    return _cached_response(md_path, payload) if payload is not None else None
 
 
 async def _cached_response_or_none(
@@ -350,8 +348,7 @@ async def _cached_response_or_none(
     if not md_path.exists():
         return None
     async with sections_lock(namespace, canonical):
-        payload = await reparse_sections_locked(namespace, canonical, md_path)
-    return _cached_response(md_path, payload) if payload is not None else None
+        return await _cached_response_locked(namespace, canonical, md_path)
 
 
 # A PDF conversion backend, by the provenance it is stored under.
@@ -405,8 +402,8 @@ async def convert_markup(
         if force_refresh:
             drop_derived(namespace, canonical)
         # A racing caller may have written the markdown since the outer check.
-        elif (payload := await reparse_sections_locked(namespace, canonical, md_path)) is not None:
-            return _cached_response(md_path, payload)
+        elif (cached := await _cached_response_locked(namespace, canonical, md_path)) is not None:
+            return cached
         return await asyncio.to_thread(
             _finalize_markdown, namespace, canonical, md_path, markdown, mode
         )
@@ -438,9 +435,8 @@ async def _convert_fast(
         # A racing caller may have written the markdown since the outer check. The
         # shared re-parser, not a third entry assembled here, is what keeps
         # ``conversion_mode`` honest; None means the file is gone — extract.
-        cached = await reparse_sections_locked(namespace, canonical, md_path)
-        if cached is not None:
-            return _cached_response(md_path, cached)
+        if (cached := await _cached_response_locked(namespace, canonical, md_path)) is not None:
+            return cached
 
         failed = _failed_meta("fast", pdf_size_mb)
 
@@ -595,7 +591,8 @@ async def convert_pdf(
     md_path = markdown_path(namespace, canonical)
 
     if force_refresh:
-        await _clear_cached(namespace, canonical)
+        async with sections_lock(namespace, canonical):
+            drop_derived(namespace, canonical)
     elif (cached := await _cached_response_or_none(namespace, canonical, md_path)) is not None:
         return cached
 

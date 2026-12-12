@@ -368,17 +368,18 @@ def import_local_pdf(
 def _read_utf8(
     path: Path,
     *,
-    decode_error: Callable[[UnicodeDecodeError], str],
-    read_error: Callable[[OSError], str],
+    subject: str,
+    decode_hint: str,
+    read_prefix: str,
 ) -> str | dict[str, Any]:
     """Read a UTF-8 file, returning its text or a structured ``{"error": ...}`` dict."""
     try:
         # Explicit UTF-8, as written: a locale-default read mis-decodes under LC_ALL=C.
         return path.read_text(encoding="utf-8")
     except UnicodeDecodeError as e:
-        return {"error": decode_error(e)}
+        return {"error": f"{subject} ({e.reason} at byte {e.start}){decode_hint}"}
     except OSError as e:
-        return {"error": read_error(e)}
+        return {"error": f"{read_prefix}: {e}"}
 
 
 def import_markdown(
@@ -404,11 +405,9 @@ def import_markdown(
 
     markdown = _read_utf8(
         source,
-        decode_error=lambda e: (
-            f"Could not decode {file_path} as UTF-8 ({e.reason} at byte {e.start}). "
-            "Re-save the file as UTF-8 and retry."
-        ),
-        read_error=lambda e: f"Could not read file {file_path}: {e}",
+        subject=f"Could not decode {file_path} as UTF-8",
+        decode_hint=". Re-save the file as UTF-8 and retry.",
+        read_prefix=f"Could not read file {file_path}",
     )
     if isinstance(markdown, dict):
         return markdown
@@ -429,12 +428,9 @@ def _cached_markdown(
     """Serve cached markdown, re-parsing rather than reading the index, which could disagree."""
     markdown = _read_utf8(
         md_path,
-        decode_error=lambda e: (
-            f"Cached markdown for {identifier!r} is not valid UTF-8 "
-            f"({e.reason} at byte {e.start}) — the cache entry is "
-            "corrupt. Re-import with force_refresh=True."
-        ),
-        read_error=lambda e: f"Could not read cached markdown for {identifier!r}: {e}",
+        subject=f"Cached markdown for {identifier!r} is not valid UTF-8",
+        decode_hint=" — the cache entry is corrupt. Re-import with force_refresh=True.",
+        read_prefix=f"Could not read cached markdown for {identifier!r}",
     )
     if isinstance(markdown, dict):
         return markdown

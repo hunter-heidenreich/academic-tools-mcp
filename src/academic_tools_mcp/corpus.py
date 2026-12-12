@@ -194,10 +194,8 @@ def _scan_entity_files(
     ns_path: Path,
     subdir: str,
     suffix: str,
-    *,
-    files_only: bool = False,
 ) -> list[_ScannedFile]:
-    """Scan ``ns_path / subdir`` for entries ending with ``suffix``, carrying ``stat``."""
+    """Scan ``ns_path / subdir`` for regular files ending with ``suffix``, carrying ``stat``."""
     out: list[_ScannedFile] = []
     try:
         with os.scandir(ns_path / subdir) as entries:
@@ -208,7 +206,7 @@ def _scan_entity_files(
                     st = entry.stat()
                 except OSError:
                     continue
-                if files_only and not entry.is_file():
+                if not entry.is_file():
                     continue
                 out.append(
                     _ScannedFile(
@@ -392,14 +390,19 @@ def _sweep_legacy_index() -> None:
 # --- Staleness and self-healing ---
 
 
+def _delete_postings(con: sqlite3.Connection, rowid: int) -> None:
+    """Remove ``rowid`` from every FTS5 table."""
+    for table in _FTS_TABLES:
+        con.execute(f"DELETE FROM {table} WHERE rowid = ?", (rowid,))  # noqa: S608
+
+
 def _index_document(con: sqlite3.Connection, rowid: int, text: str) -> str | None:
     """Replace one document's postings. Returns an ``unindexable`` reason or None.
 
     A document with no terms is left out of both tables, absent exactly like an
     unreadable one.
     """
-    for table in _FTS_TABLES:
-        con.execute(f"DELETE FROM {table} WHERE rowid = ?", (rowid,))  # noqa: S608
+    _delete_postings(con, rowid)
     # Must agree with `unicode61` on what a term is, in every script.
     if _ALNUM_RE.search(text) is None:
         return NO_INDEXABLE_TOKENS
@@ -481,8 +484,7 @@ def _prune_missing(
     for key, row in known.items():
         if key in seen:
             continue
-        for table in _FTS_TABLES:
-            con.execute(f"DELETE FROM {table} WHERE rowid = ?", (row.rowid,))  # noqa: S608
+        _delete_postings(con, row.rowid)
         con.execute("DELETE FROM files WHERE rowid = ?", (row.rowid,))
         removed += 1
     return removed
@@ -718,13 +720,8 @@ def list_cached(
         if namespace is not None and ns != namespace:
             continue
         ns_path = Path(ns_entry.path)
-        pdfs = {
-            f.stem: f.size for f in _scan_entity_files(ns, ns_path, "pdfs", ".pdf", files_only=True)
-        }
-        mds = {
-            f.stem: f.size
-            for f in _scan_entity_files(ns, ns_path, "markdown", ".md", files_only=True)
-        }
+        pdfs = {f.stem: f.size for f in _scan_entity_files(ns, ns_path, "pdfs", ".pdf")}
+        mds = {f.stem: f.size for f in _scan_entity_files(ns, ns_path, "markdown", ".md")}
         for stem in sorted(pdfs.keys() | mds.keys()):
             has_pdf = stem in pdfs
             has_md = stem in mds
