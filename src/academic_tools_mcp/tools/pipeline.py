@@ -291,6 +291,14 @@ async def convert_paper(
             description="'full' (default, slow, serialized, keeps tables/equations) or 'fast' (plain text, no lock)."
         ),
     ] = "full",
+    prefer_pdf: Annotated[
+        bool,
+        Field(
+            description="Skip arXiv HTML / bioRxiv JATS / Europe PMC JATS and convert "
+            "the cached PDF directly. Useful when an HTML rendering is an empty shell "
+            "or drops tables/appendices."
+        ),
+    ] = False,
     ctx: Context | None = None,
 ) -> dict[str, Any]:
     """Convert a paper to markdown and index its sections (step 2 of the PDF pipeline).
@@ -312,11 +320,15 @@ async def convert_paper(
 
     markup_error: dict[str, Any] | None = None
     markup_label = ""
-    source = _markup_source(
-        target["namespace"],
-        identifier,
-        force_refresh=force_refresh,
-        has_usable_pdf=has_pdf,
+    source = (
+        None
+        if prefer_pdf
+        else _markup_source(
+            target["namespace"],
+            identifier,
+            force_refresh=force_refresh,
+            has_usable_pdf=has_pdf,
+        )
     )
     if source is not None:
         fetch_markup, markup_mode, markup_label = source
@@ -342,12 +354,18 @@ async def convert_paper(
             )
         return _pdf_not_cached_error(identifier)
 
+    # When caller explicitly asks for PDF, don't serve an earlier HTML/JATS cache hit.
+    effective_refresh = force_refresh or (
+        prefer_pdf
+        and papers.recorded_conversion_mode(target["namespace"], target["canonical"])
+        in ("html", "jats")
+    )
     async with _progress_heartbeat(ctx, f"PDF conversion ({mode}) for {identifier}"):
         result = await papers.convert_pdf(
             pdf,
             target["namespace"],
             target["canonical"],
-            force_refresh=force_refresh,
+            force_refresh=effective_refresh,
             mode=mode,
         )
     if "error" in result:

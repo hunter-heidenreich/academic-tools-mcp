@@ -312,6 +312,20 @@ async def get_institution(institution_id: str, *, force_refresh: bool = False) -
     )
 
 
+_CHEMRXIV_PREFIX = "10.26434/chemrxiv."
+
+
+def _chemrxiv_alternate_doi(canonical: str) -> str | None:
+    """Toggle ``/v1`` on legacy numeric ChemRxiv DOIs, which OpenAlex indexes unpredictably."""
+    if not canonical.startswith(_CHEMRXIV_PREFIX):
+        return None
+    if canonical.endswith("/v1"):
+        return canonical.removesuffix("/v1")
+    if "/v" not in canonical:
+        return f"{canonical}/v1"
+    return None
+
+
 async def get_work(doi: str, *, force_refresh: bool = False) -> dict[str, Any]:
     """Fetch a work by DOI or OpenAlex work ID, using cache when available."""
     if is_work_id(doi):
@@ -327,7 +341,7 @@ async def get_work(doi: str, *, force_refresh: bool = False) -> dict[str, Any]:
         url = f"{OPENALEX_BASE_URL}/works/doi:{quote(bare, safe='/')}"
         not_found_error = f"No work found for DOI: {doi}"
 
-    return await _fetch_singleton(
+    result = await _fetch_singleton(
         entity="works",
         url=url,
         bare=bare,
@@ -337,6 +351,23 @@ async def get_work(doi: str, *, force_refresh: bool = False) -> dict[str, Any]:
         force_refresh=force_refresh,
         on_stored=_warm_work_mappings,
     )
+    if not is_work_id(doi) and result.get("not_found") is True:
+        alt = _chemrxiv_alternate_doi(canonical)
+        if alt is not None:
+            alt_url = f"{OPENALEX_BASE_URL}/works/doi:{quote(alt, safe='/')}"
+            alt_result = await _fetch_singleton(
+                entity="works",
+                url=alt_url,
+                bare=alt,
+                canonical=alt,
+                not_found_error=not_found_error,
+                sf_key=("work", alt),
+                force_refresh=force_refresh,
+                on_stored=_warm_work_mappings,
+            )
+            if "error" not in alt_result:
+                return alt_result
+    return result
 
 
 # ``/works?filter=doi:...`` fan-in size. OpenAlex ORs at most ~100 filter values;
