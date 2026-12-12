@@ -36,7 +36,6 @@ from .arxiv_parse import (
 )
 
 # Both are transient, not "not found".
-_PARSE_ERRORS = fetch.XML_PARSE_ERRORS
 
 
 def _parse_error_dict() -> dict[str, Any]:
@@ -156,7 +155,7 @@ def _error_entry_root(response: httpx.Response) -> ET.Element | None:
     """The parsed feed if the body carries arXiv's ``api/errors`` entry, else ``None``."""
     try:
         root = _safe_fromstring(response.text)
-    except _PARSE_ERRORS:
+    except fetch.XML_PARSE_ERRORS:
         return None
     entry = root.find(f"{{{_ATOM_NS}}}entry")
     return root if entry is not None and _is_error_entry(entry) else None
@@ -181,7 +180,7 @@ async def _fetch_xml_root(
             response.raise_for_status()
             root = _safe_fromstring(response.text)
         return root
-    except _PARSE_ERRORS:
+    except fetch.XML_PARSE_ERRORS:
         return _parse_error_dict()
     except http.HTTPX_ERRORS as e:
         return http.error_dict(LABEL, e)
@@ -340,7 +339,7 @@ async def _fetch_batch_chunk_uncoalesced(
             response.raise_for_status()
             root = _safe_fromstring(response.text)
     # One fresh dict per key: ``dict.fromkeys`` would alias one error across the chunk.
-    except _PARSE_ERRORS:
+    except fetch.XML_PARSE_ERRORS:
         return {c: _parse_error_dict() for c in chunk}
     except http.HTTPX_ERRORS as e:
         return {c: http.error_dict(LABEL, e) for c in chunk}

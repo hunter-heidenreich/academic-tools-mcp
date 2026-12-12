@@ -252,10 +252,6 @@ def _base_url(api_version: ApiVersion) -> str:
     return _V2_BASE_URL if api_version == "v2" else _V1_BASE_URL
 
 
-def _auth_lock(api_version: ApiVersion) -> asyncio.Lock:
-    return _auth_locks.setdefault(api_version, asyncio.Lock())
-
-
 async def _login(api_version: ApiVersion) -> tuple[str | None, dict[str, Any] | None]:
     """Authenticate via ``POST /login`` on *api_version* and cache the bearer token."""
     username = config.get("OPENREVIEW_USERNAME")
@@ -308,7 +304,7 @@ async def _get_token(
     if not force_refresh and entry is not None and now < entry.expires_at:
         return entry.token, None
 
-    async with _auth_lock(api_version):
+    async with _auth_locks.setdefault(api_version, asyncio.Lock()):
         now = time.monotonic()
         entry = _tokens.get(api_version)
         if not force_refresh and entry is not None and now < entry.expires_at:

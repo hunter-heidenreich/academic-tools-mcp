@@ -27,8 +27,6 @@ _RefileOutcome = Literal["moved", "linked"]
 # Covers the `arXiv:` prefix, every abs/pdf URL host, and the `10.48550/arXiv.` DOI.
 _ARXIV_MARKER = "arxiv"
 
-_MANUAL_NS = routing.NAMESPACE
-
 
 def _slash_candidates(stem: str) -> tuple[str, str, str]:
     """Candidate unquoted identifiers for a stored *stem* whose ``_`` may have been ``/``."""
@@ -73,7 +71,7 @@ def migrate_misrouted_arxiv() -> int:
     Idempotent and best-effort, run once at startup (like :func:`refile_traded_stems`).
     Returns the number of files moved or linked.
     """
-    return _migrate_stems((_MANUAL_NS,), arxiv.NAMESPACE, _misrouted_arxiv_id)
+    return _migrate_stems((routing.NAMESPACE,), arxiv.NAMESPACE, _misrouted_arxiv_id)
 
 
 def migrate_acl_stems() -> int:
@@ -82,7 +80,7 @@ def migrate_acl_stems() -> int:
     Idempotent and best-effort, once at startup; returns files re-filed. Opaque
     hosted DOIs are left to :func:`refile_hosted_doi_stems`.
     """
-    return _migrate_stems((acl.NAMESPACE, _MANUAL_NS), acl.NAMESPACE, _misfiled_anthology_id)
+    return _migrate_stems((acl.NAMESPACE, routing.NAMESPACE), acl.NAMESPACE, _misfiled_anthology_id)
 
 
 def _misfiled_anthology_id(stem: str) -> tuple[str, _RefileOutcome] | None:

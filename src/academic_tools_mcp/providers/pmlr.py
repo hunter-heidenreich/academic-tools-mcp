@@ -7,14 +7,13 @@ paper pages cache for 30 days (1 HTTP hit per volume for any number of searches)
 
 from __future__ import annotations
 
-from pathlib import Path
 from typing import Any
 
 import httpx
 
 from ..net import clients, http
 from ..net.throttle import Throttle
-from ..store import singleflight, stems
+from ..store import singleflight
 from ..util import useragent
 from . import fetch, proceedings
 from .pmlr_parse import (
@@ -47,7 +46,6 @@ __all__ = [
     "parse_paper_page",
     "parse_volume_catalog",
     "parse_volume_papers",
-    "pdf_path",
     "search_papers",
 ]
 
@@ -81,11 +79,6 @@ _throttle = Throttle(
 async def _throttled_get(url: str, **kwargs: Any) -> httpx.Response:
     """GET through the PMLR throttle. Url-only: ``_get_client`` configures the client."""
     return await _throttle.get(_get_client(), url, **kwargs)
-
-
-def pdf_path(canonical: str) -> Path:
-    """Return the local cache path for a PMLR paper PDF."""
-    return stems.pdf_path(NAMESPACE, canonical)
 
 
 async def get_paper(identifier: str, *, force_refresh: bool = False) -> dict[str, Any]:

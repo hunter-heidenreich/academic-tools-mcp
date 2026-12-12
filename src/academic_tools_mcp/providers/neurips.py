@@ -6,14 +6,13 @@ cache for 30 days (1 HTTP hit per year for any number of local title/author sear
 
 from __future__ import annotations
 
-from pathlib import Path
 from typing import Any
 
 import httpx
 
 from ..net import clients, http
 from ..net.throttle import Throttle
-from ..store import cache, singleflight, stems
+from ..store import cache, singleflight
 from ..util import useragent
 from . import fetch, proceedings
 from .neurips_parse import (
@@ -42,7 +41,6 @@ __all__ = [
     "is_neurips_id",
     "parse_paper_page",
     "parse_year_index",
-    "pdf_path",
     "search_papers",
 ]
 
@@ -76,11 +74,6 @@ _throttle = Throttle(
 async def _throttled_get(url: str, **kwargs: Any) -> httpx.Response:
     """GET through the NeurIPS throttle. Url-only: ``_get_client`` configures the client."""
     return await _throttle.get(_get_client(), url, **kwargs)
-
-
-def pdf_path(canonical: str) -> Path:
-    """Return the local cache path for a NeurIPS paper PDF."""
-    return stems.pdf_path(NAMESPACE, canonical)
 
 
 async def _fetch_bibtex(year: str, paper_hash: str) -> str | None:

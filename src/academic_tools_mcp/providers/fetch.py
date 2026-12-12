@@ -248,36 +248,14 @@ async def cached_markup_get(
     )
 
 
-async def cached_jats_get(
-    *,
-    single_flight: singleflight.SingleFlight,
-    namespace: str,
-    label: str,
-    canonical: str,
-    neg_ttl: float,
-    fetch_response: Callable[
-        [Callable[[str], dict[str, Any]]],
-        Awaitable[httpx.Response | dict[str, Any]],
-    ],
-    not_found_error: str,
-    force_refresh: bool = False,
-    sf_key: Hashable | None = None,
-) -> dict[str, Any]:
+async def cached_jats_get(**kwargs: Any) -> dict[str, Any]:
     """Run :func:`cached_markup_get` with standard JATS XML settings."""
     return await cached_markup_get(
-        single_flight=single_flight,
-        namespace=namespace,
-        label=label,
         entity="jats",
-        canonical=canonical,
-        neg_ttl=neg_ttl,
-        fetch_response=fetch_response,
-        not_found_error=not_found_error,
         kind="JATS XML",
         marker="<article",
         parse_detail="was not a JATS article",
-        force_refresh=force_refresh,
-        sf_key=sf_key,
+        **kwargs,
     )
 
 
