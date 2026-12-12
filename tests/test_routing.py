@@ -104,4 +104,4 @@ class TestResolveMetadata:
     )
     def test_resolve_metadata_and_source(self, identifier, expected_source, expected_canonical):
         assert routing.resolve_metadata(identifier) == (expected_source, expected_canonical)
-        assert routing.resolve_metadata_source(identifier) == expected_source
+        assert routing.resolve_metadata(identifier)[0] == expected_source

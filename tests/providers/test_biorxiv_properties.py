@@ -82,7 +82,7 @@ def test_every_spelling_routes_to_biorxiv(pair: tuple[str, str]) -> None:
     target = routing.resolve_target(spelling)
     assert target["namespace"] == biorxiv.NAMESPACE
     assert target["canonical"] == doi.lower()
-    assert routing.resolve_metadata_source(spelling) == "biorxiv"
+    assert routing.resolve_metadata(spelling)[0] == "biorxiv"
 
 
 @given(spellings())

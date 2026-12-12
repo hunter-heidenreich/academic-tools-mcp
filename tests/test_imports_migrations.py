@@ -70,7 +70,7 @@ class TestOldStyleArxivRouting:
     )
     def test_routes_to_the_arxiv_namespace(self, identifier):
         assert routing.resolve_target(identifier)["namespace"] == "arxiv"
-        assert routing.resolve_metadata_source(identifier) == "arxiv"
+        assert routing.resolve_metadata(identifier)[0] == "arxiv"
 
     def test_the_prefix_is_not_part_of_the_cache_key(self):
         prefixed = routing.resolve_target("arXiv:2301.00001v2")

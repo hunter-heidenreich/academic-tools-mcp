@@ -192,7 +192,7 @@ def _init_entry(
     )
     first = name_of(people[0]) if people else ""
     key = _build_key(first, year, title)
-    fields: list[tuple[str, str]] = [_title_field(title)]
+    fields: list[tuple[str, str]] = [("title", f"{{{{{_escape_bibtex(title)}}}}}")]
     _add_braced(fields, "author", _format_names(author_list, name_of))
     return key, fields, author_list
 
@@ -235,11 +235,6 @@ def _escape_doi(s: str) -> str:
 def _arxiv_eprint_from_doi(doi: str) -> str:
     """Bare, unversioned arXiv ID out of an arXiv DOI (preserving old-style case), or ``""``."""
     return arxiv.strip_version(arxiv.normalize_arxiv_id(doi)) if arxiv.is_arxiv_id(doi) else ""
-
-
-def _title_field(title: str) -> tuple[str, str]:
-    """Title field, double-braced so no style can case-fold acronyms away."""
-    return ("title", f"{{{{{_escape_bibtex(title)}}}}}")
 
 
 def _escaped_url(url: str) -> str:
@@ -529,8 +524,8 @@ def generate_crossref_bibtex(work: dict[str, Any], *, year: Any = None) -> str:
 
 # Emitted bare, so a style can localise them.
 _MONTH_MACROS = {
-    name: name[:3]
-    for name in (
+    m: m[:3]
+    for m in [
         "january",
         "february",
         "march",
@@ -543,7 +538,7 @@ _MONTH_MACROS = {
         "october",
         "november",
         "december",
-    )
+    ]
 }
 
 # "Computational Linguistics, Volume 49, Issue 1" → the journal precedes the volume.
@@ -569,13 +564,8 @@ def generate_acl_bibtex(paper: dict[str, Any]) -> str:
     authors = paper.get("authors")
     editors = paper.get("editors")
     year = _year_from_date(paper, "year")
-    key_people = (
-        authors
-        if isinstance(authors, list) and authors
-        else (editors if isinstance(editors, list) else [])
-    )
     key, fields, _ = _init_entry(
-        _str(paper.get("title")), authors, year, _flat_author_name, key_people=key_people
+        _str(paper.get("title")), authors, year, _flat_author_name, key_people=authors or editors
     )
     doi = doinorm.normalize(_str(paper.get("doi")))
     booktitle = _str(paper.get("booktitle"))
@@ -609,13 +599,9 @@ def generate_acl_bibtex(paper: dict[str, Any]) -> str:
 def _render_proceedings_bibtex(
     paper: dict[str, Any],
     *,
-    flat_str_authors: bool = False,
     default_venue: str = "",
     allow_misc: bool = False,
     include_volume: bool = False,
-    include_pages: bool = True,
-    include_doi: bool = False,
-    date_year_fallback: bool = False,
 ) -> str:
     """Return a proceedings record's verbatim BibTeX, or synthesize a fallback entry."""
     raw = _str(paper.get("bibtex")).strip()
@@ -623,24 +609,24 @@ def _render_proceedings_bibtex(
         return raw
 
     raw_year = as_int(paper.get("year"))
-    if raw_year is not None and raw_year > 0:
-        year = str(raw_year)
-    else:
-        year = _year_from_date(paper, "year") if date_year_fallback else ""
+    year = (
+        str(raw_year) if raw_year is not None and raw_year > 0 else _year_from_date(paper, "year")
+    )
 
-    authors = str_list(paper.get("authors")) if flat_str_authors else paper.get("authors")
-    name_of = _str if flat_str_authors else _flat_author_name
-
-    key, fields, _ = _init_entry(_str(paper.get("title")), authors, year, name_of)
+    key, fields, _ = _init_entry(
+        _str(paper.get("title")),
+        paper.get("authors"),
+        year,
+        lambda a: a if isinstance(a, str) else _flat_author_name(a),
+    )
     venue = _str(paper.get("venue")).strip() or default_venue
     if venue:
         _add_escaped(fields, "booktitle", venue)
     if include_volume:
         _add_escaped(fields, "volume", _str(paper.get("volume")))
     _add_braced(fields, "year", year)
-    if include_pages:
-        _add_braced(fields, "pages", _pages(paper.get("pages")))
-    if include_doi and (doi := doinorm.normalize(_str(paper.get("doi")))):
+    _add_braced(fields, "pages", _pages(paper.get("pages")))
+    if doi := doinorm.normalize(_str(paper.get("doi"))):
         _add_doi(fields, "doi", doi)
     if url := _str(paper.get("url")).strip():
         _add_braced(fields, "url", _escaped_url(url))
@@ -650,13 +636,7 @@ def _render_proceedings_bibtex(
 
 def generate_openreview_bibtex(note: dict[str, Any]) -> str:
     """Return OpenReview's verbatim ``_bibtex`` entry, or synthesize a fallback if absent."""
-    return _render_proceedings_bibtex(
-        note,
-        flat_str_authors=True,
-        allow_misc=True,
-        include_pages=False,
-        date_year_fallback=True,
-    )
+    return _render_proceedings_bibtex(note, allow_misc=True)
 
 
 def generate_pmlr_bibtex(paper: dict[str, Any]) -> str:
@@ -670,5 +650,4 @@ def generate_neurips_bibtex(paper: dict[str, Any]) -> str:
         paper,
         default_venue="Advances in Neural Information Processing Systems",
         include_volume=True,
-        include_doi=True,
     )

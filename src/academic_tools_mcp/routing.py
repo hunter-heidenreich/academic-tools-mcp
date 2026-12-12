@@ -49,21 +49,16 @@ _ROUTES = (
 def resolve_target(identifier: str) -> Target:
     """Resolve *identifier* to its provider namespace, canonical key, and PDF path (fallback: ``manual``)."""
     normalized = doinorm.normalize(identifier)
-
     for route in _ROUTES:
         if route.claims(normalized):
-            canonical = route.canonical_key(normalized)
-            return Target(
-                namespace=route.namespace,
-                canonical=canonical,
-                pdf_path=stems.pdf_path(route.namespace, canonical),
-            )
-
-    canonical = doinorm.canonical(normalized)
+            namespace, canonical = route.namespace, route.canonical_key(normalized)
+            break
+    else:
+        namespace, canonical = NAMESPACE, doinorm.canonical(normalized)
     return Target(
-        namespace=NAMESPACE,
+        namespace=namespace,
         canonical=canonical,
-        pdf_path=stems.pdf_path(NAMESPACE, canonical),
+        pdf_path=stems.pdf_path(namespace, canonical),
     )
 
 
@@ -84,8 +79,3 @@ def resolve_metadata(identifier: str) -> tuple[MetadataSource, str] | tuple[None
     if openalex.is_work_id(identifier):
         return "openalex", openalex.canonical_work_id(identifier)
     return None, None
-
-
-def resolve_metadata_source(identifier: str) -> MetadataSource | None:
-    """Detect which provider should serve *metadata* for *identifier*, or ``None``."""
-    return resolve_metadata(identifier)[0]
