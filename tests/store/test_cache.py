@@ -50,6 +50,7 @@ class TestNamespaceVocabulary:
             "biorxiv",
             "crossref",
             "manual",
+            "neurips",
             "oa_download",
             "openalex",
             "opencitations",

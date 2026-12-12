@@ -32,7 +32,7 @@ from ..app import (
 )
 from ..download import artifact
 from ..papers import pdf_inspect
-from ..providers import acl, arxiv, biorxiv, openalex, openreview, pmc, pmlr
+from ..providers import acl, arxiv, biorxiv, neurips, openalex, openreview, pmc, pmlr
 from ..util import doinorm
 
 SECTION_HARNESS_CAP = 200000
@@ -172,6 +172,8 @@ async def _download_pdf_by_provider(
         result = await openreview.download_pdf(identifier, force_refresh=force_refresh)
     elif ns == pmlr.NAMESPACE:
         result = await pmlr.download_pdf(identifier, force_refresh=force_refresh)
+    elif ns == neurips.NAMESPACE:
+        result = await neurips.download_pdf(identifier, force_refresh=force_refresh)
     elif allow_oa_url:
         result = await openaccess.download_pdf(identifier, force_refresh=force_refresh)
     else:

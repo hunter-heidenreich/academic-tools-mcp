@@ -4,14 +4,16 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Literal, NamedTuple, TypedDict
 
-from .providers import acl, arxiv, biorxiv, openalex, openreview, pmlr
+from .providers import acl, arxiv, biorxiv, neurips, openalex, openreview, pmlr
 from .store import stems
 from .util import doinorm
 
 # On-disk fallback namespace for unclaimed identifiers (kept as "manual" for cache compatibility).
 NAMESPACE = "manual"
 
-MetadataSource = Literal["arxiv", "biorxiv", "acl_anthology", "openreview", "pmlr", "openalex"]
+MetadataSource = Literal[
+    "arxiv", "biorxiv", "acl_anthology", "openreview", "pmlr", "neurips", "openalex"
+]
 
 
 class Target(TypedDict):
@@ -43,6 +45,7 @@ _ROUTES = (
         openreview.pdf_path,
     ),
     _Route(pmlr.is_pmlr_id, pmlr.NAMESPACE, pmlr.canonical_key, pmlr.pdf_path),
+    _Route(neurips.is_neurips_id, neurips.NAMESPACE, neurips.canonical_key, neurips.pdf_path),
 )
 
 
@@ -73,6 +76,7 @@ _METADATA_SOURCE_BY_NAMESPACE: dict[str, MetadataSource] = {
     acl.NAMESPACE: "acl_anthology",
     openreview.NAMESPACE: "openreview",
     pmlr.NAMESPACE: "pmlr",
+    neurips.NAMESPACE: "neurips",
 }
 
 

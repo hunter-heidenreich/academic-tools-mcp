@@ -17,6 +17,12 @@ grouped by milestone rather than per commit.
 
 ### Added
 
+- **NeurIPS proceedings provider (`proceedings.neurips.cc`).** Added
+  `providers/neurips.py` and `providers/neurips_parse.py` covering NeurIPS 1987–present
+  with zero auth: `search_neurips` (30-day cached annual index), `neurips:<year>/<hash>`
+  routing across all five unified paper tools (including verbatim `-Bibtex.bib`), and
+  `download_pdf("neurips:...")`.
+
 - **PMLR proceedings provider (`proceedings.mlr.press`).** Added `providers/pmlr.py`
   and `providers/pmlr_parse.py` covering ICML, AISTATS, COLT, CoRL, and CHIL with
   zero auth: `search_pmlr` (volume search by `volume` or `venue` + `year`, 30-day
