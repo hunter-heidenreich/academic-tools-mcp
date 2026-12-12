@@ -557,3 +557,128 @@ class TestGetNoteAndAuth:
         assert r1["openreview_id"] == "noteOne123"
         assert r2["openreview_id"] == "noteTwo456"
         assert logins == 1
+
+
+_PDF_BYTES = b"%PDF-1.4\n1 0 obj\n<<>>\nendobj\n%%EOF\n"
+
+
+class TestDownloadPdf:
+    @pytest.mark.asyncio
+    async def test_invalid_identifier_refused_without_network(self):
+        result = await openreview.download_pdf("bare-not-openreview")
+        assert result["not_found"] is True
+
+    @pytest.mark.asyncio
+    async def test_cached_pdf_serves_without_credentials(self):
+        dest = openreview.pdf_path("sGpCzsfd1K")
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        dest.write_bytes(_PDF_BYTES)
+
+        result = await openreview.download_pdf("openreview:sGpCzsfd1K")
+        assert result["cached"] is True
+        assert result["openreview_id"] == "sGpCzsfd1K"
+        assert result["size_bytes"] == len(_PDF_BYTES)
+
+    @pytest.mark.asyncio
+    async def test_missing_credentials_not_negative_cached(self):
+        result = await openreview.download_pdf("openreview:sGpCzsfd1K")
+        assert result["retryable"] is False
+        assert "OPENREVIEW_USERNAME" in result["error"]
+        assert cache.get_negative(openreview.NAMESPACE, "downloads", "sGpCzsfd1K") is None
+
+    @pytest.mark.asyncio
+    async def test_v2_pdf_download_streams_and_caches(self, monkeypatch):
+        _set_creds(monkeypatch)
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            if request.method == "POST" and request.url.path == "/login":
+                return _json_resp(200, {"token": "tok-pdf"})
+            if request.method == "GET" and request.url.path == "/pdf":
+                assert request.url.host == "api2.openreview.net"
+                assert request.url.params["id"] == "sGpCzsfd1K"
+                assert request.headers.get("authorization") == "Bearer tok-pdf"
+                return httpx.Response(
+                    200,
+                    headers={"content-type": "application/pdf"},
+                    content=_PDF_BYTES,
+                )
+            raise AssertionError(f"unexpected: {request}")
+
+        seen = stub_transport(monkeypatch, handler, provider=openreview)
+
+        first = await openreview.download_pdf("openreview:sGpCzsfd1K")
+        second = await openreview.download_pdf("https://openreview.net/pdf?id=sGpCzsfd1K")
+
+        assert first["cached"] is False
+        assert first["openreview_id"] == "sGpCzsfd1K"
+        assert first["size_bytes"] == len(_PDF_BYTES)
+        assert second["cached"] is True
+        assert len(seen) == 2  # 1 login + 1 PDF stream
+
+    @pytest.mark.asyncio
+    async def test_401_on_pdf_relogins_and_retries(self, monkeypatch):
+        _set_creds(monkeypatch)
+        logins = 0
+        gets = 0
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            nonlocal logins, gets
+            if request.method == "POST":
+                logins += 1
+                return _json_resp(200, {"token": f"tok-{logins}"})
+            gets += 1
+            if gets == 1:
+                return httpx.Response(401, content=b"Unauthorized")
+            assert request.headers.get("authorization") == "Bearer tok-2"
+            return httpx.Response(
+                200, headers={"content-type": "application/pdf"}, content=_PDF_BYTES
+            )
+
+        stub_transport(monkeypatch, handler, provider=openreview)
+
+        result = await openreview.download_pdf("openreview:sGpCzsfd1K")
+        assert result["cached"] is False
+        assert logins == 2
+        assert gets == 2
+
+    @pytest.mark.asyncio
+    async def test_v2_404_falls_back_to_v1_pdf(self, monkeypatch):
+        _set_creds(monkeypatch)
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            if request.method == "POST":
+                return _json_resp(200, {"token": f"tok-{request.url.host}"})
+            if request.url.host == "api2.openreview.net":
+                return httpx.Response(404, content=b"Not Found")
+            if request.url.host == "api.openreview.net":
+                assert request.headers.get("authorization") == "Bearer tok-api.openreview.net"
+                return httpx.Response(
+                    200, headers={"content-type": "application/pdf"}, content=_PDF_BYTES
+                )
+            raise AssertionError(f"unexpected: {request}")
+
+        stub_transport(monkeypatch, handler, provider=openreview)
+
+        result = await openreview.download_pdf("openreview:cGDAkQo1C0p")
+        assert result["cached"] is False
+        assert result["openreview_id"] == "cGDAkQo1C0p"
+        assert openreview.pdf_path("cGDAkQo1C0p").read_bytes() == _PDF_BYTES
+
+    @pytest.mark.asyncio
+    async def test_dual_404_is_negative_cached(self, monkeypatch):
+        _set_creds(monkeypatch)
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            if request.method == "POST":
+                return _json_resp(200, {"token": "tok"})
+            return httpx.Response(404, content=b"Not Found")
+
+        seen = stub_transport(monkeypatch, handler, provider=openreview)
+
+        r1 = await openreview.download_pdf("openreview:missing1234")
+        r2 = await openreview.download_pdf("openreview:missing1234")
+
+        assert r1["retryable"] is False
+        assert r2["retryable"] is False
+        # 2 logins + 2 404s on first call; 0 new HTTP requests on second (negative cache).
+        assert len(seen) == 4

@@ -30,7 +30,7 @@ from ..app import (
     resolve_paper_target,
 )
 from ..download import artifact
-from ..providers import acl, arxiv, biorxiv, openalex, pmc
+from ..providers import acl, arxiv, biorxiv, openalex, openreview, pmc
 from ..util import doinorm
 
 SECTION_HARNESS_CAP = 200000
@@ -166,6 +166,8 @@ async def _download_pdf_by_provider(
         result = await acl.download_pdf(identifier, force_refresh=force_refresh)
     elif ns == biorxiv.NAMESPACE:
         result = await biorxiv.download_pdf(identifier, force_refresh=force_refresh)
+    elif ns == openreview.NAMESPACE:
+        result = await openreview.download_pdf(identifier, force_refresh=force_refresh)
     elif allow_oa_url:
         result = await openaccess.download_pdf(identifier, force_refresh=force_refresh)
     else:
@@ -173,7 +175,8 @@ async def _download_pdf_by_provider(
             "error": (
                 f"Cannot auto-download PDF for identifier: {identifier!r}. "
                 "Direct download is only supported for arXiv IDs, "
-                "bioRxiv/medRxiv DOIs (10.1101/...), and ACL Anthology papers."
+                "bioRxiv/medRxiv DOIs (10.1101/...), ACL Anthology papers, "
+                "and OpenReview IDs (openreview:<id>)."
             ),
             "suggestion": (
                 "For a generic publisher DOI or OpenAlex work ID, retry with "
@@ -219,10 +222,10 @@ async def download_pdf(
 ) -> dict[str, Any]:
     """Download and cache a paper's PDF (step 1 of the PDF pipeline).
 
-    Auto-downloads arXiv, bioRxiv/medRxiv, and ACL Anthology; other DOIs require
-    ``allow_oa_url=True`` (fetches only OpenAlex's OA URL) or ``import_paper``.
-    A fresh download drops derived markdown/sections (except imported/HTML/JATS
-    unless ``force_refresh=True``).
+    Auto-downloads arXiv, bioRxiv/medRxiv, ACL Anthology, and OpenReview; other
+    DOIs require ``allow_oa_url=True`` (fetches only OpenAlex's OA URL) or
+    ``import_paper``. A fresh download drops derived markdown/sections (except
+    imported/HTML/JATS unless ``force_refresh=True``).
     """
     async with _progress_heartbeat(ctx, f"PDF download for {identifier}"):
         return _strip_internal_paths(

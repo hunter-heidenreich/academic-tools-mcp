@@ -16,6 +16,7 @@ from typing import Any, Literal, NamedTuple
 
 import httpx
 
+from ..download import artifact, protocol, streaming
 from ..net import clients, http
 from ..net.throttle import SubGap, Throttle
 from ..store import cache, singleflight, stems
@@ -43,6 +44,7 @@ __all__ = [
     "SearchField",
     "canonical_key",
     "credentials_configured",
+    "download_pdf",
     "extract_openreview_id",
     "extract_year",
     "get_note",
@@ -72,6 +74,11 @@ MAX_SEARCH_LIMIT = 25
 _SEARCH_TTL_SECONDS = 86400.0
 # Per-note records (7d positive TTL, matching bioRxiv/ACL/PwC).
 _NOTE_TTL_SECONDS = 7 * 86400.0
+# Definitive PDF-download failures negative-cached for 24h (matching ACL / OA).
+_DOWNLOAD_NEG_ENTITY = "downloads"
+_DOWNLOAD_NEG_TTL_SECONDS = 86400.0
+_PDF_TIMEOUT_SECONDS = 60.0
+PDF_URL = "https://openreview.net/pdf?id={}"
 
 # OpenReview caps tokenExpiresIn at 604,800s (7 days); refresh 5 minutes early.
 _MAX_TOKEN_TTL_SECONDS = 604_800.0
@@ -146,6 +153,92 @@ async def _throttled_v1_get(url: str, **kwargs: Any) -> httpx.Response:
 def pdf_path(canonical: str) -> Path:
     """Return the local cache path for an OpenReview paper PDF."""
     return stems.pdf_path(NAMESPACE, canonical)
+
+
+async def _stream_pdf_from(
+    api_version: ApiVersion, canonical: str, dest: Path
+) -> tuple[dict[str, Any], bool]:
+    """Stream a PDF from *api_version*'s ``/pdf?id=`` endpoint with bearer auth and 1x 401 retry.
+
+    Returns ``(result, is_404)``.
+    """
+    token, err = await _get_token(api_version)
+    if err is not None or token is None:
+        return err or _missing_credentials_error(), False
+
+    url = f"{_base_url(api_version)}/pdf?id={canonical}"
+    not_found_msg = f"PDF not found on {LABEL} for: {canonical}"
+
+    async def _attempt(bearer: str) -> dict[str, Any]:
+        return await streaming.stream_to_file(
+            _get_client(),
+            url,
+            dest,
+            slot_factory=lambda: _throttle.slot(url),
+            namespace=NAMESPACE,
+            provider_label=LABEL,
+            timeout=_PDF_TIMEOUT_SECONDS,
+            not_found_message=not_found_msg,
+            require_pdf=True,
+            headers={"Authorization": f"Bearer {bearer}"},
+        )
+
+    result = await _attempt(token)
+    if "error" in result and f"{LABEL} HTTP 401:" in str(result["error"]):
+        _tokens.pop(api_version, None)
+        new_token, relogin_err = await _get_token(api_version, force_refresh=True)
+        if relogin_err is not None or new_token is None:
+            return relogin_err or _missing_credentials_error(), False
+        result = await _attempt(new_token)
+
+    is_404 = result.get("error") == not_found_msg
+    return result, is_404
+
+
+async def download_pdf(identifier: str, *, force_refresh: bool = False) -> dict[str, Any]:
+    """Download and cache an OpenReview PDF via authenticated API v2 → v1 fallback.
+
+    Serves an already-cached PDF without requiring credentials. On a cache miss,
+    requires ``OPENREVIEW_USERNAME`` and ``OPENREVIEW_PASSWORD``; missing or rejected
+    credentials fail immediately without negative-caching.
+    """
+    canonical = extract_openreview_id(identifier)
+    if canonical is None:
+        return http.not_found(f"Not an {LABEL} ID: {identifier}")
+
+    dest = pdf_path(canonical)
+    extra = {"openreview_id": canonical, "pdf_url": PDF_URL.format(canonical)}
+
+    if not force_refresh and (hit := artifact.cached_hit(dest)) is not None:
+        return {**extra, **hit}
+
+    # Validate credentials & v2 login before entering cached_download so auth
+    # failures are never negative-cached against the paper.
+    if not credentials_configured():
+        return _missing_credentials_error()
+    _, login_err = await _get_token("v2")
+    if login_err is not None:
+        return login_err
+
+    async def _fetch() -> dict[str, Any]:
+        res_v2, is_404 = await _stream_pdf_from("v2", canonical, dest)
+        if not is_404:
+            return res_v2
+        res_v1, _ = await _stream_pdf_from("v1", canonical, dest)
+        return res_v1
+
+    return await protocol.cached_download(
+        single_flight=_single_flight,
+        namespace=NAMESPACE,
+        entity=_DOWNLOAD_NEG_ENTITY,
+        canonical=canonical,
+        dest=dest,
+        fetch=_fetch,
+        neg_ttl=_DOWNLOAD_NEG_TTL_SECONDS,
+        force_refresh=force_refresh,
+        extra_fields=extra,
+        sf_key=("pdf", canonical),
+    )
 
 
 def _base_url(api_version: ApiVersion) -> str:

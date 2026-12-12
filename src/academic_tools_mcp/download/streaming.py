@@ -97,6 +97,7 @@ async def stream_to_file(
     timeout: float,  # noqa: ASYNC109 — httpx's own timeout, not a cancel scope
     not_found_message: str | None = None,
     require_pdf: bool = False,
+    headers: dict[str, str] | None = None,
 ) -> dict[str, Any]:
     """Stream a GET response atomically to ``dest`` while holding ``slot_factory()``.
 
@@ -119,7 +120,10 @@ async def stream_to_file(
                 req_hooks.append(_require_public_url)
         elif not http.is_public_http_url(url):
             raise httpx.InvalidURL(f"Disallowed non-public host in URL: {url}")
-        async with slot_factory(), client.stream("GET", url, timeout=timeout) as response:
+        stream_kwargs: dict[str, Any] = {"timeout": timeout}
+        if headers:
+            stream_kwargs["headers"] = headers
+        async with slot_factory(), client.stream("GET", url, **stream_kwargs) as response:
             if response.status_code == 404:
                 return _err(not_found_message or f"{provider_label}: PDF not found at {url}")
             # Not `>= 400`: a Location-less 3xx lands here, and sniffing one for
