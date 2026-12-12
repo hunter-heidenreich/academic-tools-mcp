@@ -1,7 +1,7 @@
 """bioRxiv/medRxiv client. One API, two servers the shared ``DOI_PREFIX`` can't tell apart."""
 
 import re
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from pathlib import Path
 from typing import Any
 from urllib.parse import quote, urlsplit
@@ -315,6 +315,55 @@ async def _fetch_collection(url: str) -> list[dict[str, Any]] | None:
     return _collection_of(response.json())
 
 
+def _valid_doi_url(bare: str, url: str) -> bool:
+    """Whether ``bare`` has no empty path segments and ``url`` addresses a single record."""
+    return "" not in bare.split("/") and http.addresses_a_record(url)
+
+
+async def _cached_collection_lookup(
+    *,
+    entity: str,
+    canonical: str,
+    not_found_error: str,
+    fetch_record: Callable[[], Awaitable[dict[str, Any] | None]],
+    force_refresh: bool,
+    sf_key: Any = None,
+) -> dict[str, Any]:
+    """Run bioRxiv's single-flight cached lookup around a collection fetcher.
+
+    ``fetch_record`` returns a parsed record, ``None`` for a definitive miss
+    (negative-cached for ``_NEG_TTL_SECONDS``), or an error dict (uncached).
+    """
+
+    async def _fetch() -> dict[str, Any]:
+        try:
+            record = await fetch_record()
+        except http.JSON_PARSE_ERRORS:
+            return http.parse_error_dict(LABEL)
+        except http.HTTPX_ERRORS as e:
+            return http.error_dict(LABEL, e)
+
+        if record is None:
+            err = http.not_found(not_found_error)
+            cache.put_negative(NAMESPACE, entity, canonical, err, ttl_seconds=_NEG_TTL_SECONDS)
+            return err
+        if "error" in record:
+            return record
+        cache.put(NAMESPACE, entity, canonical, record)
+        return record
+
+    return await cache.cached_lookup(
+        single_flight=_single_flight,
+        namespace=NAMESPACE,
+        entity=entity,
+        canonical=canonical,
+        positive_ttl=_POSITIVE_TTL_SECONDS,
+        fetch=_fetch,
+        force_refresh=force_refresh,
+        sf_key=sf_key,
+    )
+
+
 async def get_publication(doi: str, server: str, *, force_refresh: bool = False) -> dict[str, Any]:
     """The journal version bioRxiv links a preprint to: ``{published_doi, published_journal, published_date}``.
 
@@ -326,35 +375,20 @@ async def get_publication(doi: str, server: str, *, force_refresh: bool = False)
     server = "medrxiv" if server == "medrxiv" else "biorxiv"
     not_found_error = f"No published version found for DOI: {doi}"
 
-    async def _fetch() -> dict[str, Any]:
+    async def _fetch_record() -> dict[str, Any] | None:
         url = f"{_BASE_URL}/pubs/{server}/{quote(bare, safe='/')}/na/json"
-        if "" in bare.split("/") or not http.addresses_a_record(url):
+        if not _valid_doi_url(bare, url):
             return http.not_found(not_found_error)
-
-        try:
-            collection = await _fetch_collection(url)
-            if collection is None:
-                return http.parse_error_dict(LABEL)
-            if not collection:
-                err = http.not_found(not_found_error)
-                cache.put_negative(NAMESPACE, "pubs", canonical, err, ttl_seconds=_NEG_TTL_SECONDS)
-                return err
-            publication = _parse_publication(collection[0])
-        except http.JSON_PARSE_ERRORS:
+        collection = await _fetch_collection(url)
+        if collection is None:
             return http.parse_error_dict(LABEL)
-        except http.HTTPX_ERRORS as e:
-            return http.error_dict(LABEL, e)
+        return _parse_publication(collection[0]) if collection else None
 
-        cache.put(NAMESPACE, "pubs", canonical, publication)
-        return publication
-
-    return await cache.cached_lookup(
-        single_flight=_single_flight,
-        namespace=NAMESPACE,
+    return await _cached_collection_lookup(
         entity="pubs",
         canonical=canonical,
-        positive_ttl=_POSITIVE_TTL_SECONDS,
-        fetch=_fetch,
+        not_found_error=not_found_error,
+        fetch_record=_fetch_record,
         force_refresh=force_refresh,
         sf_key=("pubs", canonical),
     )
@@ -381,7 +415,7 @@ async def _get_details(doi: str, *, force_refresh: bool = False) -> dict[str, An
     canonical = bare.lower()
     not_found_error = f"No paper found for DOI: {doi}"
 
-    async def _fetch() -> dict[str, Any]:
+    async def _fetch_record() -> dict[str, Any] | None:
         # Quoted so a reserved character in the DOI can't split the path.
         path_doi = quote(bare, safe="/")
         first, second = (
@@ -390,52 +424,31 @@ async def _get_details(doi: str, *, force_refresh: bool = False) -> dict[str, An
 
         # The DOI is a *middle* segment, so an empty one needs catching too: both
         # shorten the path to a live route. Uncached — no request was spent.
-        if "" in bare.split("/") or not http.addresses_a_record(first):
+        if not _valid_doi_url(bare, first):
             return http.not_found(not_found_error)
 
-        try:
-            collection = await _fetch_collection(first)
+        collection = await _fetch_collection(first)
+        if not collection:
+            # The details API answers an unknown DOI with 200 and an empty
+            # collection, never a 404, so the other server always gets a chance.
+            fallback = await _fetch_collection(second)
+            if not fallback:
+                # Definitive only if *both* servers answered well-formed; either one
+                # garbled and nothing was established — retryable, uncached.
+                if collection is None or fallback is None:
+                    return http.parse_error_dict(LABEL)
+                return None
+            collection = fallback
 
-            if not collection:
-                # The details API answers an unknown DOI with 200 and an empty
-                # collection, never a 404, so the other server always gets a chance.
-                # A wrong-shape first response falls through here too: the other may
-                # still answer cleanly. (A body that doesn't parse at all never reaches
-                # this branch — it raises at `.json()`.)
-                fallback = await _fetch_collection(second)
-
-                if not fallback:
-                    # Definitive only if *both* servers answered well-formed; either one
-                    # garbled and nothing was established — retryable, uncached.
-                    if collection is None or fallback is None:
-                        return http.parse_error_dict(LABEL)
-                    err = http.not_found(not_found_error)
-                    cache.put_negative(
-                        NAMESPACE, "papers", canonical, err, ttl_seconds=_NEG_TTL_SECONDS
-                    )
-                    return err
-
-                collection = fallback
-
-            paper = _parse_paper(max(collection, key=_safe_version), bare)
-            paper["versions"] = _parse_versions(collection)
-        except http.JSON_PARSE_ERRORS:
-            # A 200 body we couldn't parse is transient, not "not found" — never
-            # negative-cached.
-            return http.parse_error_dict(LABEL)
-        except http.HTTPX_ERRORS as e:
-            return http.error_dict(LABEL, e)
-
-        cache.put(NAMESPACE, "papers", canonical, paper)
+        paper = _parse_paper(max(collection, key=_safe_version), bare)
+        paper["versions"] = _parse_versions(collection)
         return paper
 
-    return await cache.cached_lookup(
-        single_flight=_single_flight,
-        namespace=NAMESPACE,
+    return await _cached_collection_lookup(
         entity="papers",
         canonical=canonical,
-        positive_ttl=_POSITIVE_TTL_SECONDS,
-        fetch=_fetch,
+        not_found_error=not_found_error,
+        fetch_record=_fetch_record,
         force_refresh=force_refresh,
     )
 

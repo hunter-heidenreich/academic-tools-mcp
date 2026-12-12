@@ -171,11 +171,12 @@ def work_date(work: dict[str, Any]) -> tuple[int | None, str | None]:
     for key in _DATE_KEYS:
         parts = as_dict(work.get(key)).get("date-parts")
         first = parts[0] if isinstance(parts, list) and parts else []
-        if isinstance(first, list) and first and (year := as_int(first[0])) is not None:
-            iso = f"{year:04d}"
-            if len(first) >= 2 and (month := as_int(first[1])) is not None:
-                iso += f"-{month:02d}"
-                if len(first) >= 3 and (day := as_int(first[2])) is not None:
-                    iso += f"-{day:02d}"
-            return year, iso
+        if not isinstance(first, list) or not first or (year := as_int(first[0])) is None:
+            continue
+        segs = [f"{year:04d}"]
+        for part in first[1:3]:
+            if (num := as_int(part)) is None:
+                break
+            segs.append(f"{num:02d}")
+        return year, "-".join(segs)
     return None, None

@@ -3,6 +3,8 @@
 import asyncio
 import re
 from collections.abc import Awaitable, Callable
+from dataclasses import dataclass
+from functools import partial
 from typing import Any, Literal
 from urllib.parse import quote
 
@@ -164,9 +166,54 @@ def _warm_work_item(work: dict[str, Any], *, put_doiless: bool = False) -> dict[
     return _warm_work_mappings(work, doi=doi)
 
 
-def _traded_ids(work: dict[str, Any]) -> dict[str, Any]:
-    """Warm ``works`` and return the ``{doi, openalex_id}`` mapping for non-DOI resolution."""
-    return _warm_work_item(work, put_doiless=True)
+@dataclass(frozen=True, slots=True)
+class _IdSpec:
+    """Shared metadata for singleton and batch non-DOI OpenAlex ID resolvers."""
+
+    entity: str
+    path_prefix: str
+    filter_key: str
+    sf_kind: str
+    not_found_label: str
+    normalize: Callable[[str], str]
+    canonicalize: Callable[[str], str]
+    shape_re: re.Pattern[str]
+    extract_key: Callable[[dict[str, Any]], str | None]
+
+
+_PMID_SPEC = _IdSpec(
+    entity="pmids",
+    path_prefix="pmid:",
+    filter_key="pmid",
+    sf_kind="pmid",
+    not_found_label="PMID",
+    normalize=normalize_pmid,
+    canonicalize=normalize_pmid,
+    shape_re=_PMID_RE,
+    extract_key=_extract_batch_pmid,
+)
+_PMCID_SPEC = _IdSpec(
+    entity="pmcids",
+    path_prefix="pmcid:",
+    filter_key="pmcid",
+    sf_kind="pmcid",
+    not_found_label="PMCID",
+    normalize=normalize_pmcid,
+    canonicalize=canonical_pmcid,
+    shape_re=_PMCID_RE,
+    extract_key=_extract_batch_pmcid,
+)
+_WORK_ID_SPEC = _IdSpec(
+    entity="work_ids",
+    path_prefix="",
+    filter_key="openalex",
+    sf_kind="work_id",
+    not_found_label="OpenAlex ID",
+    normalize=canonical_work_id,
+    canonicalize=canonical_work_id,
+    shape_re=_WORK_ID_RE,
+    extract_key=_extract_batch_work_id,
+)
 
 
 async def _fetch_singleton(
@@ -207,67 +254,39 @@ async def _fetch_singleton(
 
 
 async def _resolve_id(
+    identifier: str,
+    spec: _IdSpec,
     *,
-    entity: str,
-    path_prefix: str,
-    bare: str,
-    canonical: str,
-    not_found_error: str,
-    sf_kind: str,
     force_refresh: bool,
 ) -> dict[str, Any]:
     """Trade a non-DOI identifier for ``{doi, openalex_id}`` and warm ``works``."""
+    bare = spec.normalize(identifier)
+    canonical = spec.canonicalize(identifier)
     return await _fetch_singleton(
-        entity=entity,
-        url=f"{OPENALEX_BASE_URL}/works/{path_prefix}{quote(bare, safe='')}",
+        entity=spec.entity,
+        url=f"{OPENALEX_BASE_URL}/works/{spec.path_prefix}{quote(bare, safe='')}",
         bare=bare,
         canonical=canonical,
-        not_found_error=not_found_error,
-        sf_key=(sf_kind, canonical),
+        not_found_error=f"No work found for {spec.not_found_label}: {identifier}",
+        sf_key=(spec.sf_kind, canonical),
         force_refresh=force_refresh,
-        store=_traded_ids,
+        store=partial(_warm_work_item, put_doiless=True),
     )
 
 
 async def resolve_pmid(pmid: str, *, force_refresh: bool = False) -> dict[str, Any]:
     """Trade a PMID for the paper's DOI (or OpenAlex work ID when DOI-less)."""
-    canonical = normalize_pmid(pmid)
-    return await _resolve_id(
-        entity="pmids",
-        path_prefix="pmid:",
-        bare=canonical,
-        canonical=canonical,
-        not_found_error=f"No work found for PMID: {pmid}",
-        sf_kind="pmid",
-        force_refresh=force_refresh,
-    )
+    return await _resolve_id(pmid, _PMID_SPEC, force_refresh=force_refresh)
 
 
 async def resolve_pmcid(pmcid: str, *, force_refresh: bool = False) -> dict[str, Any]:
     """Trade a PMCID for the paper's DOI (or OpenAlex work ID when DOI-less)."""
-    return await _resolve_id(
-        entity="pmcids",
-        path_prefix="pmcid:",
-        bare=normalize_pmcid(pmcid),
-        canonical=canonical_pmcid(pmcid),
-        not_found_error=f"No work found for PMCID: {pmcid}",
-        sf_kind="pmcid",
-        force_refresh=force_refresh,
-    )
+    return await _resolve_id(pmcid, _PMCID_SPEC, force_refresh=force_refresh)
 
 
 async def resolve_work_id(work_id: str, *, force_refresh: bool = False) -> dict[str, Any]:
     """Trade an OpenAlex work ID for the paper's DOI (or ``None`` when DOI-less)."""
-    canonical = canonical_work_id(work_id)
-    return await _resolve_id(
-        entity="work_ids",
-        path_prefix="",
-        bare=canonical,
-        canonical=canonical,
-        not_found_error=f"No work found for OpenAlex ID: {work_id}",
-        sf_kind="work_id",
-        force_refresh=force_refresh,
-    )
+    return await _resolve_id(work_id, _WORK_ID_SPEC, force_refresh=force_refresh)
 
 
 async def _get_entity(
@@ -794,13 +813,8 @@ async def get_works_batch(
 
 async def _resolve_ids_batch(
     identifiers: list[str],
+    spec: _IdSpec,
     *,
-    entity: str,
-    filter_key: str,
-    canonicalize: Callable[[str], str],
-    shape_re: re.Pattern[str],
-    extract_key: Callable[[dict[str, Any]], str | None],
-    not_found_label: str,
     force_refresh: bool = False,
 ) -> dict[str, dict[str, Any]]:
     """Shared batch resolver for PMIDs, PMCIDs, and OpenAlex work IDs."""
@@ -808,21 +822,21 @@ async def _resolve_ids_batch(
     def _store_id_work(
         work: dict[str, Any], chunk_set: set[str]
     ) -> tuple[str, dict[str, Any]] | None:
-        key = extract_key(work)
+        key = spec.extract_key(work)
         if key is None or key not in chunk_set:
             return None
-        mapping = _traded_ids(work)
-        cache.put(NAMESPACE, entity, key, mapping)
+        mapping = _warm_work_item(work, put_doiless=True)
+        cache.put(NAMESPACE, spec.entity, key, mapping)
         return key, mapping
 
     return await _run_filter_batch(
         identifiers,
-        entity=entity,
-        filter_key=filter_key,
-        canonicalize=canonicalize,
-        not_found_label=not_found_label,
+        entity=spec.entity,
+        filter_key=spec.filter_key,
+        canonicalize=spec.canonicalize,
+        not_found_label=spec.not_found_label,
         store_work_item=_store_id_work,
-        shape_re=shape_re,
+        shape_re=spec.shape_re,
         force_refresh=force_refresh,
     )
 
@@ -839,16 +853,7 @@ async def resolve_pmids_batch(
     work so follow-up ``resolve_pmid`` and ``get_works_batch`` calls hit the
     cache with zero additional HTTP requests.
     """
-    return await _resolve_ids_batch(
-        pmids,
-        entity="pmids",
-        filter_key="pmid",
-        canonicalize=normalize_pmid,
-        shape_re=_PMID_RE,
-        extract_key=_extract_batch_pmid,
-        not_found_label="PMID",
-        force_refresh=force_refresh,
-    )
+    return await _resolve_ids_batch(pmids, _PMID_SPEC, force_refresh=force_refresh)
 
 
 async def resolve_work_ids_batch(
@@ -863,16 +868,7 @@ async def resolve_work_ids_batch(
     work so follow-up ``resolve_work_id`` and ``get_works_batch`` calls hit the
     cache with zero additional HTTP requests.
     """
-    return await _resolve_ids_batch(
-        work_ids,
-        entity="work_ids",
-        filter_key="openalex",
-        canonicalize=canonical_work_id,
-        shape_re=_WORK_ID_RE,
-        extract_key=_extract_batch_work_id,
-        not_found_label="OpenAlex ID",
-        force_refresh=force_refresh,
-    )
+    return await _resolve_ids_batch(work_ids, _WORK_ID_SPEC, force_refresh=force_refresh)
 
 
 async def resolve_pmcids_batch(
@@ -885,13 +881,4 @@ async def resolve_pmcids_batch(
     Returns ``{canonical_pmcid: mapping_or_error_dict}`` in first-appearance
     order, warming ``works``, ``work_ids``, ``pmids``, and ``pmcids``.
     """
-    return await _resolve_ids_batch(
-        pmcids,
-        entity="pmcids",
-        filter_key="pmcid",
-        canonicalize=canonical_pmcid,
-        shape_re=_PMCID_RE,
-        extract_key=_extract_batch_pmcid,
-        not_found_label="PMCID",
-        force_refresh=force_refresh,
-    )
+    return await _resolve_ids_batch(pmcids, _PMCID_SPEC, force_refresh=force_refresh)
