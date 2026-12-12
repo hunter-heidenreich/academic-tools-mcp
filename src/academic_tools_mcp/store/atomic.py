@@ -39,7 +39,7 @@ def staged_write(dst: Path) -> Iterator[_StagedFile]:
     """
     dst.parent.mkdir(parents=True, exist_ok=True)
     tmp_path: Path | None = None
-    committed = False
+    stage: _StagedFile | None = None
     try:
         with tempfile.NamedTemporaryFile(
             mode="wb",
@@ -51,9 +51,8 @@ def staged_write(dst: Path) -> Iterator[_StagedFile]:
             tmp_path = Path(file_obj.name)
             stage = _StagedFile(file_obj, tmp_path, dst)
             yield stage
-            committed = stage._committed
     finally:
-        if not committed and tmp_path is not None:
+        if tmp_path is not None and (stage is None or not stage._committed):
             with contextlib.suppress(OSError):
                 tmp_path.unlink(missing_ok=True)
 

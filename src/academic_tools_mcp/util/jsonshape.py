@@ -23,7 +23,18 @@ def as_int(value: Any) -> int | None:
 
 def non_neg_int(value: Any) -> int | None:
     """``value`` when it is a non-negative ``int`` (excluding ``bool``), else ``None``."""
-    return value if isinstance(value, int) and not isinstance(value, bool) and value >= 0 else None
+    return n if (n := as_int(value)) is not None and n >= 0 else None
+
+
+def coerce_int(value: Any) -> int | None:
+    """``value`` as an ``int`` when it is an ``int`` (not ``bool``) or decimal ``str``."""
+    if (n := as_int(value)) is not None:
+        return n
+    if isinstance(value, str):
+        stripped = value.strip()
+        if stripped.isdecimal():
+            return int(stripped)
+    return None
 
 
 def as_bool(value: Any) -> bool | None:
@@ -54,6 +65,29 @@ def stripped_str(value: Any) -> str | None:
 def dict_list(value: Any) -> list[dict[str, Any]]:
     """The ``dict`` elements of ``value``, or ``[]`` when it isn't a ``list``."""
     return [v for v in value if isinstance(v, dict)] if isinstance(value, list) else []
+
+
+def dict_list_field(
+    data: Any,
+    key: str,
+    *,
+    reject_all_invalid: bool = False,
+) -> list[dict[str, Any]] | None:
+    """Extract a list-of-dicts field from a JSON envelope, or ``None`` if malformed.
+
+    Returns ``None`` when ``data`` is not a ``dict``, ``data.get(key)`` is not a
+    ``list``, or (when ``reject_all_invalid=True``) the list is non-empty yet
+    contains zero ``dict`` items.
+    """
+    if not isinstance(data, dict):
+        return None
+    raw = data.get(key)
+    if not isinstance(raw, list):
+        return None
+    rows = dict_list(raw)
+    if reject_all_invalid and raw and not rows:
+        return None
+    return rows
 
 
 def str_list(value: Any) -> list[str]:
