@@ -202,3 +202,79 @@ class TestOpenReviewPipelineDownload:
 
         assert result["retryable"] is False
         assert "import_paper" in result["suggestion"]
+
+
+_FORUM_REVIEWS = {
+    "openreview_id": "sGpCzsfd1K",
+    "url": "https://openreview.net/forum?id=sGpCzsfd1K",
+    "decision": "Accept (Poster)",
+    "meta_review": "Solid benchmark.",
+    "review_count": 1,
+    "reviews": [
+        {
+            "review_id": "rev1",
+            "date": "2024-11-07",
+            "rating": 8,
+            "confidence": 4,
+            "soundness": 3,
+            "presentation": 4,
+            "contribution": 3,
+            "summary": "Chart-to-code benchmark.",
+            "strengths": "Well-curated.",
+            "weaknesses": "Limited models.",
+            "questions": "Human eval?",
+        }
+    ],
+    "rebuttal_count": 1,
+    "comment_count": 2,
+}
+
+
+class TestOpenReviewPaperReviewsTool:
+    @pytest.mark.asyncio
+    async def test_defaults_omit_prose_and_include_scores(self, monkeypatch):
+        stub_async(monkeypatch, openreview, "get_forum_reviews", _FORUM_REVIEWS)
+
+        result = await paper.get_paper_reviews("openreview:sGpCzsfd1K")
+
+        assert result["_source"] == "openreview"
+        assert result["_canonical_id"] == "sGpCzsfd1K"
+        assert result["decision"] == "Accept (Poster)"
+        assert result["has_meta_review"] is True
+        assert "meta_review" not in result
+        assert result["review_count"] == 1
+        assert result["rebuttal_count"] == 1
+        assert result["comment_count"] == 2
+        rev = result["reviews"][0]
+        assert rev["rating"] == 8
+        assert "summary" not in rev
+        assert "strengths" not in rev
+
+    @pytest.mark.asyncio
+    async def test_include_text_returns_meta_review_and_prose(self, monkeypatch):
+        stub_async(monkeypatch, openreview, "get_forum_reviews", _FORUM_REVIEWS)
+
+        result = await paper.get_paper_reviews("openreview:sGpCzsfd1K", include_text=True)
+
+        assert result["meta_review"] == "Solid benchmark."
+        assert result["reviews"][0]["summary"] == "Chart-to-code benchmark."
+        assert result["reviews"][0]["weaknesses"] == "Limited models."
+
+    @pytest.mark.asyncio
+    async def test_non_openreview_identifier_refused_locally(self):
+        result = await paper.get_paper_reviews("2301.00001")
+        assert result["not_found"] is True
+        assert "search_openreview" in result["suggestion"]
+
+    @pytest.mark.asyncio
+    async def test_error_enriched_with_suggestion(self, monkeypatch):
+        stub_async(
+            monkeypatch,
+            openreview,
+            "get_forum_reviews",
+            {"error": "OpenReview: credentials not configured.", "retryable": False},
+        )
+
+        result = await paper.get_paper_reviews("openreview:sGpCzsfd1K")
+        assert result["retryable"] is False
+        assert "search_openreview" in result["suggestion"]

@@ -682,3 +682,160 @@ class TestDownloadPdf:
         assert r2["retryable"] is False
         # 2 logins + 2 404s on first call; 0 new HTTP requests on second (negative cache).
         assert len(seen) == 4
+
+
+def _v2_forum_notes(forum_id: str = "sGpCzsfd1K") -> list[dict]:
+    return [
+        _v2_note(forum_id),
+        {
+            "id": "dec1",
+            "forum": forum_id,
+            "invitations": ["ICLR.cc/2025/Conference/Submission723/-/Decision"],
+            "cdate": 1_737_562_205_216,
+            "content": {
+                "decision": {"value": "Accept (Poster)"},
+                "comment": {"value": "Solid benchmark with clear evaluation."},
+            },
+        },
+        {
+            "id": "rev1",
+            "forum": forum_id,
+            "invitations": ["ICLR.cc/2025/Conference/Submission723/-/Official_Review"],
+            "cdate": 1_731_000_000_000,
+            "content": {
+                "rating": {"value": 8},
+                "confidence": {"value": 4},
+                "soundness": {"value": 3},
+                "presentation": {"value": 4},
+                "contribution": {"value": 3},
+                "summary": {"value": "Evaluates chart-to-code generation."},
+                "strengths": {"value": "Well-curated dataset."},
+                "weaknesses": {"value": "Limited model coverage."},
+                "questions": {"value": "Any human eval?"},
+            },
+        },
+        {
+            "id": "reb1",
+            "forum": forum_id,
+            "invitations": ["ICLR.cc/2025/Conference/Submission723/-/Rebuttal"],
+            "content": {"rebuttal": {"value": "Thanks!"}},
+        },
+        {
+            "id": "com1",
+            "forum": forum_id,
+            "invitations": ["ICLR.cc/2025/Conference/Submission723/-/Official_Comment"],
+            "content": {"comment": {"value": "Follow-up."}},
+        },
+    ]
+
+
+def _v1_forum_notes(forum_id: str = "cGDAkQo1C0p") -> list[dict]:
+    return [
+        _v1_note(forum_id),
+        {
+            "id": "dec-v1",
+            "forum": forum_id,
+            "invitation": "ICLR.cc/2022/Conference/Paper2724/-/Decision",
+            "content": {"decision": "Accept (Poster)", "comment": "Strong empirical gains."},
+        },
+        {
+            "id": "rev-v1",
+            "forum": forum_id,
+            "invitation": "ICLR.cc/2022/Conference/Paper2724/-/Official_Review",
+            "cdate": 1_636_000_000_000,
+            "content": {
+                "recommendation": "8: accept, good paper",
+                "confidence": "4: You are confident in your assessment",
+                "summary_of_the_paper": "Reversible instance normalization.",
+                "main_review": "Simple and effective method.",
+            },
+        },
+    ]
+
+
+class TestForumReviews:
+    def test_parse_v2_forum_extracts_decision_reviews_and_counts(self):
+        parsed = openreview.parse_forum_reviews(_v2_forum_notes(), "sGpCzsfd1K")
+        assert parsed is not None
+        assert parsed["decision"] == "Accept (Poster)"
+        assert parsed["meta_review"] == "Solid benchmark with clear evaluation."
+        assert parsed["review_count"] == 1
+        assert parsed["rebuttal_count"] == 1
+        assert parsed["comment_count"] == 1
+        rev = parsed["reviews"][0]
+        assert rev["review_id"] == "rev1"
+        assert rev["rating"] == 8
+        assert rev["confidence"] == 4
+        assert rev["soundness"] == 3
+        assert rev["strengths"] == "Well-curated dataset."
+        assert rev["weaknesses"] == "Limited model coverage."
+
+    def test_parse_v1_forum_extracts_plain_fields(self):
+        parsed = openreview.parse_forum_reviews(_v1_forum_notes(), "cGDAkQo1C0p")
+        assert parsed is not None
+        assert parsed["decision"] == "Accept (Poster)"
+        assert parsed["review_count"] == 1
+        rev = parsed["reviews"][0]
+        assert rev["rating"] == "8: accept, good paper"
+        assert rev["summary"] == "Reversible instance normalization."
+        assert rev["strengths"] == "Simple and effective method."
+
+    @pytest.mark.asyncio
+    async def test_get_forum_reviews_v2_and_caches(self, monkeypatch):
+        _set_creds(monkeypatch)
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            if request.method == "POST":
+                return _json_resp(200, {"token": "tok-rev"})
+            assert request.url.host == "api2.openreview.net"
+            assert request.url.params["forum"] == "sGpCzsfd1K"
+            return _json_resp(200, {"notes": _v2_forum_notes()})
+
+        seen = stub_transport(monkeypatch, handler, provider=openreview)
+
+        first = await openreview.get_forum_reviews("openreview:sGpCzsfd1K")
+        second = await openreview.get_forum_reviews("https://openreview.net/forum?id=sGpCzsfd1K")
+
+        assert first["decision"] == "Accept (Poster)"
+        assert second == first
+        assert len(seen) == 2  # 1 login + 1 forum GET
+
+    @pytest.mark.asyncio
+    async def test_get_forum_reviews_falls_back_to_v1(self, monkeypatch):
+        _set_creds(monkeypatch)
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            if request.method == "POST":
+                return _json_resp(200, {"token": "tok"})
+            if request.url.host == "api2.openreview.net":
+                return _json_resp(200, {"notes": []})
+            return _json_resp(200, {"notes": _v1_forum_notes()})
+
+        stub_transport(monkeypatch, handler, provider=openreview)
+
+        result = await openreview.get_forum_reviews("openreview:cGDAkQo1C0p")
+        assert result["decision"] == "Accept (Poster)"
+        assert result["review_count"] == 1
+
+    @pytest.mark.asyncio
+    async def test_get_forum_reviews_missing_credentials_uncached(self):
+        result = await openreview.get_forum_reviews("openreview:sGpCzsfd1K")
+        assert result["retryable"] is False
+        assert cache.get_negative(openreview.NAMESPACE, "reviews", "sGpCzsfd1K") is None
+
+    @pytest.mark.asyncio
+    async def test_get_forum_reviews_dual_miss_negative_cached(self, monkeypatch):
+        _set_creds(monkeypatch)
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            if request.method == "POST":
+                return _json_resp(200, {"token": "tok"})
+            return _json_resp(404, {"name": "NotFoundError"})
+
+        seen = stub_transport(monkeypatch, handler, provider=openreview)
+
+        r1 = await openreview.get_forum_reviews("openreview:missing1234")
+        r2 = await openreview.get_forum_reviews("openreview:missing1234")
+        assert r1["not_found"] is True
+        assert r2["not_found"] is True
+        assert len(seen) == 4

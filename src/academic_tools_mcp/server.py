@@ -23,6 +23,7 @@ TOOL_GROUPS: dict[str, tuple[str, ...]] = {
         "get_paper_abstract",
         "get_paper_bibtex",
         "get_paper_versions",
+        "get_paper_reviews",
         "get_author",
         "get_institution",
         "get_paper_updates",

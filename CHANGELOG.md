@@ -17,6 +17,12 @@ grouped by milestone rather than per commit.
 
 ### Added
 
+- **OpenReview forum reviews & decisions (`get_paper_reviews`).** Added
+  `openreview.get_forum_reviews()` (v2 → v1 fallback, 7-day cache) and the
+  `get_paper_reviews` MCP tool returning decision, per-review scores, and
+  rebuttal/comment counts by default, with `include_text=True` for full review
+  prose and `meta_review` ([#71]).
+
 - **Authenticated OpenReview PDF downloads (`download_pdf("openreview:<id>")`).**
   Added `openreview.download_pdf()` streaming from `api2.openreview.net/pdf?id=<id>`
   with bearer auth, single 401 re-login, and v2 → v1 fallback, wired into

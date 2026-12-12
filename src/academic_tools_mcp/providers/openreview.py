@@ -30,6 +30,7 @@ from .openreview_parse import (
     extract_year,
     is_dblp_note,
     is_openreview_id,
+    parse_forum_reviews,
     parse_note,
     parse_search_response,
     unwrap_field,
@@ -47,9 +48,11 @@ __all__ = [
     "download_pdf",
     "extract_openreview_id",
     "extract_year",
+    "get_forum_reviews",
     "get_note",
     "is_dblp_note",
     "is_openreview_id",
+    "parse_forum_reviews",
     "parse_note",
     "parse_search_response",
     "pdf_path",
@@ -79,6 +82,9 @@ _DOWNLOAD_NEG_ENTITY = "downloads"
 _DOWNLOAD_NEG_TTL_SECONDS = 86400.0
 _PDF_TIMEOUT_SECONDS = 60.0
 PDF_URL = "https://openreview.net/pdf?id={}"
+# Forum reviews / decisions (7d positive TTL, matching per-note records).
+_REVIEWS_TTL_SECONDS = 7 * 86400.0
+_FORUM_NOTES_LIMIT = 100
 
 # OpenReview caps tokenExpiresIn at 604,800s (7 days); refresh 5 minutes early.
 _MAX_TOKEN_TTL_SECONDS = 604_800.0
@@ -410,6 +416,79 @@ async def get_note(identifier: str, *, force_refresh: bool = False) -> dict[str,
         positive_ttl=_NOTE_TTL_SECONDS,
         fetch=_fetch,
         force_refresh=force_refresh,
+    )
+
+
+async def _fetch_forum_reviews_from(
+    api_version: ApiVersion, canonical: str
+) -> tuple[dict[str, Any] | None, dict[str, Any] | None]:
+    """Fetch forum child notes from *api_version* and parse decision/reviews/counts."""
+    response, err = await _authenticated_get(
+        api_version,
+        "/notes",
+        params={"forum": canonical, "limit": _FORUM_NOTES_LIMIT},
+    )
+    if err is not None or response is None:
+        return None, err
+
+    if response.status_code == 404:
+        return None, None
+    try:
+        response.raise_for_status()
+        data = response.json()
+    except http.JSON_PARSE_ERRORS:
+        return None, http.parse_error_dict(LABEL)
+    except http.HTTPX_ERRORS as exc:
+        return None, http.error_dict(LABEL, exc)
+
+    if not isinstance(data, dict) or not isinstance(data.get("notes"), list):
+        return None, http.parse_error_dict(LABEL)
+    raw_notes = data["notes"]
+    if not raw_notes:
+        return None, None
+
+    parsed = parse_forum_reviews(raw_notes, canonical)
+    if parsed is None:
+        return None, http.parse_error_dict(LABEL)
+    return parsed, None
+
+
+async def get_forum_reviews(identifier: str, *, force_refresh: bool = False) -> dict[str, Any]:
+    """Fetch decision, meta-review, reviews, and thread counts for an OpenReview forum (v2 → v1).
+
+    Requires ``OPENREVIEW_USERNAME`` and ``OPENREVIEW_PASSWORD`` on cache miss.
+    Caches for 7 days under ``.cache/openreview/reviews/``; dual misses are
+    negative-cached for 24h while credential and transient errors stay uncached.
+    """
+    canonical = extract_openreview_id(identifier)
+    if canonical is None:
+        return http.not_found(f"{LABEL}: invalid identifier: {identifier!r}")
+
+    async def _fetch() -> dict[str, Any]:
+        if not credentials_configured():
+            return _missing_credentials_error()
+
+        for version in ("v2", "v1"):
+            parsed, err = await _fetch_forum_reviews_from(version, canonical)
+            if err is not None:
+                return err
+            if parsed is not None:
+                cache.put(NAMESPACE, "reviews", canonical, parsed)
+                return parsed
+
+        not_found = http.not_found(f"{LABEL}: forum not found: {canonical}")
+        cache.put_negative(NAMESPACE, "reviews", canonical, not_found)
+        return not_found
+
+    return await cache.cached_lookup(
+        single_flight=_single_flight,
+        namespace=NAMESPACE,
+        entity="reviews",
+        canonical=canonical,
+        positive_ttl=_REVIEWS_TTL_SECONDS,
+        fetch=_fetch,
+        force_refresh=force_refresh,
+        sf_key=("reviews", canonical),
     )
 
 

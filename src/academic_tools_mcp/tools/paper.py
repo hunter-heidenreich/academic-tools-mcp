@@ -406,6 +406,72 @@ async def get_paper_versions(
     return _versions_envelope(source, canonical_id, record, extra=extra)
 
 
+_REVIEW_TEXT_KEYS = ("summary", "strengths", "weaknesses", "questions")
+
+
+@mcp.tool(annotations=READ_ONLY_NETWORK_ANNOTATIONS)
+async def get_paper_reviews(
+    identifier: Annotated[
+        str,
+        Field(
+            description="OpenReview identifier: openreview:<id> or an "
+            "openreview.net/{forum,pdf}?id=<id> URL. Other shapes are refused "
+            "locally without a network request."
+        ),
+    ],
+    include_text: Annotated[
+        bool,
+        Field(
+            description="Include full review text (summary/strengths/weaknesses/questions) "
+            "and meta_review prose. Default False returns scores, decision, and thread counts only."
+        ),
+    ] = False,
+    force_refresh: FORCE_REFRESH = False,
+) -> dict[str, Any]:
+    """Get OpenReview decision, review scores, and thread counts for a forum.
+
+    Returns ``{_source, _canonical_id, openreview_id, url, decision,
+    has_meta_review, review_count, reviews, rebuttal_count, comment_count}``
+    (plus ``meta_review`` and per-review ``summary``/``strengths``/``weaknesses``/
+    ``questions`` when ``include_text=True``). Requires ``OPENREVIEW_USERNAME``
+    and ``OPENREVIEW_PASSWORD``. Non-OpenReview IDs are refused locally — find
+    the forum ID with ``search_openreview`` first.
+    """
+    if not openreview.is_openreview_id(identifier):
+        return {
+            **http.not_found(f"Not an OpenReview identifier: {identifier!r}."),
+            "suggestion": (
+                "Pass openreview:<id> or an openreview.net/forum?id=<id> URL; "
+                "find it with search_openreview first."
+            ),
+        }
+
+    canonical_id = openreview.canonical_key(identifier)
+    record = await openreview.get_forum_reviews(identifier, force_refresh=force_refresh)
+    if "error" in record:
+        return enrich_error(record, _METADATA_HINT_BY_SOURCE["openreview"])
+
+    reviews = dict_list(record.get("reviews"))
+    if not include_text:
+        reviews = [{k: v for k, v in rev.items() if k not in _REVIEW_TEXT_KEYS} for rev in reviews]
+
+    result: dict[str, Any] = {
+        "_source": "openreview",
+        "_canonical_id": canonical_id,
+        "openreview_id": record.get("openreview_id"),
+        "url": record.get("url"),
+        "decision": record.get("decision"),
+        "has_meta_review": bool(record.get("meta_review")),
+        "review_count": len(reviews),
+        "reviews": reviews,
+        "rebuttal_count": record.get("rebuttal_count", 0),
+        "comment_count": record.get("comment_count", 0),
+    }
+    if include_text:
+        result["meta_review"] = record.get("meta_review")
+    return result
+
+
 class _BatchPlan(NamedTuple):
     """Per-provider batch fetch leg and pending ``(slot, routed_id, input)`` tuples."""
 

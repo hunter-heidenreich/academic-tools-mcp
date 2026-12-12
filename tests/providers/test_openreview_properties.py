@@ -58,3 +58,13 @@ def test_extract_openreview_id_never_raises_and_round_trips(raw):
             openreview_parse.extract_openreview_id(f"https://openreview.net/forum?id={extracted}")
             == extracted
         )
+
+
+@given(raw_notes=_JSON_VALUES)
+def test_parse_forum_reviews_never_raises(raw_notes):
+    result = openreview_parse.parse_forum_reviews(raw_notes, "forum12345")
+    if result is not None:
+        assert result["openreview_id"] == "forum12345"
+        assert result["review_count"] == len(result["reviews"])
+        assert result["rebuttal_count"] >= 0
+        assert result["comment_count"] >= 0

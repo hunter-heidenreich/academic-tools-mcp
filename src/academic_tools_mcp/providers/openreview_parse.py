@@ -179,3 +179,111 @@ def parse_search_response(data: Any) -> dict[str, Any] | None:
         "total_results": total_results,
         "notes": notes,
     }
+
+
+def _iso_date_from_epoch_ms(value: Any) -> str | None:
+    ms = as_int(value)
+    if ms is None or ms < _MIN_EPOCH_MS or ms > _MAX_EPOCH_MS:
+        return None
+    return datetime.fromtimestamp(ms / 1000.0, tz=UTC).strftime("%Y-%m-%d")
+
+
+def _note_invitations(note: dict[str, Any]) -> list[str]:
+    invs = str_list(note.get("invitations"))
+    if (single := non_empty_str(note.get("invitation"))) is not None:
+        invs = [*invs, single]
+    return invs
+
+
+def _has_invitation(invs: list[str], *needles: str) -> bool:
+    lowered = [inv.lower() for inv in invs]
+    return any(needle in inv for inv in lowered for needle in needles)
+
+
+def _score_value(content: dict[str, Any], *keys: str) -> str | int | float | None:
+    for key in keys:
+        val = unwrap_field(content.get(key))
+        if isinstance(val, bool):
+            continue
+        if isinstance(val, (int, float)):
+            return val
+        if (text := non_empty_str(val)) is not None:
+            return text
+    return None
+
+
+def _first_str(content: dict[str, Any], *keys: str) -> str | None:
+    for key in keys:
+        if (text := _content_str(content, key)) is not None:
+            return text
+    return None
+
+
+def _parse_review_note(note: dict[str, Any]) -> dict[str, Any]:
+    content = as_dict(note.get("content"))
+    return {
+        "review_id": non_empty_str(note.get("id")),
+        "date": _iso_date_from_epoch_ms(note.get("cdate")),
+        "rating": _score_value(content, "rating", "recommendation", "overall_recommendation"),
+        "confidence": _score_value(content, "confidence"),
+        "soundness": _score_value(content, "soundness"),
+        "presentation": _score_value(content, "presentation"),
+        "contribution": _score_value(content, "contribution"),
+        "summary": _first_str(content, "summary", "summary_of_the_paper", "claims_and_evidence"),
+        "strengths": _first_str(
+            content,
+            "strengths",
+            "strength_and_weaknesses",
+            "strengths_and_weaknesses",
+            "main_review",
+            "review",
+        ),
+        "weaknesses": _first_str(content, "weaknesses", "requested_changes"),
+        "questions": _first_str(content, "questions"),
+    }
+
+
+def parse_forum_reviews(raw_notes: Any, forum_id: str) -> dict[str, Any] | None:
+    """Parse child notes of an OpenReview forum into decision, reviews, and thread counts."""
+    if not isinstance(raw_notes, list):
+        return None
+
+    decision: str | None = None
+    meta_review: str | None = None
+    reviews: list[dict[str, Any]] = []
+    rebuttal_count = 0
+    comment_count = 0
+
+    for item in raw_notes:
+        if not isinstance(item, dict):
+            continue
+        if non_empty_str(item.get("id")) == forum_id:
+            continue
+        invs = _note_invitations(item)
+        content = as_dict(item.get("content"))
+
+        if _has_invitation(invs, "decision", "meta_review", "metareview"):
+            if decision is None:
+                decision = _first_str(content, "decision", "recommendation")
+            if meta_review is None:
+                meta_review = _first_str(content, "comment", "metareview", "meta_review")
+        elif _has_invitation(invs, "official_review") or (
+            _has_invitation(invs, "/review")
+            and not _has_invitation(invs, "ethics", "comment", "rebuttal")
+        ):
+            reviews.append(_parse_review_note(item))
+        elif _has_invitation(invs, "rebuttal"):
+            rebuttal_count += 1
+        elif _has_invitation(invs, "comment"):
+            comment_count += 1
+
+    return {
+        "openreview_id": forum_id,
+        "url": FORUM_URL.format(forum_id),
+        "decision": decision,
+        "meta_review": meta_review,
+        "review_count": len(reviews),
+        "reviews": reviews,
+        "rebuttal_count": rebuttal_count,
+        "comment_count": comment_count,
+    }
