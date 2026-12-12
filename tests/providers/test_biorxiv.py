@@ -63,7 +63,7 @@ class TestVersionlessIdentity:
     """A bioRxiv DOI names the paper, not a version — the opposite of arXiv.
 
     bioRxiv mints one DOI for every version, the details API is only ever asked
-    for the whole set (``/na/``) and ``_pick_latest_version`` takes the newest,
+    for the whole set (``/na/``) and ``_safe_version`` selects the newest,
     so a version-suffixed key names no distinct record. Upstream rejects one
     outright ("DOI not recognizable"), which the details endpoint reports as a
     well-formed *empty* collection — i.e. it would be negative-cached as a
@@ -352,7 +352,7 @@ class TestGetPaperParseErrors:
     @pytest.mark.asyncio
     async def test_bad_version_returns_no_crash(self, monkeypatch):
         # A non-numeric version in a multi-version collection must not raise
-        # ValueError out of ``_pick_latest_version`` (the single-entry case
+        # ValueError during latest-version selection (the single-entry case
         # short-circuits before int(); only 2+ entries hit the int() sort key).
         bad = {
             "collection": [

@@ -42,12 +42,10 @@ Renaming them alike would cost the one thing each name carries.
 
 ## Don't generalize the `_fetch` bodies
 
-**Refuse a shared "JSON singleton GET" helper** over `openalex._fetch_singleton`,
-`crossref.get_work`, `wikipedia.get_summary` and `opencitations._fetch_direction`.
-The skeleton they share is about five lines and already lives in `http` and
-`cache`; the rest is each provider's own shape-guard policy, and `arxiv` (XML,
-three not-found shapes) and `biorxiv` (two servers) cannot use it at all.
-Revisit only if a *fifth* JSON-singleton provider lands.
+**Route standard cached JSON/markup/batch fetches through `providers/fetch.py`**
+(`cached_json_get`, `cached_markup_get`, `cached_jats_get`, `coalesce_batch_chunk`,
+`account_batch_misses`) rather than re-rolling the 404 → parse → cache ordering
+per provider.
 
 The shared mechanism is single-homed; per-provider policy (arxiv's single-connection
 `max_concurrent=1`, biorxiv's late `published_doi`) passes in as constructor args or

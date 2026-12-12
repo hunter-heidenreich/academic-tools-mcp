@@ -778,7 +778,7 @@ class TestConvertPdfFastMode:
 class TestFinalizeMarkdown:
     """``_finalize_markdown``'s two rewrites, previously asserted nowhere.
 
-    ``manual.import_markdown`` pins the *opposite* side (an operator's own file
+    ``imports.import_markdown`` pins the *opposite* side (an operator's own file
     is stored verbatim), which left the converter side — the one that runs on
     every conversion — unguarded.
     """

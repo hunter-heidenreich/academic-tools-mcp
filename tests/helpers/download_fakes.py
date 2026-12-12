@@ -34,7 +34,7 @@ async def passthrough_slot(*_args: Any, **_kwargs: Any):
     """Skip the rate-limit gating (and its sleeps).
 
     Signature covers both call shapes: ``slot_factory=passthrough_slot`` takes
-    none, a provider's ``_request_slot`` takes the URL.
+    none, a provider's ``_throttle.slot`` takes the URL.
     """
     yield
 

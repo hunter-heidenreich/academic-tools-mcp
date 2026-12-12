@@ -416,7 +416,7 @@ class TestOaDownload:
     @pytest.mark.asyncio
     async def test_slot_is_keyed_on_the_resolved_publisher_url(self, monkeypatch):
         """The throttle is ``per_host=True``, so the argument handed to
-        ``_request_slot`` is what per-host pacing keys on. Passing the DOI, the
+        ``_throttle.slot`` is what per-host pacing keys on. Passing the DOI, the
         dest path or a constant would silently collapse every publisher onto
         one key while every other test stayed green."""
         seen = []
