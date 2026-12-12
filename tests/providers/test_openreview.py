@@ -2,12 +2,16 @@
 
 from __future__ import annotations
 
+import asyncio
+import json
+
+import httpx
 import pytest
 
 from academic_tools_mcp.net import http, stats
 from academic_tools_mcp.providers import openreview
 from academic_tools_mcp.store import cache
-from tests.helpers.json_transport import BAD_JSON, Resp, stub_json_responses
+from tests.helpers.json_transport import BAD_JSON, Resp, stub_json_responses, stub_transport
 
 
 def _v2_note(
@@ -289,3 +293,267 @@ class TestSearchNotes:
         result = await openreview.search_notes("ChartMimic")
         assert result["retryable"] is True
         assert result["backpressure"] is True
+
+
+class TestIdentifierParsing:
+    @pytest.mark.parametrize(
+        ("raw", "expected"),
+        [
+            ("openreview:sGpCzsfd1K", "sGpCzsfd1K"),
+            ("OPENREVIEW:cGDAkQo1C0p", "cGDAkQo1C0p"),
+            ("  openreview:VIO0-ElW2q7  ", "VIO0-ElW2q7"),
+            ("https://openreview.net/forum?id=sGpCzsfd1K", "sGpCzsfd1K"),
+            ("http://www.openreview.net/pdf?id=pakYu-Iz9S&noteId=abc", "pakYu-Iz9S"),
+            ("openreview.net/forum?id=sGpCzsfd1K", "sGpCzsfd1K"),
+        ],
+    )
+    def test_valid_spellings_preserve_case(self, raw, expected):
+        assert openreview.is_openreview_id(raw) is True
+        assert openreview.extract_openreview_id(raw) == expected
+        assert openreview.canonical_key(raw) == expected
+
+    @pytest.mark.parametrize(
+        "raw",
+        [
+            "",
+            "   ",
+            "sGpCzsfd1K",  # bare IDs must not be claimed
+            "openreview:",
+            "openreview:ab",
+            "openreview:..",
+            "openreview:a/b",
+            "https://arxiv.org/abs/2301.00001",
+            "https://openreview.net/group?id=ICLR.cc/2025/Conference",
+            "https://openreview.net/forum",
+            "https://openreview.net/forum?id=a/b",
+        ],
+    )
+    def test_invalid_or_bare_identifiers_rejected(self, raw):
+        assert openreview.is_openreview_id(raw) is False
+        assert openreview.extract_openreview_id(raw) is None
+
+
+def _set_creds(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("OPENREVIEW_USERNAME", "user@example.org")
+    monkeypatch.setenv("OPENREVIEW_PASSWORD", "secret-pass")
+
+
+def _json_resp(status: int, body: object) -> httpx.Response:
+    return httpx.Response(
+        status,
+        headers={"content-type": "application/json"},
+        content=json.dumps(body).encode(),
+    )
+
+
+class TestGetNoteAndAuth:
+    @pytest.mark.asyncio
+    async def test_invalid_identifier_refused_without_network(self, monkeypatch):
+        called = 0
+
+        def _fail(request: httpx.Request) -> httpx.Response:
+            nonlocal called
+            called += 1
+            raise AssertionError("should not hit network")
+
+        stub_transport(monkeypatch, _fail, provider=openreview)
+        result = await openreview.get_note("bare-not-openreview")
+        assert result["not_found"] is True
+        assert called == 0
+
+    @pytest.mark.asyncio
+    async def test_missing_credentials_returns_non_retryable_error_without_network(
+        self, monkeypatch
+    ):
+        called = 0
+
+        def _fail(request: httpx.Request) -> httpx.Response:
+            nonlocal called
+            called += 1
+            raise AssertionError("should not hit network")
+
+        stub_transport(monkeypatch, _fail, provider=openreview)
+        result = await openreview.get_note("openreview:sGpCzsfd1K")
+        assert "error" in result
+        assert result["retryable"] is False
+        assert "not_found" not in result
+        assert "OPENREVIEW_USERNAME" in result["error"]
+        assert called == 0
+
+    @pytest.mark.asyncio
+    async def test_warmed_note_cache_hit_works_without_credentials(self, monkeypatch):
+        warmed = openreview.parse_note(_v2_note())
+        assert warmed is not None
+        cache.put(openreview.NAMESPACE, "notes", "sGpCzsfd1K", warmed)
+
+        result = await openreview.get_note("https://openreview.net/forum?id=sGpCzsfd1K")
+        assert result["openreview_id"] == "sGpCzsfd1K"
+        assert result["venue"] == "ICLR 2025 Poster"
+
+    @pytest.mark.asyncio
+    async def test_v2_login_and_fetch_caches_note_and_reuses_token(self, monkeypatch):
+        _set_creds(monkeypatch)
+        logins = 0
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            nonlocal logins
+            if request.method == "POST" and request.url.path == "/login":
+                logins += 1
+                assert request.url.host == "api2.openreview.net"
+                body = json.loads(request.content.decode())
+                assert body == {"id": "user@example.org", "password": "secret-pass"}
+                return _json_resp(200, {"token": "tok-v2", "tokenExpiresIn": 86400})
+            if request.method == "GET" and request.url.path == "/notes":
+                assert request.headers.get("authorization") == "Bearer tok-v2"
+                nid = request.url.params["id"]
+                return _json_resp(200, {"notes": [_v2_note(nid)]})
+            raise AssertionError(f"unexpected request: {request.method} {request.url}")
+
+        seen = stub_transport(monkeypatch, handler, provider=openreview)
+
+        first = await openreview.get_note("openreview:sGpCzsfd1K")
+        # Alternate spelling hits positive cache with 0 network calls.
+        second = await openreview.get_note("https://openreview.net/forum?id=sGpCzsfd1K")
+        # Second distinct ID reuses the cached bearer token (no second /login).
+        third = await openreview.get_note("openreview:otherNote1")
+
+        assert first["openreview_id"] == "sGpCzsfd1K"
+        assert second == first
+        assert third["openreview_id"] == "otherNote1"
+        assert logins == 1
+        assert len(seen) == 3  # 1 login + 2 note GETs
+
+    @pytest.mark.asyncio
+    async def test_401_triggers_single_relogin_and_retry(self, monkeypatch):
+        _set_creds(monkeypatch)
+        logins = 0
+        gets = 0
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            nonlocal logins, gets
+            if request.method == "POST" and request.url.path == "/login":
+                logins += 1
+                return _json_resp(200, {"token": f"tok-{logins}"})
+            if request.method == "GET" and request.url.path == "/notes":
+                gets += 1
+                if gets == 1:
+                    assert request.headers.get("authorization") == "Bearer tok-1"
+                    return _json_resp(401, {"name": "Unauthorized"})
+                assert request.headers.get("authorization") == "Bearer tok-2"
+                return _json_resp(200, {"notes": [_v2_note()]})
+            raise AssertionError(f"unexpected: {request}")
+
+        stub_transport(monkeypatch, handler, provider=openreview)
+
+        result = await openreview.get_note("openreview:sGpCzsfd1K")
+        assert result["openreview_id"] == "sGpCzsfd1K"
+        assert logins == 2
+        assert gets == 2
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("status", [400, 401, 403])
+    async def test_login_rejection_is_non_retryable_and_uncached(self, monkeypatch, status):
+        _set_creds(monkeypatch)
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            return _json_resp(status, {"name": "ForbiddenError"})
+
+        seen = stub_transport(monkeypatch, handler, provider=openreview)
+
+        r1 = await openreview.get_note("openreview:sGpCzsfd1K")
+        r2 = await openreview.get_note("openreview:sGpCzsfd1K")
+        assert r1["retryable"] is False
+        assert "not_found" not in r1
+        assert r2["retryable"] is False
+        assert len(seen) == 2  # uncached
+
+    @pytest.mark.asyncio
+    async def test_login_bad_payload_is_retryable(self, monkeypatch):
+        _set_creds(monkeypatch)
+        stub_transport(
+            monkeypatch, lambda _r: _json_resp(200, {"no_token": True}), provider=openreview
+        )
+
+        result = await openreview.get_note("openreview:sGpCzsfd1K")
+        assert "error" in result and result["retryable"] is True
+
+    @pytest.mark.asyncio
+    async def test_v2_miss_falls_back_to_v1(self, monkeypatch):
+        _set_creds(monkeypatch)
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            if request.method == "POST" and request.url.path == "/login":
+                tok = "tok-v2" if request.url.host == "api2.openreview.net" else "tok-v1"
+                return _json_resp(200, {"token": tok})
+            if request.url.host == "api2.openreview.net":
+                return _json_resp(200, {"notes": []})
+            if request.url.host == "api.openreview.net":
+                assert request.headers.get("authorization") == "Bearer tok-v1"
+                return _json_resp(200, {"notes": [_v1_note("cGDAkQo1C0p")]})
+            raise AssertionError(f"unexpected: {request}")
+
+        stub_transport(monkeypatch, handler, provider=openreview)
+
+        result = await openreview.get_note("openreview:cGDAkQo1C0p")
+        assert result["openreview_id"] == "cGDAkQo1C0p"
+        assert result["venue"] == "ICLR 2022 Poster"
+        assert result["year"] == 2022
+
+    @pytest.mark.asyncio
+    async def test_miss_on_both_v2_and_v1_is_negative_cached(self, monkeypatch):
+        _set_creds(monkeypatch)
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            if request.method == "POST":
+                return _json_resp(200, {"token": "tok"})
+            return _json_resp(404, {"name": "NotFoundError"})
+
+        seen = stub_transport(monkeypatch, handler, provider=openreview)
+
+        r1 = await openreview.get_note("openreview:missing1234")
+        r2 = await openreview.get_note("openreview:missing1234")
+        assert r1["not_found"] is True
+        assert r2["not_found"] is True
+        # 2 logins + 2 404s on first call; 0 calls on second (negative cache hit).
+        assert len(seen) == 4
+
+    @pytest.mark.asyncio
+    async def test_transient_v2_error_does_not_fall_back_or_negative_cache(self, monkeypatch):
+        _set_creds(monkeypatch)
+        hosts_hit: list[str] = []
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            hosts_hit.append(request.url.host)
+            if request.method == "POST":
+                return _json_resp(200, {"token": "tok"})
+            return _json_resp(503, {"error": "down"})
+
+        stub_transport(monkeypatch, handler, provider=openreview)
+
+        result = await openreview.get_note("openreview:sGpCzsfd1K")
+        assert result["retryable"] is True
+        assert "api.openreview.net" not in hosts_hit
+        assert cache.get_negative(openreview.NAMESPACE, "notes", "sGpCzsfd1K") is None
+
+    @pytest.mark.asyncio
+    async def test_concurrent_note_fetches_coalesce_login(self, monkeypatch):
+        _set_creds(monkeypatch)
+        logins = 0
+
+        async def handler(request: httpx.Request) -> httpx.Response:
+            nonlocal logins
+            await asyncio.sleep(0)
+            if request.method == "POST":
+                logins += 1
+                return _json_resp(200, {"token": "tok-shared"})
+            return _json_resp(200, {"notes": [_v2_note(request.url.params["id"])]})
+
+        stub_transport(monkeypatch, handler, provider=openreview)
+
+        r1, r2 = await asyncio.gather(
+            openreview.get_note("openreview:noteOne123"),
+            openreview.get_note("openreview:noteTwo456"),
+        )
+        assert r1["openreview_id"] == "noteOne123"
+        assert r2["openreview_id"] == "noteTwo456"
+        assert logins == 1

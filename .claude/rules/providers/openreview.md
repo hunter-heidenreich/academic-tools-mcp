@@ -6,16 +6,27 @@ paths:
 
 # OpenReview
 
-Anonymous forum search only (Unit A). Direct ID-based note lookups (`/notes?id=`)
-remain behind OpenReview's authentication/challenge wall and are not implemented here.
+Anonymous forum search (`search_notes`) plus authenticated ID lookups (`get_note`).
 
-- **Two API generations, explicit selection.** `api2.openreview.net/notes/search`
-  serves 2024+ venues (ICLR 2024+, COLM, TMLR) at `20 req/min`; legacy
-  `api.openreview.net/notes/search` serves pre-2024 venues (ICLR 2017–2023) at
-  `5 req/min`. Callers pick `api_version` explicitly (`"v2"` default) so a 2024+
-  miss never silently burns v1's tight 5 req/min budget.
-- **Always pass `source=forum`.** Without it, both v1 and v2 mix `Official_Review`
-  and `Official_Comment` notes into search results.
+- **Two API generations.** `api2.openreview.net` serves 2024+ venues (ICLR 2024+,
+  COLM, TMLR) at `20 req/min`; legacy `api.openreview.net` serves pre-2024 venues
+  (ICLR 2017–2023) at `5 req/min`. `search_notes` takes an explicit `api_version`
+  (`"v2"` default) so a 2024+ miss never silently burns v1's 5 req/min budget.
+  `get_note` checks v2 first and falls back to v1 on a definitive miss (404 or
+  empty `notes: []`).
+- **Always pass `source=forum` on search.** Without it, both v1 and v2 mix
+  `Official_Review` and `Official_Comment` notes into results.
+- **Per-request bearer auth.** `get_note` requires `OPENREVIEW_USERNAME` and
+  `OPENREVIEW_PASSWORD`. Tokens are obtained via `POST /login` per API version
+  under a per-version `asyncio.Lock`, refreshed 5 minutes before expiry (capped
+  at OpenReview's 7-day ceiling), and re-logged-in once on HTTP 401. Tokens are
+  passed per request (`headers={"Authorization": ...}`) so `net/clients.py`'s
+  static client headers stay untouched. Missing or rejected credentials return
+  `retryable: False` and are never cached (nor marked `not_found`).
+- **Case-sensitive IDs, never bare.** `is_openreview_id` accepts `openreview:<id>`
+  and `openreview.net/{forum,pdf}?id=<id>` only, preserving ID case in
+  `canonical_key` (e.g. `"sGpCzsfd1K"`). Bare strings are never claimed so
+  freeform `import_paper` labels stay safe.
 - **v2 wraps `content` values in `{"value": ...}`; v1 stores plain values.**
   `openreview_parse.unwrap_field` handles both shapes transparently.
 - **DBLP mirrors outrank native submissions.** Records with `domain` / `venueid` /

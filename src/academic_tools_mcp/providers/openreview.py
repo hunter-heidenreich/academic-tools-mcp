@@ -1,26 +1,34 @@
-"""OpenReview API client: anonymous forum search across API v2 (2024+) and v1 (pre-2024).
+"""OpenReview API client: anonymous forum search and authenticated ID lookups.
 
-``api2.openreview.net/notes/search`` (20 req/min) serves modern venues (ICLR 2024+,
-COLM, TMLR, etc.) and ``api.openreview.net/notes/search`` (5 req/min) serves legacy
-venues (ICLR 2017–2023). Both endpoints accept ``source=forum`` anonymously without
-credentials; ID-based note lookups remain behind OpenReview's auth wall.
+``api2.openreview.net`` serves modern venues (ICLR 2024+, COLM, TMLR, etc.) and
+``api.openreview.net`` serves legacy venues (ICLR 2017–2023). ``/notes/search``
+with ``source=forum`` works anonymously on both; ID-based note lookups
+(``/notes?id=<id>``) require ``OPENREVIEW_USERNAME`` and ``OPENREVIEW_PASSWORD``
+for ``POST /login`` bearer tokens.
 """
 
 from __future__ import annotations
 
-from typing import Any, Literal
+import asyncio
+import time
+from pathlib import Path
+from typing import Any, Literal, NamedTuple
 
 import httpx
 
-from ..net import clients
+from ..net import clients, http
 from ..net.throttle import SubGap, Throttle
-from ..store import cache, singleflight
+from ..store import cache, singleflight, stems
 from ..util import config, useragent
+from ..util.jsonshape import as_int, non_empty_str
 from . import fetch
 from .openreview_parse import (
     FORUM_URL,
+    canonical_key,
+    extract_openreview_id,
     extract_year,
     is_dblp_note,
+    is_openreview_id,
     parse_note,
     parse_search_response,
     unwrap_field,
@@ -33,10 +41,17 @@ __all__ = [
     "NAMESPACE",
     "ApiVersion",
     "SearchField",
+    "canonical_key",
+    "credentials_configured",
+    "extract_openreview_id",
     "extract_year",
+    "get_note",
     "is_dblp_note",
+    "is_openreview_id",
     "parse_note",
     "parse_search_response",
+    "pdf_path",
+    "reset_auth",
     "search_notes",
     "unwrap_field",
 ]
@@ -55,8 +70,43 @@ MAX_SEARCH_LIMIT = 25
 
 # Search rankings shift as venues release decisions; 1 day makes repeated queries free.
 _SEARCH_TTL_SECONDS = 86400.0
-# Warmed per-note records (used by future ID-based lookups).
+# Per-note records (7d positive TTL, matching bioRxiv/ACL/PwC).
 _NOTE_TTL_SECONDS = 7 * 86400.0
+
+# OpenReview caps tokenExpiresIn at 604,800s (7 days); refresh 5 minutes early.
+_MAX_TOKEN_TTL_SECONDS = 604_800.0
+_DEFAULT_TOKEN_TTL_SECONDS = 6 * 86400.0
+_TOKEN_REFRESH_MARGIN_SECONDS = 300.0
+
+
+class _TokenEntry(NamedTuple):
+    token: str
+    expires_at: float
+
+
+_tokens: dict[ApiVersion, _TokenEntry] = {}
+_auth_locks: dict[ApiVersion, asyncio.Lock] = {}
+
+
+def reset_auth() -> None:
+    """Clear cached bearer tokens and per-loop auth locks (called by test fixtures)."""
+    _tokens.clear()
+    _auth_locks.clear()
+
+
+def credentials_configured() -> bool:
+    """Whether both ``OPENREVIEW_USERNAME`` and ``OPENREVIEW_PASSWORD`` are set."""
+    return bool(config.get("OPENREVIEW_USERNAME") and config.get("OPENREVIEW_PASSWORD"))
+
+
+def _missing_credentials_error() -> dict[str, Any]:
+    return {
+        "error": (
+            f"{LABEL}: credentials not configured. Set OPENREVIEW_USERNAME and "
+            "OPENREVIEW_PASSWORD in .env for ID-based OpenReview lookups."
+        ),
+        "retryable": False,
+    }
 
 
 def _get_client() -> httpx.AsyncClient:
@@ -84,13 +134,190 @@ _v1_gap = SubGap(_throttle, min_gap_seconds=60.0 / (5 * 0.9))
 
 
 async def _throttled_get(url: str, **kwargs: Any) -> httpx.Response:
-    """GET at the v2 search rate. Url-only: ``_get_client`` configures the client."""
+    """GET at the v2 rate. Url-only: ``_get_client`` configures the client."""
     return await _throttle.get(_get_client(), url, **kwargs)
 
 
 async def _throttled_v1_get(url: str, **kwargs: Any) -> httpx.Response:
-    """GET at the slower v1 search rate, then through the shared slot."""
+    """GET at the slower v1 rate, then through the shared slot."""
     return await _v1_gap.get(_get_client(), url, **kwargs)
+
+
+def pdf_path(canonical: str) -> Path:
+    """Return the local cache path for an OpenReview paper PDF."""
+    return stems.pdf_path(NAMESPACE, canonical)
+
+
+def _base_url(api_version: ApiVersion) -> str:
+    return _V2_BASE_URL if api_version == "v2" else _V1_BASE_URL
+
+
+def _auth_lock(api_version: ApiVersion) -> asyncio.Lock:
+    lock = _auth_locks.get(api_version)
+    if lock is None:
+        lock = asyncio.Lock()
+        _auth_locks[api_version] = lock
+    return lock
+
+
+async def _login(api_version: ApiVersion) -> tuple[str | None, dict[str, Any] | None]:
+    """Authenticate via ``POST /login`` on *api_version* and cache the bearer token."""
+    username = config.get("OPENREVIEW_USERNAME")
+    password = config.get("OPENREVIEW_PASSWORD")
+    if not username or not password:
+        return None, _missing_credentials_error()
+
+    url = f"{_base_url(api_version)}/login"
+    try:
+        response = await _get_client().post(url, json={"id": username, "password": password})
+        if response.status_code in (400, 401, 403):
+            return None, {
+                "error": (
+                    f"{LABEL}: login rejected (HTTP {response.status_code}). Check "
+                    "OPENREVIEW_USERNAME and OPENREVIEW_PASSWORD (interactive MFA is "
+                    "not supported)."
+                ),
+                "retryable": False,
+            }
+        response.raise_for_status()
+        data = response.json()
+    except http.JSON_PARSE_ERRORS:
+        return None, http.parse_error_dict(LABEL)
+    except http.HTTPX_ERRORS as exc:
+        return None, http.error_dict(LABEL, exc)
+
+    if not isinstance(data, dict):
+        return None, http.parse_error_dict(LABEL)
+    token = non_empty_str(data.get("token"))
+    if token is None:
+        return None, http.parse_error_dict(LABEL)
+
+    raw_ttl = as_int(data.get("tokenExpiresIn"))
+    ttl = (
+        min(float(raw_ttl), _MAX_TOKEN_TTL_SECONDS)
+        if raw_ttl is not None and raw_ttl > 0
+        else _DEFAULT_TOKEN_TTL_SECONDS
+    )
+    expires_at = time.monotonic() + max(0.0, ttl - _TOKEN_REFRESH_MARGIN_SECONDS)
+    _tokens[api_version] = _TokenEntry(token=token, expires_at=expires_at)
+    return token, None
+
+
+async def _get_token(
+    api_version: ApiVersion, *, force_refresh: bool = False
+) -> tuple[str | None, dict[str, Any] | None]:
+    """Return a valid bearer token for *api_version*, logging in under a per-version lock."""
+    now = time.monotonic()
+    entry = _tokens.get(api_version)
+    if not force_refresh and entry is not None and now < entry.expires_at:
+        return entry.token, None
+
+    async with _auth_lock(api_version):
+        now = time.monotonic()
+        entry = _tokens.get(api_version)
+        if not force_refresh and entry is not None and now < entry.expires_at:
+            return entry.token, None
+        return await _login(api_version)
+
+
+async def _authenticated_get(
+    api_version: ApiVersion,
+    path: str,
+    *,
+    params: dict[str, str | int],
+) -> tuple[httpx.Response | None, dict[str, Any] | None]:
+    """Send an authenticated GET, transparently re-logging in once on HTTP 401."""
+    token, err = await _get_token(api_version)
+    if err is not None or token is None:
+        return None, err or _missing_credentials_error()
+
+    url = f"{_base_url(api_version)}{path}"
+    getter = _throttled_get if api_version == "v2" else _throttled_v1_get
+
+    try:
+        response = await getter(url, params=params, headers={"Authorization": f"Bearer {token}"})
+        if response.status_code == 401:
+            _tokens.pop(api_version, None)
+            new_token, relogin_err = await _get_token(api_version, force_refresh=True)
+            if relogin_err is not None or new_token is None:
+                return None, relogin_err or _missing_credentials_error()
+            response = await getter(
+                url, params=params, headers={"Authorization": f"Bearer {new_token}"}
+            )
+    except http.HTTPX_ERRORS as exc:
+        return None, http.error_dict(LABEL, exc)
+    return response, None
+
+
+async def _fetch_note_from(
+    api_version: ApiVersion, canonical: str
+) -> tuple[dict[str, Any] | None, dict[str, Any] | None]:
+    """Fetch one note by ID from *api_version*.
+
+    Returns ``(note, None)`` when found, ``(None, None)`` on a definitive miss
+    (404 or empty ``notes`` list), or ``(None, error_dict)`` on auth/transport/parse failure.
+    """
+    response, err = await _authenticated_get(api_version, "/notes", params={"id": canonical})
+    if err is not None or response is None:
+        return None, err
+
+    if response.status_code == 404:
+        return None, None
+    try:
+        response.raise_for_status()
+        data = response.json()
+    except http.JSON_PARSE_ERRORS:
+        return None, http.parse_error_dict(LABEL)
+    except http.HTTPX_ERRORS as exc:
+        return None, http.error_dict(LABEL, exc)
+
+    parsed = parse_search_response(data)
+    if parsed is None:
+        return None, http.parse_error_dict(LABEL)
+
+    notes = parsed["notes"]
+    if not notes:
+        return None, None
+    return notes[0], None
+
+
+async def get_note(identifier: str, *, force_refresh: bool = False) -> dict[str, Any]:
+    """Fetch one OpenReview note by ``openreview:<id>`` or forum/PDF URL (v2 → v1 fallback).
+
+    Checks ``.cache/openreview/notes/`` first (7-day TTL; warmed by ``search_notes``).
+    On a cache miss, requires ``OPENREVIEW_USERNAME`` and ``OPENREVIEW_PASSWORD``.
+    Definitive misses across both v2 and v1 are negative-cached for 24h; credential
+    and transient failures are never cached.
+    """
+    canonical = extract_openreview_id(identifier)
+    if canonical is None:
+        return http.not_found(f"{LABEL}: invalid identifier: {identifier!r}")
+
+    async def _fetch() -> dict[str, Any]:
+        if not credentials_configured():
+            return _missing_credentials_error()
+
+        for version in ("v2", "v1"):
+            note, err = await _fetch_note_from(version, canonical)
+            if err is not None:
+                return err
+            if note is not None:
+                cache.put(NAMESPACE, "notes", canonical, note)
+                return note
+
+        not_found = http.not_found(f"{LABEL}: note not found: {canonical}")
+        cache.put_negative(NAMESPACE, "notes", canonical, not_found)
+        return not_found
+
+    return await cache.cached_lookup(
+        single_flight=_single_flight,
+        namespace=NAMESPACE,
+        entity="notes",
+        canonical=canonical,
+        positive_ttl=_NOTE_TTL_SECONDS,
+        fetch=_fetch,
+        force_refresh=force_refresh,
+    )
 
 
 def _warm_notes(record: dict[str, Any]) -> None:
@@ -128,7 +355,7 @@ async def search_notes(
 
     clamped_limit = max(1, min(limit, MAX_SEARCH_LIMIT))
     clamped_offset = max(0, offset)
-    base_url = _V2_BASE_URL if api_version == "v2" else _V1_BASE_URL
+    base_url = _base_url(api_version)
     getter = _throttled_get if api_version == "v2" else _throttled_v1_get
 
     params: dict[str, str | int] = {

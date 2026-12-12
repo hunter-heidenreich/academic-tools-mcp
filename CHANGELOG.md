@@ -17,6 +17,13 @@ grouped by milestone rather than per commit.
 
 ### Added
 
+- **Authenticated OpenReview ID lookups (`providers/openreview.py`).** Added
+  `OPENREVIEW_USERNAME` / `OPENREVIEW_PASSWORD` bearer-token session handling
+  (`POST /login` with per-version lock, expiry refresh, and single 401 re-login),
+  case-sensitive ID parsing (`openreview:<id>` and `openreview.net/{forum,pdf}?id=<id>`),
+  and `get_note()` with automatic v2 → v1 fallback and 7-day note / 24h negative
+  caching ([#71]).
+
 - **Anonymous OpenReview forum search (`search_openreview`).** New `providers/openreview.py`
   and `providers/openreview_parse.py` client supporting both API v2 (2024+ venues such as
   ICLR, COLM, and TMLR at 20 req/min) and legacy API v1 (pre-2024 venues at 5 req/min)
