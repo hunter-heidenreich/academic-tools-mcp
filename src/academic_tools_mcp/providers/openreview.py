@@ -356,13 +356,9 @@ async def _fetch_notes_v(
         return None, err
     if response.status_code == 404:
         return None, None
-    try:
-        response.raise_for_status()
-        data = response.json()
-    except http.JSON_PARSE_ERRORS:
-        return None, http.parse_error_dict(LABEL)
-    except http.HTTPX_ERRORS as exc:
-        return None, http.error_dict(LABEL, exc)
+    data, err = fetch.decode_json(response, label=LABEL)
+    if err is not None:
+        return None, err
     return parse(data)
 
 
@@ -401,7 +397,7 @@ async def _get_authenticated_entity(
     if canonical is None:
         return http.not_found(f"{LABEL}: invalid identifier: {identifier!r}")
 
-    async def _fetch() -> dict[str, Any]:
+    async def _fetch_record() -> dict[str, Any] | None:
         if not credentials_configured():
             return _missing_credentials_error()
 
@@ -413,20 +409,18 @@ async def _get_authenticated_entity(
             if err is not None:
                 return err
             if record is not None:
-                cache.put(NAMESPACE, entity, canonical, record)
                 return record
+        return None
 
-        not_found = http.not_found(f"{LABEL}: {not_found_label} not found: {canonical}")
-        cache.put_negative(NAMESPACE, entity, canonical, not_found)
-        return not_found
-
-    return await cache.cached_lookup(
+    return await fetch.cached_record_fetch(
         single_flight=_single_flight,
         namespace=NAMESPACE,
+        label=LABEL,
         entity=entity,
         canonical=canonical,
         positive_ttl=positive_ttl,
-        fetch=_fetch,
+        fetch_record=_fetch_record,
+        not_found_error=f"{LABEL}: {not_found_label} not found: {canonical}",
         force_refresh=force_refresh,
         sf_key=sf_key,
     )

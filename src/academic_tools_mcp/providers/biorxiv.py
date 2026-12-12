@@ -11,7 +11,7 @@ import httpx
 from ..download import streaming
 from ..net import clients, http
 from ..net.throttle import SubGap, Throttle
-from ..store import cache, singleflight, stems
+from ..store import singleflight, stems
 from ..util import doinorm, jsonshape, textnorm, useragent
 from . import fetch
 
@@ -263,36 +263,18 @@ async def _cached_collection_lookup(
     force_refresh: bool,
     sf_key: Any = None,
 ) -> dict[str, Any]:
-    """Run bioRxiv's single-flight cached lookup around a collection fetcher.
-
-    ``fetch_record`` returns a parsed record, ``None`` for a definitive miss
-    (negative-cached for ``_NEG_TTL_SECONDS``), or an error dict (uncached).
-    """
-
-    async def _fetch() -> dict[str, Any]:
-        try:
-            record = await fetch_record()
-        except http.JSON_PARSE_ERRORS:
-            return http.parse_error_dict(LABEL)
-        except http.HTTPX_ERRORS as e:
-            return http.error_dict(LABEL, e)
-
-        if record is None:
-            err = http.not_found(not_found_error)
-            cache.put_negative(NAMESPACE, entity, canonical, err, ttl_seconds=_NEG_TTL_SECONDS)
-            return err
-        if "error" in record:
-            return record
-        cache.put(NAMESPACE, entity, canonical, record)
-        return record
-
-    return await cache.cached_lookup(
+    """Run bioRxiv's single-flight cached lookup around a collection fetcher."""
+    return await fetch.cached_record_fetch(
         single_flight=_single_flight,
         namespace=NAMESPACE,
+        label=LABEL,
         entity=entity,
         canonical=canonical,
         positive_ttl=_POSITIVE_TTL_SECONDS,
-        fetch=_fetch,
+        fetch_record=fetch_record,
+        not_found_error=not_found_error,
+        decode_errors=http.JSON_PARSE_ERRORS,
+        neg_ttl=_NEG_TTL_SECONDS,
         force_refresh=force_refresh,
         sf_key=sf_key,
     )

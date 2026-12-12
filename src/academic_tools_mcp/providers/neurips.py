@@ -12,7 +12,7 @@ import httpx
 
 from ..net import clients, http
 from ..net.throttle import Throttle
-from ..store import cache, singleflight
+from ..store import singleflight
 from ..util import useragent
 from . import fetch, proceedings
 from .neurips_parse import (
@@ -96,7 +96,7 @@ async def get_paper(identifier: str, *, force_refresh: bool = False) -> dict[str
 
     year_str, paper_hash = canonical.split("/", 1)
 
-    async def _fetch() -> dict[str, Any]:
+    async def _fetch_record() -> dict[str, Any] | None:
         candidate_urls = [
             tmpl.format(year=year_str, hash=paper_hash) for tmpl in ABSTRACT_URL_TEMPLATES
         ]
@@ -108,37 +108,30 @@ async def get_paper(identifier: str, *, force_refresh: bool = False) -> dict[str
         page_html: str | None = None
         matched_url: str | None = None
         for url in candidate_urls:
-            try:
-                response = await _throttled_get(url)
-                if response.status_code == 404:
-                    continue
-                response.raise_for_status()
-                page_html = response.text
-                matched_url = url
-                break
-            except http.HTTPX_ERRORS as exc:
-                return http.error_dict(LABEL, exc)
+            response = await _throttled_get(url)
+            if response.status_code == 404:
+                continue
+            response.raise_for_status()
+            page_html = response.text
+            matched_url = url
+            break
 
         if page_html is None or matched_url is None:
-            err = http.not_found(f"{LABEL}: paper not found: {canonical}")
-            cache.put_negative(NAMESPACE, "papers", canonical, err)
-            return err
+            return None
 
         bib = await _fetch_bibtex(year_str, paper_hash)
         parsed = parse_paper_page(page_html, canonical, page_url=matched_url, bibtex=bib)
-        if parsed is None:
-            return http.parse_error_dict(LABEL)
+        return parsed if parsed is not None else http.parse_error_dict(LABEL)
 
-        cache.put(NAMESPACE, "papers", canonical, parsed)
-        return parsed
-
-    return await cache.cached_lookup(
+    return await fetch.cached_record_fetch(
         single_flight=_single_flight,
         namespace=NAMESPACE,
+        label=LABEL,
         entity="papers",
         canonical=canonical,
         positive_ttl=_PAPER_TTL_SECONDS,
-        fetch=_fetch,
+        fetch_record=_fetch_record,
+        not_found_error=f"{LABEL}: paper not found: {canonical}",
         force_refresh=force_refresh,
         sf_key=("paper", canonical),
     )

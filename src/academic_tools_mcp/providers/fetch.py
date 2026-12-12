@@ -19,6 +19,22 @@ from ..store import cache, singleflight
 XML_PARSE_ERRORS = (ET.ParseError, DefusedXmlException)
 
 
+def decode_json(
+    response: httpx.Response,
+    *,
+    label: str,
+    error_fn: Callable[[Exception], dict[str, Any]] | None = None,
+) -> tuple[Any, dict[str, Any] | None]:
+    """Check status and decode JSON from ``response``, returning ``(data, None)`` or ``(None, err)``."""
+    try:
+        response.raise_for_status()
+        return response.json(), None
+    except http.JSON_PARSE_ERRORS:
+        return None, http.parse_error_dict(label)
+    except http.HTTPX_ERRORS as e:
+        return None, error_fn(e) if error_fn is not None else http.error_dict(label, e)
+
+
 async def json_get(
     fetch_response: Callable[[], Awaitable[httpx.Response]],
     *,
@@ -28,12 +44,9 @@ async def json_get(
     """Run an uncached JSON GET, returning ``(data, None)`` or ``(None, error_dict)``."""
     try:
         response = await fetch_response()
-        response.raise_for_status()
-        return response.json(), None
-    except http.JSON_PARSE_ERRORS:
-        return None, http.parse_error_dict(label)
     except http.HTTPX_ERRORS as e:
         return None, error_fn(e) if error_fn is not None else http.error_dict(label, e)
+    return decode_json(response, label=label, error_fn=error_fn)
 
 
 def _put_negative(
@@ -105,7 +118,7 @@ async def _cached_response_get(
     )
 
 
-async def cached_json_get(
+async def cached_record_fetch(
     *,
     single_flight: singleflight.SingleFlight,
     namespace: str,
@@ -113,17 +126,49 @@ async def cached_json_get(
     entity: str,
     canonical: str,
     positive_ttl: float,
-    fetch_response: Callable[[], Awaitable[httpx.Response]],
-    parse: Callable[[Any], dict[str, Any] | None],
+    fetch_record: Callable[[], Awaitable[dict[str, Any] | None]],
     not_found_error: str,
-    url_guard: Callable[[], bool] | None = None,
-    on_404: Callable[[], Awaitable[str]] | None = None,
-    error_fn: Callable[[Exception], dict[str, Any]] | None = None,
-    on_stored: Callable[[dict[str, Any]], Any] | None = None,
+    decode_errors: tuple[type[Exception], ...] = (),
     neg_ttl: float | None = None,
     force_refresh: bool = False,
     sf_key: Hashable | None = None,
 ) -> dict[str, Any]:
+    """Run single-flight cached lookup around a multi-step record fetcher.
+
+    ``fetch_record`` returns a parsed record (positive-cached), ``None`` for a
+    definitive miss (negative-cached), or an error dict with ``"error"`` (uncached).
+    """
+
+    async def _fetch() -> dict[str, Any]:
+        try:
+            record = await fetch_record()
+        except decode_errors:
+            return http.parse_error_dict(label)
+        except http.HTTPX_ERRORS as e:
+            return http.error_dict(label, e)
+
+        if record is None:
+            err = http.not_found(not_found_error)
+            _put_negative(namespace, entity, canonical, err, neg_ttl)
+            return err
+        if "error" in record:
+            return record
+        cache.put(namespace, entity, canonical, record)
+        return record
+
+    return await cache.cached_lookup(
+        single_flight=single_flight,
+        namespace=namespace,
+        entity=entity,
+        canonical=canonical,
+        positive_ttl=positive_ttl,
+        fetch=_fetch,
+        force_refresh=force_refresh,
+        sf_key=sf_key,
+    )
+
+
+async def cached_json_get(**kwargs: Any) -> dict[str, Any]:
     """Run the shared single-flight cached JSON GET protocol.
 
     Order: optional ``url_guard`` → ``fetch_response`` → 404 negative cache →
@@ -131,59 +176,17 @@ async def cached_json_get(
     → optional ``on_stored``. Parse/transport errors stay retryable and uncached.
     """
     return await _cached_response_get(
-        single_flight=single_flight,
-        namespace=namespace,
-        label=label,
-        entity=entity,
-        canonical=canonical,
-        positive_ttl=positive_ttl,
-        fetch_response=fetch_response,
         decode=lambda r: r.json(),
         decode_errors=http.JSON_PARSE_ERRORS,
-        parse=parse,
-        not_found_error=not_found_error,
-        url_guard=url_guard,
-        on_404=on_404,
-        error_fn=error_fn,
-        on_stored=on_stored,
-        neg_ttl=neg_ttl,
-        force_refresh=force_refresh,
-        sf_key=sf_key,
+        **kwargs,
     )
 
 
-async def cached_text_get(
-    *,
-    single_flight: singleflight.SingleFlight,
-    namespace: str,
-    label: str,
-    entity: str,
-    canonical: str,
-    positive_ttl: float,
-    fetch_response: Callable[[], Awaitable[httpx.Response]],
-    parse: Callable[[str], dict[str, Any] | None],
-    not_found_error: str,
-    url_guard: Callable[[], bool] | None = None,
-    neg_ttl: float | None = None,
-    force_refresh: bool = False,
-    sf_key: Hashable | None = None,
-) -> dict[str, Any]:
+async def cached_text_get(**kwargs: Any) -> dict[str, Any]:
     """Run the shared single-flight cached text/HTML GET protocol."""
     return await _cached_response_get(
-        single_flight=single_flight,
-        namespace=namespace,
-        label=label,
-        entity=entity,
-        canonical=canonical,
-        positive_ttl=positive_ttl,
-        fetch_response=fetch_response,
         decode=lambda r: r.text,
-        parse=parse,
-        not_found_error=not_found_error,
-        url_guard=url_guard,
-        neg_ttl=neg_ttl,
-        force_refresh=force_refresh,
-        sf_key=sf_key,
+        **kwargs,
     )
 
 
@@ -229,13 +232,17 @@ async def cached_markup_get(
         except http.HTTPX_ERRORS as e:
             return http.error_dict(label, e)
 
-        return streaming.markup_dict(
-            result,
-            label=label,
-            kind=kind,
-            marker=marker,
-            parse_detail=parse_detail,
-        )
+        max_bytes = streaming.resolve_max_pdf_bytes()
+        if max_bytes is not None and len(result.content) > max_bytes:
+            return {
+                "error": f"{label} {kind} exceeds MAX_PDF_BYTES ({max_bytes} bytes).",
+                "retryable": False,
+                "max_bytes": max_bytes,
+            }
+        text = result.text
+        if marker not in text:
+            return http.parse_error_dict(label, detail=parse_detail)
+        return {"markup": text}
 
     return await cache.cached_lookup(
         single_flight=single_flight,
