@@ -12,10 +12,17 @@ from __future__ import annotations
 import re
 from datetime import UTC, datetime
 from typing import Any
+from urllib.parse import parse_qs, urlsplit
 
 from ..util.jsonshape import as_dict, as_int, non_empty_str, str_list
 
 FORUM_URL = "https://openreview.net/forum?id={}"
+
+# OpenReview forum/note IDs are case-sensitive alphanumeric tokens with _ or -.
+_ID_RE = re.compile(r"^[A-Za-z0-9_-]{3,64}$")
+_PREFIX_RE = re.compile(r"^openreview:(.+)$", re.IGNORECASE)
+_OPENREVIEW_HOSTS = frozenset({"openreview.net", "www.openreview.net"})
+_OPENREVIEW_PATHS = frozenset({"/forum", "/pdf"})
 
 # 4-digit publication year in a venue string or venueid (e.g. "ICLR 2025 Poster").
 _YEAR_RE = re.compile(r"\b((?:19|20)\d{2})\b")
@@ -23,6 +30,45 @@ _YEAR_RE = re.compile(r"\b((?:19|20)\d{2})\b")
 # Plausible epoch-millisecond bounds (1970..2100) for cdate/pdate/odate timestamps.
 _MIN_EPOCH_MS = 0
 _MAX_EPOCH_MS = 4_102_444_800_000
+
+
+def extract_openreview_id(identifier: str) -> str | None:
+    """Extract a case-preserved OpenReview forum/note ID from a prefixed ID or URL, or ``None``.
+
+    Accepts ``openreview:<id>`` and ``https://openreview.net/{forum,pdf}?id=<id>``.
+    Never accepts bare IDs so freeform ``import_paper`` labels are never claimed.
+    """
+    text = identifier.strip()
+    if not text:
+        return None
+    if match := _PREFIX_RE.match(text):
+        candidate = match.group(1).strip()
+        return candidate if _ID_RE.match(candidate) else None
+
+    if "openreview.net" not in text.lower():
+        return None
+    url = text if "://" in text else f"https://{text}"
+    parts = urlsplit(url)
+    if (parts.hostname or "").lower() not in _OPENREVIEW_HOSTS:
+        return None
+    if parts.path.rstrip("/") not in _OPENREVIEW_PATHS:
+        return None
+    ids = parse_qs(parts.query).get("id")
+    if not ids:
+        return None
+    candidate = ids[0].strip()
+    return candidate if _ID_RE.match(candidate) else None
+
+
+def is_openreview_id(identifier: str) -> bool:
+    """Whether *identifier* is a recognized ``openreview:<id>`` or OpenReview forum/PDF URL."""
+    return extract_openreview_id(identifier) is not None
+
+
+def canonical_key(identifier: str) -> str:
+    """Return the bare case-sensitive OpenReview ID for *identifier*."""
+    extracted = extract_openreview_id(identifier)
+    return extracted if extracted is not None else identifier.strip()
 
 
 def unwrap_field(value: Any) -> Any:
@@ -105,6 +151,7 @@ def parse_note(raw: Any) -> dict[str, Any] | None:
         "forum": forum,
         "title": _content_str(content, "title"),
         "authors": _content_strs(content, "authors"),
+        "authorids": _content_strs(content, "authorids"),
         "abstract": _content_str(content, "abstract"),
         "venue": venue,
         "venueid": venueid,

@@ -44,6 +44,8 @@ _CONFIG_ENV_VARS = (
     "OPENCITATIONS_ACCESS_TOKEN",
     "OPENCITATIONS_MAILTO",
     "OPENREVIEW_MAILTO",
+    "OPENREVIEW_PASSWORD",
+    "OPENREVIEW_USERNAME",
     "PDF_CONVERTER",
     "PDF_CONVERTER_VENV",
     "PDF_CONVERT_TIMEOUT",
@@ -152,6 +154,9 @@ def _reset_pooled_state(monkeypatch: pytest.MonkeyPatch) -> None:
         reset_pool_tier = getattr(module, "reset_pool_tier", None)
         if reset_pool_tier is not None:
             reset_pool_tier()
+        reset_auth = getattr(module, "reset_auth", None)
+        if reset_auth is not None:
+            reset_auth()
         if hasattr(module, "_single_flight"):
             monkeypatch.setattr(
                 module,

@@ -46,3 +46,15 @@ def test_parse_note_never_raises(raw):
 def test_extract_year_never_raises(venue, venueid, ts):
     year = openreview_parse.extract_year({"pdate": ts, "cdate": ts}, venue=venue, venueid=venueid)
     assert year is None or (1900 <= year <= 2100)
+
+
+@given(raw=st.text(max_size=120))
+def test_extract_openreview_id_never_raises_and_round_trips(raw):
+    extracted = openreview_parse.extract_openreview_id(raw)
+    assert openreview_parse.is_openreview_id(raw) is (extracted is not None)
+    if extracted is not None:
+        assert openreview_parse.extract_openreview_id(f"openreview:{extracted}") == extracted
+        assert (
+            openreview_parse.extract_openreview_id(f"https://openreview.net/forum?id={extracted}")
+            == extracted
+        )

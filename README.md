@@ -196,7 +196,9 @@ All configuration is via environment variables in `.env`. Nothing is required to
 | `OPENCITATIONS_MAILTO` | No | Your email, appended to the OpenCitations User-Agent. Buys no rate tier either; it leaves an operator reachable. |
 | `ARXIV_MAILTO` | No | Your email, appended to the arXiv User-Agent. A descriptive agent is sent either way — arXiv's edge throttles generic library agents far harder. |
 | `WIKIPEDIA_MAILTO` | No | Your email, appended to the Wikipedia User-Agent. A descriptive agent is sent either way, which is what matters: [Wikimedia](https://www.mediawiki.org/wiki/Wikimedia_APIs/Rate_limits) caps an unidentified client at 10 req/min against 200 with a compliant one. |
-| `OPENREVIEW_MAILTO` | No | Your email, appended to the OpenReview User-Agent on anonymous forum search requests. |
+| `OPENREVIEW_MAILTO` | No | Your email, appended to the OpenReview User-Agent. |
+| `OPENREVIEW_USERNAME` | No | Free OpenReview account email/username for authenticated ID-based note lookups (anonymous `search_openreview` needs no credentials). |
+| `OPENREVIEW_PASSWORD` | No | OpenReview account password paired with `OPENREVIEW_USERNAME` (username/password only; interactive MFA is not supported). |
 | `CACHE_DIR` | No | Where the on-disk cache lives (default: `.cache/` beside the project). Set it when running from an installed wheel. |
 | `ACADEMIC_TOOLS_ENV_FILE` | No | Explicit path to the `.env` to load. Authoritative: when set it is the *only* candidate, so a path that isn't there means no `.env` rather than a silent fallback to another file. |
 | `MAX_PDF_BYTES` | No | Cap on a single PDF download (default `200000000` ≈ 200 MB). `none` / `off` / `disabled` / `0` disables; any other unparseable value (including a negative one) falls back to the default. |
