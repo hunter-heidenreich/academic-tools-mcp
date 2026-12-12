@@ -104,7 +104,7 @@ def extract_pdf_links(
             return
         links.append({"url": url, "page": page, "source": source, "anchor": anchor})
 
-    try:
+    with doc:
         page_count = len(doc)
         for page_index in range(page_count):
             page = doc[page_index]
@@ -129,8 +129,6 @@ def extract_pdf_links(
                 page1_text = page.get_text("text", sort=True)
                 for match in _TEXT_URL_RE.finditer(page1_text):
                     _record(match.group(0).rstrip(_TRAILING_PUNCT), 1, "page1_text", None)
-    finally:
-        doc.close()
 
     return {
         "page_count": page_count,
@@ -194,7 +192,7 @@ def extract_pdf_pages_text(
             return _pdftotext_pages(pdf_path, start_page, target_end, max_chars)
         return err
 
-    try:
+    with doc:
         page_count = len(doc)
         if start_page > page_count:
             return {
@@ -206,8 +204,6 @@ def extract_pdf_pages_text(
             f"--- Page {p} ---\n{doc[p - 1].get_text('text', sort=True).strip()}"
             for p in range(start_page, actual_end + 1)
         ]
-    finally:
-        doc.close()
 
     return _page_text_response(
         "\n\n".join(chunks),
@@ -237,7 +233,7 @@ def render_pdf_page(
     if err is not None:
         return err
 
-    try:
+    with doc:
         page_count = len(doc)
         if page > page_count:
             return {
@@ -246,5 +242,3 @@ def render_pdf_page(
             }
         pix = doc[page - 1].get_pixmap(dpi=dpi)
         return bytes(pix.tobytes("png")), page_count, int(pix.width), int(pix.height)
-    finally:
-        doc.close()

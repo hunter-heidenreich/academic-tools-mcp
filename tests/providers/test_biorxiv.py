@@ -116,7 +116,7 @@ class TestVersionlessIdentity:
 
         assert biorxiv.is_biorxiv_doi(spelling) is True
         assert routing.resolve_target(spelling)["namespace"] == biorxiv.NAMESPACE
-        assert routing.resolve_metadata_source(spelling) == "biorxiv"
+        assert routing.resolve_metadata(spelling)[0] == "biorxiv"
 
     @pytest.mark.parametrize(
         "other",

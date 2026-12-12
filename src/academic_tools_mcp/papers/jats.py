@@ -132,7 +132,7 @@ class _Renderer:
 
     def bullet(self, text: str) -> None:
         if text := collapse(text):
-            self.blocks.append(f"- {escape_headings(text)}")
+            self.blocks.append(f"- {text}")
 
     def references(self, element: Element) -> None:
         self.heading(2, _child(element, "title"), "References")

@@ -54,7 +54,7 @@ def test_storage_and_metadata_agree_about_arxiv(identifier: str) -> None:
     would let a paper's metadata and its PDF route to different providers.
     """
     routes_to_arxiv = routing.resolve_target(identifier)["namespace"] == "arxiv"
-    assert routes_to_arxiv == (routing.resolve_metadata_source(identifier) == "arxiv")
+    assert routes_to_arxiv == (routing.resolve_metadata(identifier)[0] == "arxiv")
 
 
 @given(identifiers)

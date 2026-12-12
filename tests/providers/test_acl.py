@@ -100,7 +100,7 @@ class TestStripAclPrefix:
 
     def test_bare_prefix_falls_through_to_the_generic_doi_route(self):
         assert routing.resolve_target("10.18653/v1/")["namespace"] == routing.NAMESPACE
-        assert routing.resolve_metadata_source("10.18653/v1/") == "openalex"
+        assert routing.resolve_metadata("10.18653/v1/")[0] == "openalex"
 
 
 class TestParseId:

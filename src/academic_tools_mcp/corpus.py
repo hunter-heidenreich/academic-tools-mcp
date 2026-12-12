@@ -93,9 +93,7 @@ def _extract_snippet(
 
 
 # A DOI suffix may contain "_", so only a slash a known prefix introduces is decidable.
-_NAMESPACE_DOI_PREFIXES = {
-    biorxiv.NAMESPACE: biorxiv.DOI_PREFIX,
-}
+_BIORXIV_STEM_PREFIX = biorxiv.DOI_PREFIX.replace("/", "_")
 
 # manual holds generic publisher DOIs as well as freeform labels.
 _MANUAL_DOI_STEM_RE = re.compile(rf"^({doinorm.REGISTRANT_PATTERN})_")
@@ -127,10 +125,8 @@ def _restore_slashes(namespace: str, stem: str) -> str:
         return _NEURIPS_STEM_RE.sub(r"\1/\2", stem, count=1)
     if namespace == routing.NAMESPACE:
         return _MANUAL_DOI_STEM_RE.sub(r"\1/", stem, count=1)
-    prefix = _NAMESPACE_DOI_PREFIXES.get(namespace, "")
-    stemmed = prefix.replace("/", "_")
-    if prefix and stem.startswith(stemmed):
-        return prefix + stem[len(stemmed) :]
+    if namespace == biorxiv.NAMESPACE and stem.startswith(_BIORXIV_STEM_PREFIX):
+        return biorxiv.DOI_PREFIX + stem[len(_BIORXIV_STEM_PREFIX) :]
     return stem
 
 
@@ -290,14 +286,11 @@ def _delete_postings(con: sqlite3.Connection, rowid: int) -> None:
         con.execute(f"DELETE FROM {table} WHERE rowid = ?", (rowid,))  # noqa: S608
 
 
-def _index_document(con: sqlite3.Connection, rowid: int, text: str) -> str | None:
-    """Replace one document's FTS5 postings, or return an ``unindexable`` reason."""
+def _index_document(con: sqlite3.Connection, rowid: int, text: str) -> None:
+    """Replace one document's FTS5 postings."""
     _delete_postings(con, rowid)
-    if _ALNUM_RE.search(text) is None:
-        return NO_INDEXABLE_TOKENS
     for table in _FTS_TABLES:
         con.execute(f"INSERT INTO {table}(rowid, body) VALUES (?, ?)", (rowid, text))  # noqa: S608
-    return None
 
 
 # DELETE cannot decrement a contentless table's statistics, so a replaced
@@ -335,21 +328,26 @@ def _reindex_file(
     # Storing the stat that succeeded would freeze the failure: a chmod leaves mtime alone.
     recorded_mtime = _UNREADABLE_MTIME if reason else found.mtime_ns
     canonical_id = _resolve_canonical_id(found.namespace, found.stem)
+    unindexable = reason or (NO_INDEXABLE_TOKENS if _ALNUM_RE.search(text) is None else None)
 
     if existing is None:
         cur = con.execute(
-            "INSERT INTO files(ns, stem, mtime_ns, size, canonical_id) VALUES (?,?,?,?,?)",
-            (found.namespace, found.stem, recorded_mtime, found.size, canonical_id),
+            "INSERT INTO files(ns, stem, mtime_ns, size, canonical_id, unindexable) "
+            "VALUES (?,?,?,?,?,?)",
+            (found.namespace, found.stem, recorded_mtime, found.size, canonical_id, unindexable),
         )
         rowid = int(cur.lastrowid or 0)
     else:
         rowid = existing.rowid
         con.execute(
-            "UPDATE files SET mtime_ns = ?, size = ?, canonical_id = ? WHERE rowid = ?",
-            (recorded_mtime, found.size, canonical_id, rowid),
+            "UPDATE files SET mtime_ns = ?, size = ?, canonical_id = ?, unindexable = ? "
+            "WHERE rowid = ?",
+            (recorded_mtime, found.size, canonical_id, unindexable, rowid),
         )
-    probed = _index_document(con, rowid, text)
-    con.execute("UPDATE files SET unindexable = ? WHERE rowid = ?", (reason or probed, rowid))
+    if unindexable is None:
+        _index_document(con, rowid, text)
+    else:
+        _delete_postings(con, rowid)
     return 0 if existing is None else 1
 
 
