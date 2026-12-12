@@ -79,6 +79,7 @@ All API responses are cached locally. Multiple tool calls for the same paper = o
 | `get_paper_abstract` | Plain text abstract |
 | `get_paper_bibtex` | Ready-to-paste BibTeX entry |
 | `get_paper_versions` | arXiv IDs and bioRxiv/medRxiv DOIs: license and every revision's date (plus submitter and size on arXiv, per-revision license on bioRxiv). The license decides whether a paper may be redistributed. |
+| `get_paper_reviews` | OpenReview IDs (`openreview:<id>` or forum URL): venue decision, review scores (`rating`, `confidence`, `soundness`, `presentation`, `contribution`), and rebuttal/comment counts. Pass `include_text=True` to include full review prose and `meta_review`. Requires `OPENREVIEW_USERNAME` / `OPENREVIEW_PASSWORD`. |
 
 Pass an arXiv ID, an ACL Anthology ID, an OpenReview ID (`openreview:<id>` or `openreview.net/forum?id=<id>`), any DOI, a PMID, a PMCID, or an OpenAlex work ID. Each response carries a `_source` field (`"arxiv"` / `"biorxiv"` / `"acl_anthology"` / `"openreview"` / `"openalex"`) so you know which provider answered and which fields to expect; `follow_published` adds `"openalex_via_biorxiv"` / `"openalex_via_arxiv"` when the chain reaches the journal version. arXiv IDs always route to arXiv; bioRxiv DOIs (`10.1101/...`) route to bioRxiv; ACL Anthology IDs, URLs and hosted DOIs route to the Anthology, keyed by Anthology ID; `openreview:<id>` and OpenReview forum/PDF URLs route to OpenReview, keyed by case-sensitive forum ID; everything else routes to OpenAlex.
 
@@ -308,7 +309,9 @@ API responses and downloaded files are cached under `.cache/`:
   paperswithcode/datasets/ # Benchmarks (JSON)
   paperswithcode/searches/ # Search result pages (JSON)
   openreview/searches/     # OpenReview search result pages (JSON)
-  openreview/notes/        # Warmed non-DBLP OpenReview forum notes (JSON)
+  openreview/notes/        # Warmed/fetched OpenReview forum notes (JSON)
+  openreview/reviews/      # OpenReview forum decisions & reviews (JSON)
+  openreview/pdfs/         # Downloaded OpenReview PDFs
   <namespace>/downloads/_neg/  # Definitive PDF-download failures (TTL below)
   oa_download/downloads/   # Open-access fetch bookkeeping (the PDF itself is
                            #   filed under the routed provider's namespace)

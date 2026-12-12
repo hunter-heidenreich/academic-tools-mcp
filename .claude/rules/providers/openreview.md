@@ -6,7 +6,8 @@ paths:
 
 # OpenReview
 
-Anonymous forum search (`search_notes`) plus authenticated ID lookups (`get_note`).
+Anonymous forum search (`search_notes`), authenticated ID lookups (`get_note`),
+authenticated PDF streaming (`download_pdf`), and forum reviews (`get_forum_reviews`).
 
 - **Two API generations.** `api2.openreview.net` serves 2024+ venues (ICLR 2024+,
   COLM, TMLR) at `20 req/min`; legacy `api.openreview.net` serves pre-2024 venues
