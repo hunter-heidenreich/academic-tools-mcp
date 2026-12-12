@@ -88,15 +88,13 @@ def _content_strs(content: dict[str, Any], key: str) -> list[str]:
 
 def is_dblp_note(note: dict[str, Any], venueid: str | None = None) -> bool:
     """Whether *note* is a mirrored DBLP record rather than a native OpenReview submission."""
-    domain = non_empty_str(note.get("domain"))
-    if domain is not None and "dblp.org" in domain.lower():
-        return True
-    if venueid is not None and "dblp.org" in venueid.lower():
-        return True
-    inv = non_empty_str(note.get("invitation"))
-    if inv is not None and "dblp.org" in inv.lower():
-        return True
-    return any("dblp.org" in entry.lower() for entry in str_list(note.get("invitations")))
+    fields = (
+        non_empty_str(note.get("domain")),
+        venueid,
+        non_empty_str(note.get("invitation")),
+        *str_list(note.get("invitations")),
+    )
+    return any(f is not None and "dblp.org" in f.lower() for f in fields)
 
 
 def _year_from_text(text: str | None) -> int | None:
@@ -106,11 +104,16 @@ def _year_from_text(text: str | None) -> int | None:
     return int(match.group(1)) if match else None
 
 
-def _year_from_epoch_ms(value: Any) -> int | None:
+def _datetime_from_epoch_ms(value: Any) -> datetime | None:
     ms = as_int(value)
     if ms is None or ms < _MIN_EPOCH_MS or ms > _MAX_EPOCH_MS:
         return None
-    return datetime.fromtimestamp(ms / 1000.0, tz=UTC).year
+    return datetime.fromtimestamp(ms / 1000.0, tz=UTC)
+
+
+def _year_from_epoch_ms(value: Any) -> int | None:
+    dt = _datetime_from_epoch_ms(value)
+    return dt.year if dt is not None else None
 
 
 def extract_year(
@@ -182,10 +185,8 @@ def parse_search_response(data: Any) -> dict[str, Any] | None:
 
 
 def _iso_date_from_epoch_ms(value: Any) -> str | None:
-    ms = as_int(value)
-    if ms is None or ms < _MIN_EPOCH_MS or ms > _MAX_EPOCH_MS:
-        return None
-    return datetime.fromtimestamp(ms / 1000.0, tz=UTC).strftime("%Y-%m-%d")
+    dt = _datetime_from_epoch_ms(value)
+    return dt.strftime("%Y-%m-%d") if dt is not None else None
 
 
 def _note_invitations(note: dict[str, Any]) -> list[str]:

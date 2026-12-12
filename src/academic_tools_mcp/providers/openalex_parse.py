@@ -255,11 +255,6 @@ def _extract_id(raw: Any, normalize: Callable[[str], str], pattern: re.Pattern[s
     return normalized if pattern.match(normalized) else None
 
 
-def _extract_batch_pmid(work: dict[str, Any]) -> str | None:
-    """The normalized bare PMID from an OpenAlex work's ``ids.pmid``, or None."""
-    return _extract_id(as_dict(work.get("ids")).get("pmid"), normalize_pmid, _PMID_RE)
-
-
 def _extract_batch_work_id(work: dict[str, Any]) -> str | None:
     """The canonical bare work ID from an OpenAlex work's ``id``, or None."""
     return _extract_id(work.get("id"), canonical_work_id, _WORK_ID_RE)

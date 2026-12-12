@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import asyncio
 import time
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any, Literal, NamedTuple
 
@@ -252,11 +253,7 @@ def _base_url(api_version: ApiVersion) -> str:
 
 
 def _auth_lock(api_version: ApiVersion) -> asyncio.Lock:
-    lock = _auth_locks.get(api_version)
-    if lock is None:
-        lock = asyncio.Lock()
-        _auth_locks[api_version] = lock
-    return lock
+    return _auth_locks.setdefault(api_version, asyncio.Lock())
 
 
 async def _login(api_version: ApiVersion) -> tuple[str | None, dict[str, Any] | None]:
@@ -348,18 +345,19 @@ async def _authenticated_get(
     return response, None
 
 
-async def _fetch_note_from(
-    api_version: ApiVersion, canonical: str
+async def _fetch_notes_v(
+    api_version: ApiVersion,
+    params: dict[str, str | int],
+    parse: Callable[[Any], tuple[dict[str, Any] | None, dict[str, Any] | None]],
 ) -> tuple[dict[str, Any] | None, dict[str, Any] | None]:
-    """Fetch one note by ID from *api_version*.
+    """Fetch ``/notes`` from *api_version* and parse the JSON payload.
 
-    Returns ``(note, None)`` when found, ``(None, None)`` on a definitive miss
-    (404 or empty ``notes`` list), or ``(None, error_dict)`` on auth/transport/parse failure.
+    Returns ``(record, None)`` when found, ``(None, None)`` on a definitive miss
+    (404 or empty result), or ``(None, error_dict)`` on auth/transport/parse failure.
     """
-    response, err = await _authenticated_get(api_version, "/notes", params={"id": canonical})
+    response, err = await _authenticated_get(api_version, "/notes", params=params)
     if err is not None or response is None:
         return None, err
-
     if response.status_code == 404:
         return None, None
     try:
@@ -369,15 +367,73 @@ async def _fetch_note_from(
         return None, http.parse_error_dict(LABEL)
     except http.HTTPX_ERRORS as exc:
         return None, http.error_dict(LABEL, exc)
+    return parse(data)
 
+
+def _parse_single_note_payload(data: Any) -> tuple[dict[str, Any] | None, dict[str, Any] | None]:
     parsed = parse_search_response(data)
     if parsed is None:
         return None, http.parse_error_dict(LABEL)
-
     notes = parsed["notes"]
-    if not notes:
+    return (notes[0], None) if notes else (None, None)
+
+
+def _parse_forum_reviews_payload(
+    data: Any, canonical: str
+) -> tuple[dict[str, Any] | None, dict[str, Any] | None]:
+    if not isinstance(data, dict) or not isinstance(data.get("notes"), list):
+        return None, http.parse_error_dict(LABEL)
+    raw_notes = data["notes"]
+    if not raw_notes:
         return None, None
-    return notes[0], None
+    parsed = parse_forum_reviews(raw_notes, canonical)
+    return (parsed, None) if parsed is not None else (None, http.parse_error_dict(LABEL))
+
+
+async def _get_authenticated_entity(
+    identifier: str,
+    *,
+    entity: str,
+    positive_ttl: float,
+    params: Callable[[str], dict[str, str | int]],
+    parse: Callable[[Any, str], tuple[dict[str, Any] | None, dict[str, Any] | None]],
+    not_found_label: str,
+    force_refresh: bool = False,
+    sf_key: Any = None,
+) -> dict[str, Any]:
+    canonical = extract_openreview_id(identifier)
+    if canonical is None:
+        return http.not_found(f"{LABEL}: invalid identifier: {identifier!r}")
+
+    async def _fetch() -> dict[str, Any]:
+        if not credentials_configured():
+            return _missing_credentials_error()
+
+        req_params = params(canonical)
+        for version in ("v2", "v1"):
+            record, err = await _fetch_notes_v(
+                version, req_params, lambda data: parse(data, canonical)
+            )
+            if err is not None:
+                return err
+            if record is not None:
+                cache.put(NAMESPACE, entity, canonical, record)
+                return record
+
+        not_found = http.not_found(f"{LABEL}: {not_found_label} not found: {canonical}")
+        cache.put_negative(NAMESPACE, entity, canonical, not_found)
+        return not_found
+
+    return await cache.cached_lookup(
+        single_flight=_single_flight,
+        namespace=NAMESPACE,
+        entity=entity,
+        canonical=canonical,
+        positive_ttl=positive_ttl,
+        fetch=_fetch,
+        force_refresh=force_refresh,
+        sf_key=sf_key,
+    )
 
 
 async def get_note(identifier: str, *, force_refresh: bool = False) -> dict[str, Any]:
@@ -388,69 +444,15 @@ async def get_note(identifier: str, *, force_refresh: bool = False) -> dict[str,
     Definitive misses across both v2 and v1 are negative-cached for 24h; credential
     and transient failures are never cached.
     """
-    canonical = extract_openreview_id(identifier)
-    if canonical is None:
-        return http.not_found(f"{LABEL}: invalid identifier: {identifier!r}")
-
-    async def _fetch() -> dict[str, Any]:
-        if not credentials_configured():
-            return _missing_credentials_error()
-
-        for version in ("v2", "v1"):
-            note, err = await _fetch_note_from(version, canonical)
-            if err is not None:
-                return err
-            if note is not None:
-                cache.put(NAMESPACE, "notes", canonical, note)
-                return note
-
-        not_found = http.not_found(f"{LABEL}: note not found: {canonical}")
-        cache.put_negative(NAMESPACE, "notes", canonical, not_found)
-        return not_found
-
-    return await cache.cached_lookup(
-        single_flight=_single_flight,
-        namespace=NAMESPACE,
+    return await _get_authenticated_entity(
+        identifier,
         entity="notes",
-        canonical=canonical,
         positive_ttl=_NOTE_TTL_SECONDS,
-        fetch=_fetch,
+        params=lambda cid: {"id": cid},
+        parse=lambda data, _cid: _parse_single_note_payload(data),
+        not_found_label="note",
         force_refresh=force_refresh,
     )
-
-
-async def _fetch_forum_reviews_from(
-    api_version: ApiVersion, canonical: str
-) -> tuple[dict[str, Any] | None, dict[str, Any] | None]:
-    """Fetch forum child notes from *api_version* and parse decision/reviews/counts."""
-    response, err = await _authenticated_get(
-        api_version,
-        "/notes",
-        params={"forum": canonical, "limit": _FORUM_NOTES_LIMIT},
-    )
-    if err is not None or response is None:
-        return None, err
-
-    if response.status_code == 404:
-        return None, None
-    try:
-        response.raise_for_status()
-        data = response.json()
-    except http.JSON_PARSE_ERRORS:
-        return None, http.parse_error_dict(LABEL)
-    except http.HTTPX_ERRORS as exc:
-        return None, http.error_dict(LABEL, exc)
-
-    if not isinstance(data, dict) or not isinstance(data.get("notes"), list):
-        return None, http.parse_error_dict(LABEL)
-    raw_notes = data["notes"]
-    if not raw_notes:
-        return None, None
-
-    parsed = parse_forum_reviews(raw_notes, canonical)
-    if parsed is None:
-        return None, http.parse_error_dict(LABEL)
-    return parsed, None
 
 
 async def get_forum_reviews(identifier: str, *, force_refresh: bool = False) -> dict[str, Any]:
@@ -461,34 +463,15 @@ async def get_forum_reviews(identifier: str, *, force_refresh: bool = False) -> 
     negative-cached for 24h while credential and transient errors stay uncached.
     """
     canonical = extract_openreview_id(identifier)
-    if canonical is None:
-        return http.not_found(f"{LABEL}: invalid identifier: {identifier!r}")
-
-    async def _fetch() -> dict[str, Any]:
-        if not credentials_configured():
-            return _missing_credentials_error()
-
-        for version in ("v2", "v1"):
-            parsed, err = await _fetch_forum_reviews_from(version, canonical)
-            if err is not None:
-                return err
-            if parsed is not None:
-                cache.put(NAMESPACE, "reviews", canonical, parsed)
-                return parsed
-
-        not_found = http.not_found(f"{LABEL}: forum not found: {canonical}")
-        cache.put_negative(NAMESPACE, "reviews", canonical, not_found)
-        return not_found
-
-    return await cache.cached_lookup(
-        single_flight=_single_flight,
-        namespace=NAMESPACE,
+    return await _get_authenticated_entity(
+        identifier,
         entity="reviews",
-        canonical=canonical,
         positive_ttl=_REVIEWS_TTL_SECONDS,
-        fetch=_fetch,
+        params=lambda cid: {"forum": cid, "limit": _FORUM_NOTES_LIMIT},
+        parse=_parse_forum_reviews_payload,
+        not_found_label="forum",
         force_refresh=force_refresh,
-        sf_key=("reviews", canonical),
+        sf_key=("reviews", canonical) if canonical is not None else None,
     )
 
 
@@ -498,13 +481,8 @@ def _warm_notes(record: dict[str, Any]) -> None:
         if not isinstance(note, dict) or note.get("is_dblp"):
             continue
         cid = note.get("openreview_id")
-        if not isinstance(cid, str) or not cid:
-            continue
-        if (
-            cache.get(NAMESPACE, "notes", cid, max_age_seconds=_NOTE_TTL_SECONDS, count=False)
-            is None
-        ):
-            cache.put(NAMESPACE, "notes", cid, note)
+        if isinstance(cid, str) and cid:
+            cache.warm(NAMESPACE, "notes", cid, note, max_age_seconds=_NOTE_TTL_SECONDS)
 
 
 async def search_notes(
