@@ -1,12 +1,19 @@
 """Tests for ``server.py`` itself.
 
 Nearly everything reachable as ``server.<tool>`` is defined in
-``tools/`` and tested there. What is left is the debug-tool gate.
+``tools/`` and tested there. What is left is the debug-tool gate,
+tool-group configuration, and FastMCP protocol round-trip checks.
 """
 
+import json
+
 import pytest
+from fastmcp import Client
+from fastmcp.exceptions import ToolError
 
 from academic_tools_mcp import server
+from academic_tools_mcp.providers import arxiv
+from tests.helpers.provider_fakes import make_arxiv_paper, stub_async
 
 # ---------------------------------------------------------------------------
 # Debug tools are NOT registered in the default configuration
@@ -92,3 +99,70 @@ class TestDisabledToolGroups:
         }
         assert server.resolve_disabled_tools(None) == set()
         assert server.resolve_disabled_tools("") == set()
+
+
+class TestMcpProtocolRoundTrip:
+    """End-to-end JSON-RPC checks through FastMCP's in-memory ``Client(mcp)``."""
+
+    @pytest.mark.asyncio
+    async def test_call_tool_returns_structured_json_over_mcp_protocol(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        stub_async(
+            monkeypatch,
+            arxiv,
+            "get_paper",
+            make_arxiv_paper(id="http://arxiv.org/abs/2301.00001v1", title="Protocol Check"),
+        )
+
+        async with Client(server.mcp) as client:
+            result = await client.call_tool("get_paper_metadata", {"identifier": "2301.00001"})
+
+        assert not result.is_error
+        payload = (
+            result.data if isinstance(result.data, dict) else json.loads(result.content[0].text)
+        )
+        assert payload["_source"] == "arxiv"
+        assert payload["_canonical_id"] == "2301.00001"
+        assert payload["title"] == "Protocol Check"
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("tool_name", "arguments"),
+        [
+            ("get_paper_authors", {"identifier": "2301.00001", "page": 0}),
+            ("search_arxiv", {"query": "transformers", "max_results": 999}),
+        ],
+    )
+    async def test_pydantic_bounds_reject_invalid_arguments_over_protocol(
+        self, tool_name: str, arguments: dict
+    ) -> None:
+        async with Client(server.mcp) as client:
+            with pytest.raises(ToolError):
+                await client.call_tool(tool_name, arguments)
+
+    @pytest.mark.asyncio
+    async def test_disabled_tool_groups_hides_tools_from_mcp_client(self) -> None:
+        disabled = server.resolve_disabled_tools("wikipedia")
+        server.mcp.disable(names=disabled, components={"tool"})
+        try:
+            async with Client(server.mcp) as client:
+                listed = {t.name for t in await client.list_tools()}
+            assert disabled.isdisjoint(listed)
+            assert "get_paper_metadata" in listed
+        finally:
+            server.mcp.enable(names=disabled, components={"tool"})
+
+        async with Client(server.mcp) as client:
+            restored = {t.name for t in await client.list_tools()}
+        assert disabled <= restored
+
+    @pytest.mark.asyncio
+    async def test_read_cached_resource_over_mcp_protocol(self) -> None:
+        async with Client(server.mcp) as client:
+            contents = await client.read_resource("papers://cached")
+
+        assert len(contents) == 1
+        data = json.loads(contents[0].text)
+        assert data["total_papers"] == 0
+        assert data["papers"] == []

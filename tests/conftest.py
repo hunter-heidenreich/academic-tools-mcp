@@ -208,8 +208,8 @@ def _reset_conversion_state(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest.fixture(autouse=True)
-def _block_real_network(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Fail loudly on any real outbound connection.
+def _block_real_network(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Fail loudly on any real outbound connection unless marked ``live``.
 
     The suite mocks at the ``httpx`` layer, so a stubbed-out client that is
     missed (or a code path that builds its own) would silently reach the
@@ -217,6 +217,9 @@ def _block_real_network(monkeypatch: pytest.MonkeyPatch) -> None:
     that depends on someone else's rate limiter. Loopback stays open so a
     local fixture server remains possible.
     """
+    if request.node.get_closest_marker("live") is not None:
+        return
+
     import socket
 
     real_connect = socket.socket.connect
@@ -295,7 +298,10 @@ def _no_retry_sleep(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPa
     directly; tests wanting real wall-clock retry sleeps mark themselves
     ``real_retry_sleep``.
     """
-    if request.node.get_closest_marker("real_retry_sleep") is not None:
+    if (
+        request.node.get_closest_marker("real_retry_sleep") is not None
+        or request.node.get_closest_marker("live") is not None
+    ):
         return
 
     from academic_tools_mcp.net import http
