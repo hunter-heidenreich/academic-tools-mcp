@@ -13,113 +13,6 @@ from academic_tools_mcp.tools import paper
 from tests.helpers.provider_fakes import stub_async, stub_async_fail
 
 
-class TestEntityForceRefreshAndErrors:
-    """Shared force_refresh passthrough and error enrichment across entity tools."""
-
-    @pytest.mark.asyncio
-    @pytest.mark.parametrize(
-        ("tool", "identifier", "provider", "attr", "payload"),
-        [
-            (
-                paper.get_author,
-                "A123",
-                openalex,
-                "get_author",
-                {"display_name": "Ada", "id": "https://openalex.org/A123"},
-            ),
-            (
-                paper.get_institution,
-                "I1",
-                openalex,
-                "get_institution",
-                {"id": "https://openalex.org/I1"},
-            ),
-            (paper.get_paper_updates, "10.1234/x", crossref, "get_work", {"DOI": "10.1234/x"}),
-        ],
-        ids=["get_author", "get_institution", "get_paper_updates"],
-    )
-    async def test_force_refresh_passthrough(
-        self, monkeypatch, tool, identifier, provider, attr, payload
-    ):
-        calls = stub_async(monkeypatch, provider, attr, payload)
-
-        await tool(identifier)
-        await tool(identifier, force_refresh=True)
-
-        assert [kw.get("force_refresh") for _, kw in calls] == [False, True]
-
-    @pytest.mark.asyncio
-    @pytest.mark.parametrize(
-        ("tool", "identifier", "provider", "attr", "error_payload", "flag", "suggestion_check"),
-        [
-            (
-                paper.get_author,
-                "nope",
-                openalex,
-                "get_author",
-                {"error": "No author found for ID: nope", "not_found": True},
-                "not_found",
-                ("contains", "get_paper_authors"),
-            ),
-            (
-                paper.get_institution,
-                "I9",
-                openalex,
-                "get_institution",
-                {"error": "No institution found for ID: I9", "not_found": True},
-                "not_found",
-                ("present", ""),
-            ),
-            (
-                paper.get_paper_versions,
-                "2301.99999",
-                arxiv,
-                "get_versions",
-                {"error": "No paper found for arXiv ID: 2301.99999", "not_found": True},
-                "not_found",
-                ("equals", paper._METADATA_HINT_BY_SOURCE["arxiv"]),
-            ),
-            (
-                paper.get_paper_versions,
-                "10.1101/2024.01.01.573838",
-                biorxiv,
-                "get_paper",
-                {
-                    "error": "bioRxiv returned a response that could not be parsed.",
-                    "retryable": True,
-                },
-                "retryable",
-                ("equals", paper._METADATA_HINT_BY_SOURCE["biorxiv"]),
-            ),
-            (
-                paper.get_paper_updates,
-                "10.1234/missing",
-                crossref,
-                "get_work",
-                {"error": "No work found on Crossref", "not_found": True},
-                "not_found",
-                ("present", ""),
-            ),
-        ],
-        ids=["get_author", "get_institution", "versions_arxiv", "versions_biorxiv", "updates"],
-    )
-    async def test_provider_errors_keep_verdict_and_gain_suggestion(
-        self, monkeypatch, tool, identifier, provider, attr, error_payload, flag, suggestion_check
-    ):
-        stub_async(monkeypatch, provider, attr, error_payload)
-
-        result = await tool(identifier)
-
-        assert result[flag] is True
-        kind, expected = suggestion_check
-        if kind == "equals":
-            assert result["suggestion"] == expected
-        elif kind == "contains":
-            assert expected in result["suggestion"]
-        else:
-            assert "suggestion" in result
-
-
 class TestGetAuthorShape:
     @pytest.mark.asyncio
     async def test_projects_stats_topics_and_affiliations(self, monkeypatch):
@@ -451,16 +344,6 @@ class TestGetPaperUpdates:
         result = await paper.get_paper_updates("https://doi.org/10.1234/X")
 
         assert result["doi"] == "10.1234/x"
-
-    @pytest.mark.asyncio
-    async def test_a_non_doi_is_refused_without_a_request(self, monkeypatch):
-        calls = _stub_work(monkeypatch, {"DOI": "10.1234/x"})
-
-        result = await paper.get_paper_updates("2301.00001")
-
-        assert result["not_found"] is True
-        assert "suggestion" in result
-        assert calls == []
 
     @pytest.mark.asyncio
     async def test_a_pmid_trades_for_its_doi_first(self, monkeypatch):

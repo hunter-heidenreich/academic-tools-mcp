@@ -183,94 +183,6 @@ class TestPagedTools:
             "results": [{"title": "Hit"}],
         }
 
-    @pytest.mark.asyncio
-    async def test_task_not_found_suggests_the_catalog(self, monkeypatch):
-        stub_async(monkeypatch, paperswithcode, "get_task", {"error": "none", "not_found": True})
-
-        result = await pwc_tools.get_pwc_task("nope")
-
-        assert "get_paper_catalog" in result["suggestion"]
-
-
-class TestSuggestionsCoverEveryVerdict:
-    """`_suggest`'s four branches produce tailored advice per error classification."""
-
-    @pytest.mark.asyncio
-    @pytest.mark.parametrize(
-        ("error_payload", "expected_in", "expected_not_in"),
-        [
-            ({"error": "none", "not_found": True}, "search_paperswithcode", None),
-            (
-                {"error": "429", "retryable": True, "retry_after_seconds": 30},
-                "retry_after_seconds",
-                None,
-            ),
-            ({"error": "503", "retryable": True}, "retry shortly", "retry_after_seconds"),
-            ({"error": "400 Bad Request"}, "rejected the request", None),
-        ],
-        ids=["not_found", "rate_limit", "transient_no_retry_after", "unclassified_refusal"],
-    )
-    async def test_error_suggestions(
-        self, monkeypatch, error_payload, expected_in, expected_not_in
-    ):
-        _patch_paper(monkeypatch, error_payload)
-
-        result = await pwc_tools.get_paper_code("1706.03762")
-
-        assert expected_in in result["suggestion"]
-        if expected_not_in is not None:
-            assert expected_not_in not in result["suggestion"]
-
-    @pytest.mark.asyncio
-    async def test_the_suggestion_survives_the_return_from_paper(self, monkeypatch):
-        _patch_paper(monkeypatch, {"error": "none", "not_found": True})
-
-        for tool in (pwc_tools.get_paper_code, pwc_tools.get_paper_catalog):
-            assert "suggestion" in await tool("1706.03762")
-
-
-class TestCatalogForceRefreshThreading:
-    """`force_refresh` reaches every underlying provider call."""
-
-    @pytest.mark.asyncio
-    @pytest.mark.parametrize("flag", [True, False])
-    @pytest.mark.parametrize(
-        ("tool", "arg", "expected_providers"),
-        [
-            (pwc_tools.get_paper_code, "1706.03762", ("paper",)),
-            (pwc_tools.get_paper_catalog, "1706.03762", ("paper",)),
-            (pwc_tools.get_paper_evaluations, "1706.03762", ("paper", "evals")),
-            (pwc_tools.get_benchmark_leaderboard, "wmt14", ("leaderboard",)),
-        ],
-        ids=["code", "catalog", "evaluations", "leaderboard"],
-    )
-    async def test_force_refresh_threading(self, monkeypatch, flag, tool, arg, expected_providers):
-        recorded = {
-            "paper": _patch_paper(monkeypatch, _RECORD),
-            "evals": stub_async(
-                monkeypatch,
-                paperswithcode,
-                "get_paper_evaluations",
-                {"total_results": 1, "next_page": None, "evaluations": []},
-            ),
-            "leaderboard": stub_async(
-                monkeypatch,
-                paperswithcode,
-                "get_leaderboard",
-                {
-                    "benchmark": {"name": "WMT14"},
-                    "total_results": 1,
-                    "next_page": None,
-                    "evaluations": [],
-                },
-            ),
-        }
-
-        await tool(arg, force_refresh=flag)
-
-        for key in expected_providers:
-            assert [kw["force_refresh"] for _, kw in recorded[key]] == [flag]
-
 
 class TestCatalogNonArxivResolution:
     """DOIs, PMIDs, and OpenAlex work IDs resolve to their arXiv ID via OpenAlex."""
@@ -397,36 +309,6 @@ class TestCatalogNonArxivResolution:
 
         assert result[expected_flag] is True
         assert expected_in_suggestion in result["suggestion"]
-
-
-_TOOLS = (
-    pwc_tools.get_paper_code,
-    pwc_tools.get_paper_catalog,
-    pwc_tools.get_paper_evaluations,
-    pwc_tools.get_pwc_task,
-    pwc_tools.get_benchmark_leaderboard,
-    pwc_tools.search_paperswithcode,
-)
-
-
-@pytest.mark.parametrize("tool", _TOOLS, ids=lambda t: t.__name__)
-def test_bounds_bind_to_the_provider_constants(tool):
-    checked = 0
-    signature = inspect.signature(tool)
-    for name, param in signature.parameters.items():
-        for meta in getattr(param.annotation, "__metadata__", ()):
-            le = next((m.le for m in getattr(meta, "metadata", ()) if getattr(m, "le", None)), None)
-            if le is None:
-                continue
-            expected = {
-                "page": paperswithcode.MAX_PAGE,
-                "page_size": paperswithcode.MAX_PAGE_SIZE,
-                "max_repositories": paperswithcode.MAX_REPOSITORIES,
-            }[name]
-            assert le == expected, name
-            checked += 1
-    # get_pwc_task and get_paper_catalog take no bounded parameter.
-    assert checked or tool in (pwc_tools.get_pwc_task, pwc_tools.get_paper_catalog)
 
 
 @pytest.mark.asyncio

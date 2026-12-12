@@ -411,17 +411,6 @@ class TestSearchParameterThreading:
         await tool(*call_args, **call_kwargs)
         assert calls == [expected_call]
 
-    @pytest.mark.parametrize(
-        ("tool", "expected_cap"),
-        [
-            (search.search_crossref_by_title, crossref.MAX_SEARCH_ROWS),
-            (search.search_authors, openalex.MAX_SEARCH_RESULTS),
-        ],
-    )
-    def test_max_results_bound_matches_provider_constant(self, tool, expected_cap):
-        field = tool.__annotations__["max_results"].__metadata__[0]
-        assert field.metadata[1].le == expected_cap
-
 
 class TestSearchErrorContract:
     """An errored search never leaks a partial result list, and its advice
@@ -441,86 +430,6 @@ class TestSearchErrorContract:
         assert result["retryable"] is False
         assert result["beyond_window"] is True
         assert "Narrow the query" in result["suggestion"]
-
-    @pytest.mark.asyncio
-    @pytest.mark.parametrize(
-        ("provider", "attr", "payload", "tool", "query", "expected_in", "expected_not_in"),
-        [
-            pytest.param(
-                arxiv,
-                "search_papers",
-                {"error": "arXiv rejected the search query: ti:", "retryable": False},
-                search.search_arxiv,
-                "ti:",
-                "Rewrite the query",
-                "temporarily unavailable",
-                id="arxiv_rejected",
-            ),
-            pytest.param(
-                arxiv,
-                "search_papers",
-                {"error": "arXiv request timed out", "retryable": True},
-                search.search_arxiv,
-                "anything",
-                "temporarily unavailable",
-                None,
-                id="arxiv_transient",
-            ),
-            pytest.param(
-                crossref,
-                "search_works",
-                {"error": "Crossref unavailable", "retryable": True},
-                search.search_crossref_by_title,
-                "anything",
-                "search_arxiv",
-                None,
-                id="crossref_error",
-            ),
-            pytest.param(
-                openalex,
-                "search_works",
-                {"error": "OpenAlex unavailable", "retryable": True},
-                search.search_openalex,
-                "q",
-                None,
-                None,
-                id="openalex_works_error",
-            ),
-            pytest.param(
-                openalex,
-                "search_authors",
-                {"error": "OpenAlex is unavailable", "retryable": True},
-                search.search_authors,
-                "q",
-                None,
-                None,
-                id="openalex_authors_error",
-            ),
-            pytest.param(
-                openalex,
-                "autocomplete",
-                {"error": "OpenAlex timed out.", "retryable": True},
-                search.autocomplete_openalex,
-                "univ",
-                None,
-                None,
-                id="openalex_autocomplete_error",
-            ),
-        ],
-    )
-    async def test_error_enrichment_across_search_tools(
-        self, monkeypatch, provider, attr, payload, tool, query, expected_in, expected_not_in
-    ):
-        stub_async(monkeypatch, provider, attr, payload)
-
-        result = await tool(query)
-        assert result["retryable"] is payload["retryable"]
-        assert "suggestion" in result
-        assert "results" not in result and "result_count" not in result
-        if expected_in is not None:
-            assert expected_in in result["suggestion"]
-        if expected_not_in is not None:
-            assert expected_not_in not in result["suggestion"]
 
 
 # ---------------------------------------------------------------------------

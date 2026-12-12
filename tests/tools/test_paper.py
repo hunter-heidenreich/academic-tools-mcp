@@ -478,36 +478,9 @@ class TestBibtexDispatch:
 
 
 class TestPaperFamilyForceRefreshThreading:
-    """Every provider fake in this suite absorbs `force_refresh` as `**kwargs`,
-    so nothing had asserted the family threads it at all. A tool that drops it
-    serves the stale record the agent explicitly asked to bypass.
+    """Specialized force_refresh threading for batch and follow_published chains
+    (single-paper unified tools are pinned in ``test_tool_contracts.py``).
     """
-
-    @pytest.mark.asyncio
-    async def test_the_four_unified_tools_thread_it(self, monkeypatch):
-        for identifier, provider, attr in (
-            ("2301.00001", arxiv, "get_paper"),
-            ("10.1101/x", biorxiv, "get_paper"),
-            ("10.1234/x", openalex, "get_work"),
-        ):
-            for tool in (
-                paper.get_paper_metadata,
-                paper.get_paper_authors,
-                paper.get_paper_abstract,
-                paper.get_paper_bibtex,
-            ):
-                calls = stub_async(
-                    monkeypatch,
-                    provider,
-                    attr,
-                    {"id": "http://arxiv.org/abs/2301.00001v1", "doi": "10.1101/x"},
-                )
-                await tool(identifier)
-                await tool(identifier, force_refresh=True)
-                assert [kw.get("force_refresh") for _, kw in calls] == [
-                    False,
-                    True,
-                ], f"{tool.__name__} / {identifier}"
 
     @pytest.mark.asyncio
     async def test_the_batch_threads_it(self, monkeypatch):

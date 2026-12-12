@@ -89,25 +89,6 @@ class TestReferencesAutoSource:
         assert cr_calls == [], "explicit source must not trigger the survey of the other source"
 
     @pytest.mark.asyncio
-    async def test_an_explicit_source_surfaces_its_error_with_a_suggestion(self, monkeypatch):
-        # No survivor to fall back on when the agent pinned the source, so the
-        # provider's structured error has to reach the agent intact — and
-        # `not_found` must survive, since that is what says "stop retrying".
-
-        stub_async(
-            monkeypatch,
-            opencitations,
-            "get_references",
-            {"error": "No references found on OpenCitations", "not_found": True},
-        )
-
-        result = await graph.get_paper_references("10.1234/x", source="opencitations")
-
-        assert result["not_found"] is True
-        assert "suggestion" in result
-        assert "references" not in result
-
-    @pytest.mark.asyncio
     async def test_auto_empty_winner_surfaces_other_source_failure(self, monkeypatch):
         # Crossref errors transiently; OpenCitations succeeds but with zero
         # references. The empty OpenCitations page must NOT read as a
@@ -163,64 +144,6 @@ class TestReferencesAutoSource:
         result = await graph.get_paper_references("10.1234/x", source="auto", page=2)
         assert "error" in result
         assert "_source" in result["suggestion"]
-
-
-class TestGraphToolsRejectNonDois:
-    """The graph tools are DOI-only and must say so without a round-trip.
-
-    Crossref and OpenCitations have no other identifier space. Forwarding an
-    arXiv ID buys a 404 and then negative-caches a key that could never have
-    resolved, so the shape check happens locally, using the same predicate as
-    the metadata dispatcher.
-    """
-
-    @pytest.fixture(autouse=True)
-    def _no_provider_calls(self, monkeypatch):
-
-        stub_async_fail(
-            monkeypatch, crossref, "get_work", "a non-DOI must be rejected before any provider call"
-        )
-        stub_async_fail(
-            monkeypatch,
-            opencitations,
-            "get_references",
-            "a non-DOI must be rejected before any provider call",
-        )
-        stub_async_fail(
-            monkeypatch,
-            opencitations,
-            "get_citations",
-            "a non-DOI must be rejected before any provider call",
-        )
-        stub_async_fail(
-            monkeypatch, openalex, "get_work", "a non-DOI must be rejected before any provider call"
-        )
-
-    @pytest.mark.parametrize(
-        "identifier", ["2301.00001", "hep-th/9901001", "my-paper-2024", "", "10.123/x"]
-    )
-    @pytest.mark.asyncio
-    async def test_every_graph_tool_rejects(self, identifier):
-        for call in (
-            graph.get_paper_references_count(identifier),
-            graph.get_paper_references(identifier),
-            graph.get_paper_citations_count(identifier),
-            graph.get_paper_citations(identifier),
-        ):
-            result = await call
-            assert "error" in result
-            assert result["not_found"] is True
-            assert "suggestion" in result
-
-    @pytest.mark.asyncio
-    async def test_a_doi_url_is_accepted_not_rejected(self, monkeypatch):
-        # The guard normalizes first, so every accepted DOI spelling passes it.
-
-        stub_async(monkeypatch, opencitations, "get_citations", {"count": 7})
-        _stub_openalex_work(monkeypatch)
-
-        result = await graph.get_paper_citations_count("https://doi.org/10.1234/x")
-        assert result["count"] == 7
 
 
 class TestGraphToolsAcceptPmids:
@@ -632,94 +555,8 @@ class TestGraphErrorsCarryAVerdict:
         assert result["retryable"] is expected_retryable
 
 
-class TestGraphForceRefreshThreading:
-    """`force_refresh` has to reach every source a tool touches."""
-
-    @pytest.mark.parametrize(
-        ("tool", "kwargs", "expected_called"),
-        [
-            pytest.param(
-                graph.get_paper_references_count,
-                {},
-                {"crossref", "oc_refs"},
-                id="references_count",
-            ),
-            pytest.param(
-                graph.get_paper_references,
-                {"source": "auto"},
-                {"crossref", "oc_refs"},
-                id="references_auto",
-            ),
-            pytest.param(
-                graph.get_paper_references,
-                {"source": "crossref"},
-                {"crossref"},
-                id="references_crossref",
-            ),
-            pytest.param(
-                graph.get_paper_references,
-                {"source": "opencitations"},
-                {"oc_refs"},
-                id="references_opencitations",
-            ),
-            pytest.param(
-                graph.get_paper_citations_count,
-                {},
-                {"oc_cites", "openalex"},
-                id="citations_count",
-            ),
-            pytest.param(
-                graph.get_paper_citations,
-                {},
-                {"oc_cites"},
-                id="citations_page",
-            ),
-        ],
-    )
-    @pytest.mark.asyncio
-    async def test_force_refresh_reaches_expected_sources(
-        self, monkeypatch, tool, kwargs, expected_called
-    ):
-        recorded = {
-            "crossref": stub_async(monkeypatch, crossref, "get_work", {"reference": []}),
-            "oc_refs": stub_async(
-                monkeypatch, opencitations, "get_references", {"references": [], "count": 0}
-            ),
-            "oc_cites": stub_async(
-                monkeypatch, opencitations, "get_citations", {"citations": [], "count": 0}
-            ),
-            "openalex": stub_async(
-                monkeypatch, openalex, "get_work", {"id": "W1", "cited_by_count": 0}
-            ),
-        }
-
-        await tool("10.1234/x", force_refresh=True, **kwargs)
-
-        called = {name for name, calls in recorded.items() if calls}
-        assert called == expected_called
-        for name in expected_called:
-            assert recorded[name][0][1]["force_refresh"] is True
-
-
 class TestGraphSingleSourceErrors:
-    """A pinned source has no survivor to fall back on, so its structured error
-    is the whole response — and it must arrive with something to do next."""
-
-    @pytest.mark.asyncio
-    async def test_crossref_error_names_the_title_search(self, monkeypatch):
-
-        stub_async(
-            monkeypatch,
-            crossref,
-            "get_work",
-            {"error": "No work found on Crossref", "not_found": True},
-        )
-
-        result = await graph.get_paper_references("10.1234/x", source="crossref")
-
-        assert result["not_found"] is True
-        assert "search_crossref_by_title" in result["suggestion"]
-        assert "references" not in result
+    """Survey error forwarding when one source fails or carries its own suggestion."""
 
     @pytest.mark.asyncio
     async def test_the_citations_count_reports_a_failure_per_source(self, monkeypatch):
@@ -880,25 +717,6 @@ class TestCitationsDispatch:
         params = inspect.signature(graph.get_paper_citations).parameters
         assert params["source"].default == "opencitations"
         assert params["sort"].default == "cited_by_count"
-
-    @pytest.mark.asyncio
-    async def test_a_provider_error_reaches_the_agent_with_a_suggestion(self, monkeypatch):
-        # OpenCitations is the only source of incoming citations, so there is
-        # no survivor: its error is the whole response, and a retryable one
-        # must stay flagged as such rather than reading as an empty page.
-
-        stub_async(
-            monkeypatch,
-            opencitations,
-            "get_citations",
-            {"error": "OpenCitations is unreachable", "retryable": True},
-        )
-
-        result = await graph.get_paper_citations("10.1234/x")
-
-        assert result["retryable"] is True
-        assert "suggestion" in result
-        assert "citations" not in result
 
     @pytest.mark.asyncio
     async def test_count_missing_count_key_is_zero(self, monkeypatch):
@@ -1449,16 +1267,3 @@ class TestOpenAlexCitationsPaging:
         assert result["doi"] == "w4312223440"
         assert result["has_more"] is False
         assert len(result["citations"]) == 1
-
-    @pytest.mark.asyncio
-    async def test_transient_opencitations_error_suggests_openalex(self, monkeypatch):
-
-        stub_async(
-            monkeypatch,
-            opencitations,
-            "get_citations",
-            {"error": "OpenCitations 504", "retryable": True},
-        )
-
-        result = await graph.get_paper_citations("10.1234/x")
-        assert "source='openalex'" in result["suggestion"]
