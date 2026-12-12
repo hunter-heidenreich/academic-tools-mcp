@@ -1,0 +1,24 @@
+name: Live Smoke
+
+on:
+  schedule:
+    # Weekly Monday 09:00 UTC to detect upstream API/schema drift.
+    - cron: "0 9 * * 1"
+  workflow_dispatch:
+
+jobs:
+  live-smoke:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+
+      - name: Install dependencies
+        run: uv sync --locked --all-extras
+
+      - name: Run live upstream smoke tests
+        run: uv run pytest -m live -v
