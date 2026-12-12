@@ -185,20 +185,12 @@ class TestParseSectionsH2:
             "Conclusion",
         ]
 
-    def test_h3_previews(self):
-        sections = parse_sections(_H2_MARKDOWN)
-        intro = sections[1]
-        assert intro["h3s"] == ["Background", "Motivation"]
-
-    def test_methods_h3s(self):
-        sections = parse_sections(_H2_MARKDOWN)
-        methods = sections[3]
-        assert methods["h3s"] == ["Architecture", "Training"]
-
-    def test_section_with_no_h3s(self):
-        sections = parse_sections(_H2_MARKDOWN)
-        related = sections[2]
-        assert related["h3s"] == []
+    @pytest.mark.parametrize(
+        ("index", "expected_h3s"),
+        [(1, ["Background", "Motivation"]), (2, []), (3, ["Architecture", "Training"])],
+    )
+    def test_h3_previews(self, index, expected_h3s):
+        assert parse_sections(_H2_MARKDOWN)[index]["h3s"] == expected_h3s
 
     def test_approx_tokens_positive(self):
         sections = parse_sections(_H2_MARKDOWN)
@@ -303,113 +295,84 @@ class TestParseSectionsH3HeavyDocument:
 
 
 class TestGetSectionContent:
-    def test_get_by_index(self):
-        result = get_section_content(_H2_MARKDOWN, 1)
-        assert result["title"] == "Introduction"
-        assert "introduction section" in result["content"]
+    @pytest.mark.parametrize(
+        ("doc", "query", "expected_title", "expected_substrings"),
+        [
+            (_H2_MARKDOWN, 1, "Introduction", ("introduction section",)),
+            (
+                _H2_MARKDOWN,
+                "Methods",
+                "Methods",
+                ("### Architecture", "### Training", "Training details"),
+            ),
+            (_H2_MARKDOWN, "intro", "Introduction", ()),
+            (_H2_MARKDOWN, "CONCLUSION", "Conclusion", ()),
+            (_H2_MARKDOWN, 0, "Preamble", ("preamble text",)),
+            (_H1_MARKDOWN, "Introduction", "1 Introduction", ("state of the art",)),
+            (_H1_MARKDOWN, 0, "Attention Is All You Need", ()),
+            (_H2_ONLY_MARKDOWN, 0, "First Section", ()),
+        ],
+    )
+    def test_basic_lookups(self, doc, query, expected_title, expected_substrings):
+        result = get_section_content(doc, query)
+        assert result["title"] == expected_title
         assert result["approx_tokens"] >= 1
+        for sub in expected_substrings:
+            assert sub in result["content"]
 
-    def test_get_by_title(self):
-        result = get_section_content(_H2_MARKDOWN, "Methods")
-        assert result["title"] == "Methods"
-        assert "Architecture" in result["content"]
-
-    def test_get_by_partial_title(self):
-        result = get_section_content(_H2_MARKDOWN, "intro")
-        assert result["title"] == "Introduction"
-
-    def test_case_insensitive_title(self):
-        result = get_section_content(_H2_MARKDOWN, "CONCLUSION")
-        assert result["title"] == "Conclusion"
-
-    def test_index_out_of_range(self):
-        result = get_section_content(_H2_MARKDOWN, 99)
+    @pytest.mark.parametrize(
+        ("query", "error_substring"),
+        [(99, ""), ("Nonexistent", "Available"), ("Re", "Ambiguous")],
+    )
+    def test_lookup_errors(self, query, error_substring):
+        result = get_section_content(_H2_MARKDOWN, query)
         assert "error" in result
+        assert error_substring in result["error"]
 
-    def test_no_title_match(self):
-        result = get_section_content(_H2_MARKDOWN, "Nonexistent")
-        assert "error" in result
-        assert "Available" in result["error"]
-
-    def test_ambiguous_title(self):
-        # "Re" matches both "Related Work" and "Results"
-        result = get_section_content(_H2_MARKDOWN, "Re")
-        assert "error" in result
-        assert "Ambiguous" in result["error"]
-
-    def test_exact_title_wins_over_a_longer_one_containing_it(self):
-        """Substring alone errors here, and the title came off the section index."""
-        md = "## Introduction\n\nA.\n\n## Introduction and Related Work\n\nB.\n"
-        result = get_section_content(md, "Introduction")
-        assert result["title"] == "Introduction"
-        assert result["content"] == "A."
-
-    def test_exact_title_tier_is_case_insensitive(self):
-        md = "## Results\n\nA.\n\n## Results and Discussion\n\nB.\n"
-        assert get_section_content(md, "RESULTS")["title"] == "Results"
-
-    def test_two_identical_titles_are_still_ambiguous(self):
-        """The exact tier narrows; it does not invent a winner among equals."""
-        md = "## Results\n\nA.\n\n## Methods\n\nB.\n\n## Results\n\nC.\n"
-        assert "Ambiguous" in get_section_content(md, "Results")["error"]
-
-    def test_a_short_query_no_longer_collides_with_the_preamble(self):
-        """``Preamble`` contains an "a"; an appendix titled "A" must still resolve."""
-        md = "lead-in text\n\n## A\n\nbody.\n"
-        assert get_section_content(md, "A")["title"] == "A"
-
-    def test_ascii_query_finds_accented_title(self):
-        """An agent typing the ASCII spelling of an accented heading still
-        lands on it — the exact pass misses, the diacritic-folded pass hits."""
-        md = "## Résumé\n\nUn résumé.\n\n## Methods\n\nBody.\n"
-        result = get_section_content(md, "Resume")
-        assert result["title"] == "Résumé"
-
-    def test_accented_query_finds_ascii_title(self):
-        md = "## Resume\n\nA summary.\n\n## Methods\n\nBody.\n"
-        result = get_section_content(md, "Résumé")
-        assert result["title"] == "Resume"
-
-    def test_exact_match_wins_over_folded(self):
-        """Folding runs only when the exact pass finds nothing, so a paper
-        carrying both spellings resolves instead of erroring as ambiguous."""
-        md = "## Resume\n\nA.\n\n## Résumé\n\nB.\n"
-        assert get_section_content(md, "Resume")["title"] == "Resume"
-        assert get_section_content(md, "Résumé")["title"] == "Résumé"
-
-    def test_folded_pass_can_still_be_ambiguous(self):
-        md = "## Résumé\n\nA.\n\n## Resumé\n\nB.\n"
-        result = get_section_content(md, "Resume")
-        assert "Ambiguous" in result["error"]
-
-    def test_folded_miss_still_lists_available_titles(self):
-        md = "## Résumé\n\nA.\n"
-        result = get_section_content(md, "Nonexistent")
-        assert "Available" in result["error"]
-
-    def test_preamble_by_index(self):
-        result = get_section_content(_H2_MARKDOWN, 0)
-        assert result["title"] == "Preamble"
-        assert "preamble text" in result["content"]
-
-    def test_section_includes_h3_content(self):
-        result = get_section_content(_H2_MARKDOWN, "Methods")
-        assert "### Architecture" in result["content"]
-        assert "### Training" in result["content"]
-        assert "Training details" in result["content"]
-
-    def test_h1_document_get_by_title(self):
-        result = get_section_content(_H1_MARKDOWN, "Introduction")
-        assert result["title"] == "1 Introduction"
-        assert "state of the art" in result["content"]
-
-    def test_h1_document_get_by_index(self):
-        result = get_section_content(_H1_MARKDOWN, 0)
-        assert result["title"] == "Attention Is All You Need"
-
-    def test_h2_only_get_by_index_zero(self):
-        result = get_section_content(_H2_ONLY_MARKDOWN, 0)
-        assert result["title"] == "First Section"
+    @pytest.mark.parametrize(
+        ("md", "query", "expected_title", "expected_content", "expected_error"),
+        [
+            (
+                "## Introduction\n\nA.\n\n## Introduction and Related Work\n\nB.\n",
+                "Introduction",
+                "Introduction",
+                "A.",
+                None,
+            ),
+            (
+                "## Results\n\nA.\n\n## Results and Discussion\n\nB.\n",
+                "RESULTS",
+                "Results",
+                None,
+                None,
+            ),
+            (
+                "## Results\n\nA.\n\n## Methods\n\nB.\n\n## Results\n\nC.\n",
+                "Results",
+                None,
+                None,
+                "Ambiguous",
+            ),
+            # "Preamble" contains "a"; appendix titled "A" must still resolve.
+            ("lead-in text\n\n## A\n\nbody.\n", "A", "A", None, None),
+            ("## Résumé\n\nUn résumé.\n\n## Methods\n\nBody.\n", "Resume", "Résumé", None, None),
+            ("## Resume\n\nA summary.\n\n## Methods\n\nBody.\n", "Résumé", "Resume", None, None),
+            ("## Resume\n\nA.\n\n## Résumé\n\nB.\n", "Resume", "Resume", None, None),
+            ("## Resume\n\nA.\n\n## Résumé\n\nB.\n", "Résumé", "Résumé", None, None),
+            ("## Résumé\n\nA.\n\n## Resumé\n\nB.\n", "Resume", None, None, "Ambiguous"),
+            ("## Résumé\n\nA.\n", "Nonexistent", None, None, "Available"),
+        ],
+    )
+    def test_exact_folded_and_ambiguous_matching(
+        self, md, query, expected_title, expected_content, expected_error
+    ):
+        result = get_section_content(md, query)
+        if expected_error is not None:
+            assert expected_error in result["error"]
+        else:
+            assert result["title"] == expected_title
+            if expected_content is not None:
+                assert result["content"] == expected_content
 
     # -- Pagination tests --
 
@@ -454,23 +417,11 @@ class TestGetSectionContent:
         assert end["has_more"] is False
         assert end["next_offset"] is None
 
-    def test_offset_beyond_section_errors(self):
-        full = get_section_content(_H2_MARKDOWN, "Methods")
-        result = get_section_content(
-            _H2_MARKDOWN,
-            "Methods",
-            offset=full["total_chars"] + 100,
-        )
-        assert "error" in result
-
-    def test_negative_offset_errors(self):
-        result = get_section_content(_H2_MARKDOWN, "Methods", offset=-1)
-        assert "error" in result
-
-    def test_zero_or_negative_max_chars_errors(self):
-        for bad in (0, -1):
-            result = get_section_content(_H2_MARKDOWN, "Methods", max_chars=bad)
-            assert "error" in result
+    @pytest.mark.parametrize(
+        "kwargs", [{"offset": -1}, {"max_chars": 0}, {"max_chars": -1}, {"offset": 10_000}]
+    )
+    def test_pagination_errors(self, kwargs):
+        assert "error" in get_section_content(_H2_MARKDOWN, "Methods", **kwargs)
 
     def test_approx_tokens_reflects_full_section_not_slice(self):
         full = get_section_content(_H2_MARKDOWN, "Methods")
@@ -544,26 +495,20 @@ class TestFirstSectionHeading:
     corpus index and the section index cannot disagree.
     """
 
-    def test_finds_an_h1(self):
-        assert papers.first_section_heading("# Attention\n\nbody\n") == "Attention"
-
-    def test_finds_an_h2(self):
-        assert papers.first_section_heading("## Attention\n\nbody\n") == "Attention"
-
-    def test_skips_preamble_prose(self):
-        assert papers.first_section_heading("some prose\n\n## Real\n\nb\n") == "Real"
-
-    def test_an_h3_is_not_title_level(self):
-        assert papers.first_section_heading("### Sub\n\nbody\n") is None
-
-    def test_a_headingless_document_has_none(self):
-        assert papers.first_section_heading("just prose\n") is None
-
-    def test_the_first_of_several_wins(self):
-        assert papers.first_section_heading("# A\n\nx\n\n# B\n\ny\n") == "A"
-
-    def test_bare_hashes_without_inline_whitespace_do_not_capture_next_line(self):
-        assert papers.first_section_heading("##\nNot a heading\n# Real Title\n") == "Real Title"
+    @pytest.mark.parametrize(
+        ("markdown", "expected"),
+        [
+            ("# Attention\n\nbody\n", "Attention"),
+            ("## Attention\n\nbody\n", "Attention"),
+            ("some prose\n\n## Real\n\nb\n", "Real"),
+            ("### Sub\n\nbody\n", None),
+            ("just prose\n", None),
+            ("# A\n\nx\n\n# B\n\ny\n", "A"),
+            ("##\nNot a heading\n# Real Title\n", "Real Title"),
+        ],
+    )
+    def test_heading_selection(self, markdown, expected):
+        assert papers.first_section_heading(markdown) == expected
 
 
 class TestSectionAtOffsetPastTheLastSection:
@@ -844,11 +789,6 @@ class TestFindInMarkdown:
         assert len(hits) >= 4
         assert hits[0]["match"] == "transformer"
 
-    def test_case_sensitive_filters(self):
-        hits, truncated = papers.find_in_markdown(_FIND_DOC, "TRANSFORMER", case_sensitive=True)
-        assert hits == []
-        assert truncated is False
-
     def test_whole_words_excludes_partial(self):
         all_hits, _ = papers.find_in_markdown(_FIND_DOC, "use")
         whole, _ = papers.find_in_markdown(_FIND_DOC, "use", whole_words=True)
@@ -856,22 +796,19 @@ class TestFindInMarkdown:
         for h in whole:
             assert h["match"] == "use"
 
-    def test_max_results_caps_output_and_flags_truncated(self):
-        hits, truncated = papers.find_in_markdown(_FIND_DOC, "transformer", max_results=2)
-        assert len(hits) == 2
-        assert truncated is True
-
-    def test_not_truncated_when_under_cap(self):
-        hits, truncated = papers.find_in_markdown(_FIND_DOC, "multi-head attention", max_results=20)
-        assert len(hits) == 1
-        assert truncated is False
-
-    def test_not_truncated_when_matches_equal_cap(self):
-        all_hits, _ = papers.find_in_markdown(_FIND_DOC, "transformer")
-        exact = len(all_hits)
-        hits, truncated = papers.find_in_markdown(_FIND_DOC, "transformer", max_results=exact)
-        assert len(hits) == exact
-        assert truncated is False
+    @pytest.mark.parametrize(
+        ("query", "max_results", "expected_len", "expected_truncated"),
+        [
+            ("transformer", 2, 2, True),
+            ("multi-head attention", 20, 1, False),
+            ("transformer", 4, 4, False),
+        ],
+        ids=["over-cap", "under-cap", "equal-cap"],
+    )
+    def test_max_results_truncation(self, query, max_results, expected_len, expected_truncated):
+        hits, truncated = papers.find_in_markdown(_FIND_DOC, query, max_results=max_results)
+        assert len(hits) == expected_len
+        assert truncated is expected_truncated
 
     def test_offsets_align_with_get_section_content(self):
         hits, _ = papers.find_in_markdown(_FIND_DOC, "multi-head attention")
@@ -883,11 +820,18 @@ class TestFindInMarkdown:
             == "multi-head attention"
         )
 
-    def test_no_match_returns_empty(self):
-        assert papers.find_in_markdown(_FIND_DOC, "quantum entanglement") == ([], False)
-
-    def test_empty_query_returns_empty(self):
-        assert papers.find_in_markdown(_FIND_DOC, "") == ([], False)
+    @pytest.mark.parametrize(
+        ("doc", "query", "kwargs"),
+        [
+            (_FIND_DOC, "TRANSFORMER", {"case_sensitive": True}),
+            (_FIND_DOC, "quantum entanglement", {}),
+            (_FIND_DOC, "", {}),
+            ("", "anything", {}),
+        ],
+        ids=["case-sensitive-miss", "no-match", "empty-query", "empty-doc"],
+    )
+    def test_empty_result_cases(self, doc, query, kwargs):
+        assert papers.find_in_markdown(doc, query, **kwargs) == ([], False)
 
 
 _FIND_DOC_ACCENTS = """\
@@ -903,20 +847,28 @@ The ﬁnal café result is reported here.
 
 class TestFindInMarkdownNormalize:
     def test_default_does_not_fold(self):
-        hits, truncated = papers.find_in_markdown(_FIND_DOC_ACCENTS, "cafe")
-        assert hits == []
-        assert truncated is False
+        assert papers.find_in_markdown(_FIND_DOC_ACCENTS, "cafe") == ([], False)
 
-    def test_unaccented_query_matches_accented_text(self):
-        hits, _ = papers.find_in_markdown(_FIND_DOC_ACCENTS, "cafe", normalize=True)
-        assert len(hits) >= 1
-        assert hits[0]["match"] == "café"
-
-    def test_accented_query_matches_unaccented_query_direction(self):
-        doc = "## S\n\nThe cafe is open.\n"
-        hits, _ = papers.find_in_markdown(doc, "café", normalize=True)
-        assert len(hits) == 1
-        assert hits[0]["match"] == "cafe"
+    @pytest.mark.parametrize(
+        ("doc", "query", "kwargs", "expected_count", "expected_match"),
+        [
+            (_FIND_DOC_ACCENTS, "cafe", {}, 2, "café"),
+            ("## S\n\nThe cafe is open.\n", "café", {}, 1, "cafe"),
+            (_FIND_DOC_ACCENTS, "final", {}, 1, "ﬁnal"),
+            (
+                "## S\n\nThe café and the cafeteria differ.\n",
+                "cafe",
+                {"whole_words": True},
+                1,
+                "café",
+            ),
+        ],
+        ids=["unaccented-to-accented", "accented-to-unaccented", "ligature", "whole-words"],
+    )
+    def test_normalized_matches(self, doc, query, kwargs, expected_count, expected_match):
+        hits, _ = papers.find_in_markdown(doc, query, normalize=True, **kwargs)
+        assert len(hits) == expected_count
+        assert hits[0]["match"] == expected_match
 
     def test_offsets_align_with_get_section_content(self):
         hits, _ = papers.find_in_markdown(_FIND_DOC_ACCENTS, "Gutierrez", normalize=True)
@@ -926,17 +878,6 @@ class TestFindInMarkdownNormalize:
         off = h["char_offset"]
         assert section["content"][off : off + len(h["match"])] == h["match"]
         assert h["match"] == "Gutiérrez"
-
-    def test_ligature_folds(self):
-        hits, _ = papers.find_in_markdown(_FIND_DOC_ACCENTS, "final", normalize=True)
-        assert len(hits) == 1
-        assert hits[0]["match"] == "ﬁnal"
-
-    def test_whole_words_with_normalize(self):
-        doc = "## S\n\nThe café and the cafeteria differ.\n"
-        hits, _ = papers.find_in_markdown(doc, "cafe", normalize=True, whole_words=True)
-        assert len(hits) == 1
-        assert hits[0]["match"] == "café"
 
     def test_all_combining_query_returns_empty(self):
         assert papers.find_in_markdown(_FIND_DOC_ACCENTS, "́", normalize=True) == ([], False)
@@ -976,9 +917,6 @@ class TestFindInMarkdownSnippets:
         hits, _ = papers.find_in_markdown(_FIND_DOC, "transformer")
         assert [h["section"] for h in hits] == ["Introduction", "Methods", "Methods", "Results"]
         assert [h["section_index"] for h in hits] == [0, 1, 1, 2]
-
-    def test_a_document_with_no_sections_finds_nothing(self):
-        assert papers.find_in_markdown("", "anything") == ([], False)
 
     @pytest.mark.parametrize(
         ("markdown", "expected"),

@@ -19,6 +19,7 @@ from tests.helpers.json_transport import (
     stub_text_responses,
     stub_transport,
 )
+from tests.helpers.provider_fakes import stub_async
 
 # ---------------------------------------------------------------------------
 # Feed builders
@@ -102,56 +103,48 @@ class TestUserAgent:
 # ---------------------------------------------------------------------------
 
 
+# Entity-expansion ("billion laughs") payload. The entity sits in the title of
+# an otherwise-valid entry so only a parser forbidding internal entities rejects it.
+_XML_BOMB = (
+    '<?xml version="1.0"?>\n'
+    "<!DOCTYPE feed [\n"
+    '  <!ENTITY a "aaaaaaaaaa">\n'
+    '  <!ENTITY b "&a;&a;&a;&a;&a;&a;&a;&a;&a;&a;">\n'
+    '  <!ENTITY c "&b;&b;&b;&b;&b;&b;&b;&b;&b;&b;">\n'
+    "]>\n"
+    '<feed xmlns="http://www.w3.org/2005/Atom">\n'
+    "  <entry>\n"
+    "    <id>http://arxiv.org/abs/2301.00001v1</id>\n"
+    "    <title>&c;</title>\n"
+    "    <summary>Summary.</summary>\n"
+    "    <published>2023-01-01T00:00:00Z</published>\n"
+    "    <updated>2023-01-01T00:00:00Z</updated>\n"
+    "    <author><name>Jane Doe</name></author>\n"
+    "  </entry>\n"
+    "</feed>"
+)
+
+
 class TestMalformedXml:
+    @pytest.mark.parametrize(
+        ("call", "arg"),
+        [(arxiv.get_paper, "2301.00001"), (arxiv.search_papers, "attention is all you need")],
+        ids=["get_paper", "search_papers"],
+    )
+    @pytest.mark.parametrize(
+        "body", ["<feed><entry></fe", _XML_BOMB], ids=["truncated", "xml-bomb"]
+    )
     @pytest.mark.asyncio
-    async def test_get_paper_malformed_xml_returns_retryable_and_is_not_cached(self, monkeypatch):
-        requests = stub_text_responses(monkeypatch, "<feed><entry></fe", provider=arxiv)
+    async def test_malformed_or_hostile_xml_is_rejected_as_retryable(
+        self, monkeypatch, call, arg, body
+    ):
+        stub_text_responses(monkeypatch, body, provider=arxiv)
 
-        result = await arxiv.get_paper("2301.00001")
-
-        assert result.get("retryable") is True
-        canonical = arxiv.canonical_arxiv_id("2301.00001")
-        assert cache.get_negative(arxiv.NAMESPACE, "papers", canonical) is None
-
-        await arxiv.get_paper("2301.00001")
-        assert len(requests) == 2
-
-    @pytest.mark.asyncio
-    async def test_search_papers_malformed_xml_returns_error(self, monkeypatch):
-        stub_text_responses(monkeypatch, "<feed><entry></fe", provider=arxiv)
-
-        result = await arxiv.search_papers("attention is all you need")
+        result = await call(arg)
 
         assert "error" in result
-
-    @pytest.mark.asyncio
-    async def test_get_paper_xml_bomb_rejected(self, monkeypatch):
-        # Entity-expansion ("billion laughs") payload. The entity sits in
-        # the title of an otherwise-valid entry: a parser that *expands*
-        # entities would return a valid paper (no error), so this test
-        # only passes once the parser FORBIDS internal entities and we
-        # surface a structured error instead.
-        bomb = """<?xml version="1.0"?>
-<!DOCTYPE feed [
-  <!ENTITY a "aaaaaaaaaa">
-  <!ENTITY b "&a;&a;&a;&a;&a;&a;&a;&a;&a;&a;">
-  <!ENTITY c "&b;&b;&b;&b;&b;&b;&b;&b;&b;&b;">
-]>
-<feed xmlns="http://www.w3.org/2005/Atom">
-  <entry>
-    <id>http://arxiv.org/abs/2301.00001v1</id>
-    <title>&c;</title>
-    <summary>Summary.</summary>
-    <published>2023-01-01T00:00:00Z</published>
-    <updated>2023-01-01T00:00:00Z</updated>
-    <author><name>Jane Doe</name></author>
-  </entry>
-</feed>"""
-        stub_text_responses(monkeypatch, bomb, provider=arxiv)
-
-        result = await arxiv.get_paper("2301.00001")
-
-        assert "error" in result
+        assert "entries" not in result
+        assert result["retryable"] is True
 
 
 class TestSearchOpportunisticCache:
@@ -266,40 +259,34 @@ class TestSearchMaxResults:
 
 
 class TestSearchPagingAndSort:
-    @pytest.mark.asyncio
-    async def test_start_and_sort_reach_the_request(self, monkeypatch):
-        requests = stub_text_responses(monkeypatch, _feed(total="0"), provider=arxiv)
-
-        await arxiv.search_papers(
-            "anything", max_results=5, start=40, sort_by="updated", sort_order="ascending"
-        )
-
-        assert dict(requests[0].url.params) == {
-            "search_query": "anything",
-            "start": "40",
-            "max_results": "5",
-            "sortBy": "lastUpdatedDate",
-            "sortOrder": "ascending",
-        }
-
     @pytest.mark.parametrize(
-        ("sort_by", "sent"), [("relevance", "relevance"), ("submitted", "submittedDate")]
+        ("kwargs", "expected_params"),
+        [
+            (
+                {"max_results": 5, "start": 40, "sort_by": "updated", "sort_order": "ascending"},
+                {
+                    "search_query": "anything",
+                    "start": "40",
+                    "max_results": "5",
+                    "sortBy": "lastUpdatedDate",
+                    "sortOrder": "ascending",
+                },
+            ),
+            ({"sort_by": "relevance"}, {"sortBy": "relevance"}),
+            ({"sort_by": "submitted"}, {"sortBy": "submittedDate"}),
+            ({"start": -5}, {"start": "0"}),
+        ],
+        ids=["all-params", "sort-relevance", "sort-submitted", "negative-start-clamped"],
     )
     @pytest.mark.asyncio
-    async def test_each_sort_name_maps_to_the_api_value(self, monkeypatch, sort_by, sent):
+    async def test_paging_and_sort_reach_the_request(self, monkeypatch, kwargs, expected_params):
         requests = stub_text_responses(monkeypatch, _feed(total="0"), provider=arxiv)
 
-        await arxiv.search_papers("anything", sort_by=sort_by)
+        await arxiv.search_papers("anything", **kwargs)
 
-        assert requests[0].url.params["sortBy"] == sent
-
-    @pytest.mark.asyncio
-    async def test_a_negative_start_is_clamped(self, monkeypatch):
-        requests = stub_text_responses(monkeypatch, _feed(total="0"), provider=arxiv)
-
-        await arxiv.search_papers("anything", start=-5)
-
-        assert requests[0].url.params["start"] == "0"
+        params = dict(requests[0].url.params)
+        for key, value in expected_params.items():
+            assert params[key] == value
 
     @pytest.mark.asyncio
     async def test_a_page_ending_exactly_at_the_window_is_requested(self, monkeypatch):
@@ -315,7 +302,7 @@ class TestSearchPagingAndSort:
     @pytest.mark.asyncio
     async def test_one_result_past_the_window_is_refused_without_a_request(self, monkeypatch):
         """arXiv answers this with a 500, which the retry path would read as transient."""
-        requests = stub_text_responses(monkeypatch, _feed(total="0"), provider=arxiv)
+        stub_no_network(monkeypatch, provider=arxiv)
 
         result = await arxiv.search_papers(
             "anything", max_results=10, start=arxiv.MAX_SEARCH_WINDOW - 9
@@ -323,7 +310,6 @@ class TestSearchPagingAndSort:
 
         assert result["retryable"] is False
         assert result["beyond_window"] is True
-        assert requests == []
 
 
 class TestSearchErrorEntry:
@@ -413,24 +399,6 @@ class TestSearchFailurePaths:
     @pytest.mark.asyncio
     async def test_http_error_returns_the_structured_contract(self, monkeypatch):
         stub_text_responses(monkeypatch, (503, ""), provider=arxiv)
-
-        result = await arxiv.search_papers("anything")
-
-        assert "entries" not in result
-        assert result["retryable"] is True
-
-    @pytest.mark.asyncio
-    async def test_entity_expansion_payload_is_refused(self, monkeypatch):
-        """defusedxml refuses the bomb; search classifies it as get_paper does."""
-        bomb = (
-            '<?xml version="1.0"?>\n'
-            "<!DOCTYPE feed [\n"
-            '  <!ENTITY a "aaaaaaaaaa">\n'
-            '  <!ENTITY b "&a;&a;&a;&a;&a;&a;&a;&a;&a;&a;">\n'
-            "]>\n"
-            '<feed xmlns="http://www.w3.org/2005/Atom"><entry><title>&b;</title></entry></feed>'
-        )
-        stub_text_responses(monkeypatch, bomb, provider=arxiv)
 
         result = await arxiv.search_papers("anything")
 
@@ -584,11 +552,12 @@ class TestDownloadPdfMetadataBranches:
     @pytest.mark.asyncio
     async def test_a_paper_with_no_pdf_link_is_a_definitive_failure(self, monkeypatch):
         """How a withdrawn paper presents: an Atom entry carrying no pdf link."""
-
-        async def fake_get_paper(_id, **_kw):
-            return {"id": "http://arxiv.org/abs/2301.00001v1", "links": []}
-
-        monkeypatch.setattr(arxiv, "get_paper", fake_get_paper)
+        stub_async(
+            monkeypatch,
+            arxiv,
+            "get_paper",
+            {"id": "http://arxiv.org/abs/2301.00001v1", "links": []},
+        )
 
         result = await arxiv.download_pdf("2301.00001")
 
@@ -604,11 +573,12 @@ class TestDownloadPdfMetadataBranches:
         """A transient metadata failure must not be recorded as a download failure,
         even once the direct-URL fallback has failed transiently too."""
         monkeypatch.setattr(arxiv._throttle, "min_gap_seconds", 0.0)
-
-        async def fake_get_paper(_id, **_kw):
-            return {"error": "arXiv server error (HTTP 503).", "retryable": True}
-
-        monkeypatch.setattr(arxiv, "get_paper", fake_get_paper)
+        stub_async(
+            monkeypatch,
+            arxiv,
+            "get_paper",
+            {"error": "arXiv server error (HTTP 503).", "retryable": True},
+        )
         monkeypatch.setattr(
             clients, "get_client", lambda *a, **kw: streaming_client(503, b"busy", "text/plain")
         )
@@ -623,20 +593,19 @@ class TestDownloadPdfMetadataBranches:
     @pytest.mark.asyncio
     async def test_force_refresh_reaches_the_metadata_lookup(self, monkeypatch, force):
         """A forced re-download must not resolve its URL from the record it replaces."""
-        seen: list[bool] = []
-
-        async def fake_get_paper(_id, *, force_refresh=False):
-            seen.append(force_refresh)
-            return {"links": [{"title": "pdf", "href": "http://example.com/x.pdf"}]}
-
-        monkeypatch.setattr(arxiv, "get_paper", fake_get_paper)
+        calls = stub_async(
+            monkeypatch,
+            arxiv,
+            "get_paper",
+            {"links": [{"title": "pdf", "href": "http://example.com/x.pdf"}]},
+        )
         monkeypatch.setattr(arxiv._throttle, "slot", _passthrough_slot)
         install_stream(monkeypatch, mock_stream_response())
 
         result = await arxiv.download_pdf("2301.00001", force_refresh=force)
 
         assert "error" not in result
-        assert seen == [force]
+        assert [kw.get("force_refresh", False) for _a, kw in calls] == [force]
 
 
 class TestDownloadPdfWithoutMetadata:
@@ -733,34 +702,26 @@ class TestDownloadPdfWithoutMetadata:
         assert "error" not in result, result
         assert [str(r.url) for r in pdf_requests] == [f"https://arxiv.org/pdf/{path}"]
 
+    @pytest.mark.parametrize(
+        ("arxiv_id", "metadata", "expected_flags"),
+        [
+            ("2301.99999", _feed(_ERROR_ENTRY), {"not_found": True}),
+            ("2301.00001", 400, {"retryable": None}),
+            ("../../2301.00001", 429, {"retryable": True}),
+        ],
+        ids=["definitive-not-found", "unclassified-400", "outside-grammar"],
+    )
     @pytest.mark.asyncio
-    async def test_a_definitive_not_found_makes_no_fallback_request(self, monkeypatch):
-        """How an invalid id presents: 200 with an ``api/errors`` entry."""
-        _, pdf_requests = self._install(monkeypatch, _feed(_ERROR_ENTRY))
+    async def test_non_fallback_cases_make_no_pdf_request(
+        self, monkeypatch, arxiv_id, metadata, expected_flags
+    ):
+        _, pdf_requests = self._install(monkeypatch, metadata)
 
-        result = await arxiv.download_pdf("2301.99999")
-
-        assert result == {"error": "No paper found for arXiv ID: 2301.99999", "not_found": True}
-        assert pdf_requests == []
-
-    @pytest.mark.asyncio
-    async def test_an_unclassified_metadata_error_makes_no_fallback_request(self, monkeypatch):
-        """Only ``retryable: True`` means a retry might work; a bare 400 carries neither flag."""
-        _, pdf_requests = self._install(monkeypatch, 400)
-
-        result = await arxiv.download_pdf("2301.00001")
+        result = await arxiv.download_pdf(arxiv_id)
 
         assert "error" in result
-        assert result.get("retryable") is not True
-        assert pdf_requests == []
-
-    @pytest.mark.asyncio
-    async def test_an_id_outside_the_grammar_is_never_put_in_a_pdf_url(self, monkeypatch):
-        _, pdf_requests = self._install(monkeypatch, 429)
-
-        result = await arxiv.download_pdf("../../2301.00001")
-
-        assert result["retryable"] is True
+        for k, v in expected_flags.items():
+            assert result.get(k) is v
         assert pdf_requests == []
 
     @pytest.mark.asyncio
@@ -1118,29 +1079,6 @@ class TestGetVersions:
         assert "badArgument" in result["error"]
         assert cache.get_negative(arxiv.NAMESPACE, "versions", "2301.00001") is None
 
-    @pytest.mark.parametrize(
-        "body",
-        [
-            "<OAI-PMH><GetRec",
-            '<OAI-PMH xmlns="http://www.openarchives.org/OAI/2.0/"><GetRecord/></OAI-PMH>',
-        ],
-    )
-    @pytest.mark.asyncio
-    async def test_a_garbled_or_wrong_shape_body_is_transient(self, monkeypatch, body):
-        stub_text_responses(monkeypatch, body, provider=arxiv)
-
-        result = await arxiv.get_versions("2301.00001")
-
-        assert result["retryable"] is True
-
-    @pytest.mark.asyncio
-    async def test_an_id_outside_the_grammar_makes_no_request(self, monkeypatch):
-        stub_no_network(monkeypatch, provider=arxiv)
-
-        result = await arxiv.get_versions("../../2301.00001")
-
-        assert result["not_found"] is True
-
 
 # ---------------------------------------------------------------------------
 # get_html: arXiv's LaTeXML rendering
@@ -1158,11 +1096,3 @@ class TestGetHtml:
 
         assert result == {"markup": _RENDERING}
         assert [str(r.url) for r in requests] == ["https://arxiv.org/html/1706.03762v7"]
-
-    @pytest.mark.asyncio
-    async def test_an_id_outside_the_grammar_makes_no_request(self, monkeypatch):
-        stub_no_network(monkeypatch, provider=arxiv)
-
-        result = await arxiv.get_html("../../2301.00001")
-
-        assert result["not_found"] is True

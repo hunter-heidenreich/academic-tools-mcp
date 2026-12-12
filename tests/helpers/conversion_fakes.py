@@ -31,6 +31,14 @@ def c_ctype_locale():
         locale.setlocale(locale.LC_CTYPE, saved)
 
 
+def seed_pdf(namespace: str, canonical: str, body: bytes = b"%PDF-1.4\n%test\n") -> Path:
+    """Write a minimal valid PDF straight into the cache path."""
+    pdf_path = stems.pdf_path(namespace, canonical)
+    pdf_path.parent.mkdir(parents=True, exist_ok=True)
+    pdf_path.write_bytes(body)
+    return pdf_path
+
+
 def seed_markdown(namespace: str, canonical: str, body: str) -> Path:
     """Write markdown straight into the cache path (no subprocess)."""
     md_path = stems.markdown_path(namespace, canonical)
@@ -85,6 +93,15 @@ def spawning(proc_cls):
 
     async def _spawn(*args, **kwargs):
         return proc_cls()
+
+    return _spawn
+
+
+def failing_spawn(exc: BaseException):
+    """A ``create_subprocess_exec`` replacement that raises ``exc``."""
+
+    async def _spawn(*args, **kwargs):
+        raise exc
 
     return _spawn
 

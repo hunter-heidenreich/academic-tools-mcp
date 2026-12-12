@@ -7,16 +7,24 @@ the resolution itself -- which is how a move of this module one directory
 deeper silently relocated the cache and orphaned everything already in it.
 """
 
+import asyncio
 import json
+import os
 from pathlib import Path
 
 import pytest
 
 from academic_tools_mcp.net import stats
-from academic_tools_mcp.store import atomic, cache
+from academic_tools_mcp.store import atomic, cache, singleflight
 from tests.helpers.conversion_fakes import (
     c_ctype_locale as _c_ctype_locale,
 )
+
+
+def _backdate(path: Path, seconds: float, *, now: float | None = None) -> None:
+    base = path.stat().st_mtime if now is None else now
+    t = base - seconds
+    os.utime(path, (t, t))
 
 
 class TestNamespaceVocabulary:
@@ -165,23 +173,27 @@ class TestBasicCacheOperations:
 
 
 class TestAtomicWritesAndCorruption:
-    def test_corrupt_cache_file_self_heals_on_get(self, tmp_path, monkeypatch):
-        """A truncated/garbage JSON file (e.g. left behind by a process that
-        died mid-write before atomic writes existed) must not poison the cache.
-        get() returns None, the bad file is removed, and the next put() can
-        write a clean entry."""
-        # Manually plant a corrupt file at the exact path get() will look up.
+    @pytest.mark.parametrize(
+        ("key", "raw"),
+        [
+            ("corrupt-1", '{"title": "Te'),  # truncated mid-string
+            ("listy", json.dumps([1, 2, 3])),  # valid JSON, non-dict
+        ],
+        ids=["truncated-json", "non-dict-json"],
+    )
+    def test_malformed_positive_cache_file_self_heals_on_get(self, tmp_path, key, raw):
+        """Truncated or non-dict JSON files must not poison the cache: get() returns
+        None, unlinks the bad file, and allows a clean subsequent put()."""
         directory = tmp_path / "openalex" / "works"
         directory.mkdir(parents=True)
-        bad_path = directory / f"{cache._cache_key('corrupt-1')}.json"
-        bad_path.write_text('{"title": "Te')  # truncated mid-string
+        bad_path = directory / f"{cache._cache_key(key)}.json"
+        bad_path.write_text(raw, encoding="utf-8")
 
-        assert cache.get("openalex", "works", "corrupt-1") is None
-        assert not bad_path.exists(), "corrupt file should be unlinked on read"
+        assert cache.get("openalex", "works", key) is None
+        assert not bad_path.exists(), "malformed file should be unlinked on read"
 
-        # And we can write a fresh value with no special handling.
-        cache.put("openalex", "works", "corrupt-1", {"title": "Test"})
-        assert cache.get("openalex", "works", "corrupt-1") == {"title": "Test"}
+        cache.put("openalex", "works", key, {"title": "Test"})
+        assert cache.get("openalex", "works", key) == {"title": "Test"}
 
     def test_failed_write_does_not_clobber_existing_value(self, tmp_path, monkeypatch):
         """If put() fails partway through (e.g. the JSON encoder raises on
@@ -271,28 +283,6 @@ class TestAtomicWritesAndCorruption:
         assert cached == err
         assert path.exists(), "a readable negative entry must not be deleted"
 
-    def test_get_non_dict_json_self_heals(self, tmp_path, monkeypatch):
-        """get() is typed dict|None. A file holding a JSON list/scalar (external
-        tampering, or a foreign writer) must be treated like corruption — None
-        and unlinked — not passed through as a malformed 'hit'."""
-        directory = tmp_path / "openalex" / "works"
-        directory.mkdir(parents=True)
-        bad_path = directory / f"{cache._cache_key('listy')}.json"
-        bad_path.write_text(json.dumps([1, 2, 3]), encoding="utf-8")
-
-        assert cache.get("openalex", "works", "listy") is None
-        assert not bad_path.exists(), "non-dict entry should be unlinked on read"
-
-    def test_get_negative_non_dict_json_self_heals(self, tmp_path, monkeypatch):
-        """A non-dict negative entry must self-heal rather than crash on the
-        _expires_at lookup (entry.get(...) would AttributeError on a list)."""
-        neg_path = cache._neg_path("arxiv", "papers", "listy-neg")
-        neg_path.parent.mkdir(parents=True, exist_ok=True)
-        neg_path.write_text(json.dumps([1, 2, 3]), encoding="utf-8")
-
-        assert cache.get_negative("arxiv", "papers", "listy-neg") is None
-        assert not neg_path.exists()
-
 
 # ---------------------------------------------------------------------------
 # Negative cache (TTL-bounded)
@@ -342,37 +332,25 @@ class TestNegativeCache:
         neg_path = cache._neg_path("openalex", "works", "expired-1")
         assert not neg_path.exists()
 
-    def test_corrupt_negative_entry_self_heals(self, tmp_path, monkeypatch):
-        # A truncated or otherwise unparseable negative entry must not poison
-        # subsequent reads. Same self-heal contract as the positive cache.
-        neg_path = cache._neg_path("arxiv", "papers", "junk-1")
+    @pytest.mark.parametrize(
+        ("key", "raw", "freeze_now"),
+        [
+            ("junk-1", '{"error": "tru', None),  # truncated JSON
+            ("listy-neg", json.dumps([1, 2, 3]), None),  # non-dict JSON
+            ("no-ttl", json.dumps({"error": "x"}), None),  # missing _expires_at
+            ("bool-ttl-read", json.dumps({"error": "404", "_expires_at": True}), 0.5),
+        ],
+        ids=["truncated", "non-dict", "missing-expires-at", "boolean-expires-at"],
+    )
+    def test_malformed_negative_entry_self_heals(self, monkeypatch, key, raw, freeze_now):
+        if freeze_now is not None:
+            monkeypatch.setattr(cache.time, "time", lambda: freeze_now)
+        neg_path = cache._neg_path("arxiv", "papers", key)
         neg_path.parent.mkdir(parents=True, exist_ok=True)
-        neg_path.write_text('{"error": "tru')  # truncated mid-string
+        neg_path.write_text(raw, encoding="utf-8")
 
-        assert cache.get_negative("arxiv", "papers", "junk-1") is None
+        assert cache.get_negative("arxiv", "papers", key) is None
         assert not neg_path.exists()
-
-    def test_negative_entry_missing_expires_at_self_heals(self, tmp_path, monkeypatch):
-        # A negative file that's syntactically valid JSON but missing the
-        # _expires_at sentinel must not be trusted forever — treat it as
-        # expired so the next put rebuilds it cleanly.
-        neg_path = cache._neg_path("arxiv", "papers", "no-ttl")
-        neg_path.parent.mkdir(parents=True, exist_ok=True)
-        neg_path.write_text(json.dumps({"error": "x"}))
-
-        assert cache.get_negative("arxiv", "papers", "no-ttl") is None
-        assert not neg_path.exists()
-
-    def test_get_negative_rejects_boolean_expires_at(self, monkeypatch):
-        """A boolean ``_expires_at`` is treated as malformed and unlinked on read,
-        matching ``gc_expired_negatives`` (even when ``now < 1``)."""
-        monkeypatch.setattr(cache.time, "time", lambda: 0.5)
-        path = cache._neg_path("biorxiv", "papers", "bool-ttl-read")
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(json.dumps({"error": "404", "_expires_at": True}), encoding="utf-8")
-
-        assert cache.get_negative("biorxiv", "papers", "bool-ttl-read") is None
-        assert not path.exists()
 
     def test_get_negative_preserves_underscore_payload_keys(self, tmp_path, monkeypatch):
         """Only the internal _expires_at bookkeeping key is stripped on read —
@@ -396,62 +374,45 @@ class TestNegativeCache:
 
 
 class TestTtlAndWarm:
-    def test_max_age_seconds_evicts_stale_entry(self, tmp_path, monkeypatch):
+    def test_max_age_seconds_evicts_stale_entry(self, tmp_path):
         """A positive entry older than max_age_seconds is treated as a miss
         and unlinked, so a stale citation count or published_doi can't pin
         the cache for an entire session."""
-        import os
-
         cache.put("openalex", "works", "10.1/x", {"title": "Stale"})
         path = tmp_path / "openalex" / "works" / f"{cache._cache_key('10.1/x')}.json"
         assert path.exists()
+        _backdate(path, 3600)
 
-        # Backdate the file by an hour so the TTL test fires.
-        old = path.stat().st_mtime - 3600
-        os.utime(path, (old, old))
-
-        # Tight TTL → treated as expired → unlinked.
         assert cache.get("openalex", "works", "10.1/x", max_age_seconds=60) is None
         assert not path.exists(), "stale entry should self-heal on read"
 
-    def test_max_age_seconds_keeps_fresh_entry(self, tmp_path, monkeypatch):
+    def test_max_age_seconds_keeps_fresh_entry(self):
         cache.put("openalex", "works", "fresh", {"title": "Fresh"})
-        # Generous TTL → entry survives.
         assert cache.get("openalex", "works", "fresh", max_age_seconds=3600) == {"title": "Fresh"}
 
-    def test_warm_writes_when_nothing_is_cached(self, tmp_path, monkeypatch):
+    def test_warm_writes_when_nothing_is_cached(self):
         cache.warm("crossref", "works", "10.1/x", {"title": "From search"}, max_age_seconds=3600)
         assert cache.get("crossref", "works", "10.1/x") == {"title": "From search"}
 
-    def test_warm_refreshes_an_entry_past_the_ttl(self, tmp_path, monkeypatch):
+    def test_warm_refreshes_an_entry_past_the_ttl(self, tmp_path):
         """Fresher search data replaces a stale record rather than being dropped."""
-        import os
-
         cache.put("crossref", "works", "10.1/x", {"title": "Stale"})
-        path = tmp_path / "crossref" / "works" / f"{cache._cache_key('10.1/x')}.json"
-        old = path.stat().st_mtime - 3600
-        os.utime(path, (old, old))
+        _backdate(tmp_path / "crossref" / "works" / f"{cache._cache_key('10.1/x')}.json", 3600)
 
         cache.warm("crossref", "works", "10.1/x", {"title": "Fresh"}, max_age_seconds=60)
 
         assert cache.get("crossref", "works", "10.1/x") == {"title": "Fresh"}
 
-    def test_warm_never_clobbers_a_within_ttl_entry(self, tmp_path, monkeypatch):
-        """A presence test here would be *stronger* than intended, not weaker.
-
-        A search hit is a slimmer record than a singleton fetch for some providers,
-        so overwriting a live entry would downgrade it.
-        """
+    def test_warm_never_clobbers_a_within_ttl_entry(self):
+        """A presence test here would be *stronger* than intended, not weaker."""
         cache.put("crossref", "works", "10.1/x", {"title": "Live", "reference": [1, 2]})
 
         cache.warm("crossref", "works", "10.1/x", {"title": "From search"}, max_age_seconds=3600)
 
         assert cache.get("crossref", "works", "10.1/x") == {"title": "Live", "reference": [1, 2]}
 
-    def test_warm_does_not_move_the_hit_counter(self, tmp_path, monkeypatch):
+    def test_warm_does_not_move_the_hit_counter(self):
         """The probe is not a lookup being served — `count=False`."""
-        from academic_tools_mcp.net import stats
-
         cache.put("crossref", "works", "10.1/x", {"title": "Live"})
         before = stats.snapshot()["providers"].get("crossref", {}).get("cache_hits", 0)
 
@@ -461,56 +422,30 @@ class TestTtlAndWarm:
         assert after == before
 
     def test_entry_at_exactly_max_age_still_hits(self, tmp_path, monkeypatch):
-        """`age > max_age_seconds` — an entry aged exactly the TTL is still fresh.
-        The clock is frozen so the assertion is about the comparison, not about how
-        long the test itself took."""
-        import os
-
+        """`age > max_age_seconds` — an entry aged exactly the TTL is still fresh."""
         cache.put("openalex", "works", "edge", {"title": "Edge"})
         path = tmp_path / "openalex" / "works" / f"{cache._cache_key('edge')}.json"
         now = 1_700_000_000.0
-        os.utime(path, (now - 60.0, now - 60.0))
+        _backdate(path, 60.0, now=now)
         monkeypatch.setattr(cache.time, "time", lambda: now)
 
         assert cache.get("openalex", "works", "edge", max_age_seconds=60.0) == {"title": "Edge"}
         assert path.exists(), "an entry exactly at the TTL must not be swept"
 
-        # One second past it, the same entry is a miss and self-heals.
         assert cache.get("openalex", "works", "edge", max_age_seconds=59.0) is None
         assert not path.exists()
 
-    def test_negative_entry_at_exactly_its_expiry_is_still_live(self, tmp_path, monkeypatch):
-        """`expires_at < time.time()` — an entry at its exact expiry instant is
-        still served, matching get()'s boundary on the positive side."""
+    def test_negative_entry_at_exactly_its_expiry_is_still_live(self, monkeypatch):
+        """`expires_at < time.time()` — an entry at its exact expiry instant is still served."""
         now = 1_700_000_000.0
         monkeypatch.setattr(cache.time, "time", lambda: now)
         cache.put_negative("arxiv", "papers", "edge-neg", {"error": "404"}, ttl_seconds=0.0)
 
         assert cache.get_negative("arxiv", "papers", "edge-neg") == {"error": "404"}
 
-        # A hair past it, the same entry is a miss and is unlinked.
         monkeypatch.setattr(cache.time, "time", lambda: now + 0.001)
         assert cache.get_negative("arxiv", "papers", "edge-neg") is None
         assert not cache._neg_path("arxiv", "papers", "edge-neg").exists()
-
-
-# ---------------------------------------------------------------------------
-# warm() — the search cache-warming probe, single-homed here
-# ---------------------------------------------------------------------------
-#
-# Both search-warming providers (arxiv.search_papers, crossref.search_works)
-# route through this, so the "TTL-aware, not a presence test" rule earns its
-# tests once rather than per provider.
-
-
-# ---------------------------------------------------------------------------
-# TTL / sweep boundaries — exactly at the limit must fall on the safe side
-# ---------------------------------------------------------------------------
-
-
-# ---------------------------------------------------------------------------
-# invalidate
-# ---------------------------------------------------------------------------
 
 
 class TestInvalidateAndGc:
@@ -535,10 +470,7 @@ class TestInvalidateAndGc:
 
     def test_gc_sweeps_a_tmp_file_at_exactly_the_cutoff(self, tmp_path, monkeypatch):
         """`st_mtime > cutoff` — a temp exactly at the cutoff age is swept, and one
-        a hair younger is not. Erring towards sweeping is safe only because no
-        writer backdates its temp file."""
-        import os
-
+        a hair younger is not."""
         stale = tmp_path / "ns" / "ent" / "a.tmp"
         stale.parent.mkdir(parents=True)
         stale.write_text("x")
@@ -546,34 +478,29 @@ class TestInvalidateAndGc:
         fresh.write_text("x")
 
         now = 1_700_000_000.0
-        os.utime(stale, (now - 3600.0, now - 3600.0))
-        os.utime(fresh, (now - 3599.0, now - 3599.0))
+        _backdate(stale, 3600.0, now=now)
+        _backdate(fresh, 3599.0, now=now)
         monkeypatch.setattr(cache.time, "time", lambda: now)
 
         assert cache.gc_orphan_tmp_files(max_age_seconds=3600.0) == 1
         assert not stale.exists()
         assert fresh.exists()
 
-    def test_gc_orphan_tmp_files_removes_old_tmps(self, tmp_path, monkeypatch):
+    def test_gc_orphan_tmp_files_removes_old_tmps(self, tmp_path):
         """Killed writers leave .tmp siblings around forever; the startup
-        sweep must clean up files older than the threshold while leaving
-        the canonical .json (and any recent .tmp from a live writer)
-        completely alone."""
-        import os
-
-        # Plant a normal cache entry and an orphan .tmp from a "previous run".
+        sweep cleans up files older than the threshold while leaving canonical
+        .json and recent .tmp files alone."""
         cache.put("openalex", "works", "k", {"x": 1})
         json_path = tmp_path / "openalex" / "works" / f"{cache._cache_key('k')}.json"
         assert json_path.exists()
 
         orphan = tmp_path / "openalex" / "works" / "leftover.foo.tmp"
         orphan.write_text("garbage")
-        old = orphan.stat().st_mtime - 7200  # 2h ago, well past 1h cutoff
-        os.utime(orphan, (old, old))
+        _backdate(orphan, 7200)
 
         fresh = tmp_path / "biorxiv" / "papers" / "fresh.bar.tmp"
         fresh.parent.mkdir(parents=True, exist_ok=True)
-        fresh.write_text("from a live writer")  # mtime = now
+        fresh.write_text("from a live writer")
 
         removed = cache.gc_orphan_tmp_files()
 
@@ -625,38 +552,36 @@ class TestInvalidateAndGc:
         `max_age_seconds` while preserving fresh/exact-boundary entries, negative
         entries, `__search_index__`, and unbounded JSON entities (`sections`,
         `doi_index`)."""
-        import os
-
         now = 1_700_000_000.0
         max_age = 30 * 86400.0
         monkeypatch.setattr(cache.time, "time", lambda: now)
 
         cache.put("openalex", "works", "stale-1", {"id": "W1"})
         stale_path = cache._entry_path("openalex", "works", "stale-1")
-        os.utime(stale_path, (now - max_age - 1.0, now - max_age - 1.0))
+        _backdate(stale_path, max_age + 1.0, now=now)
 
         cache.put("crossref", "works", "edge-1", {"DOI": "10.1/edge"})
         edge_path = cache._entry_path("crossref", "works", "edge-1")
-        os.utime(edge_path, (now - max_age, now - max_age))
+        _backdate(edge_path, max_age, now=now)
 
         cache.put("arxiv", "papers", "fresh-1", {"id": "2301.00001"})
         fresh_path = cache._entry_path("arxiv", "papers", "fresh-1")
-        os.utime(fresh_path, (now - 3600.0, now - 3600.0))
+        _backdate(fresh_path, 3600.0, now=now)
 
         # Unbounded entities (`sections` and `doi_index`) must never be swept by age.
         cache.put("arxiv", "sections", "sec-1", {"sections": []})
         sec_path = cache._entry_path("arxiv", "sections", "sec-1")
-        os.utime(sec_path, (now - max_age * 10, now - max_age * 10))
+        _backdate(sec_path, max_age * 10, now=now)
 
         cache.put("acl_anthology", "doi_index", "meta", {"fetched_at": 1.0, "registrants": []})
         idx_path = cache._entry_path("acl_anthology", "doi_index", "meta")
-        os.utime(idx_path, (now - max_age * 10, now - max_age * 10))
+        _backdate(idx_path, max_age * 10, now=now)
 
         # Any `.json` under `__search_index__` must also be untouched.
         search_json = tmp_path / "__search_index__" / "sub" / "meta.json"
         search_json.parent.mkdir(parents=True)
         search_json.write_text("{}", encoding="utf-8")
-        os.utime(search_json, (now - max_age * 10, now - max_age * 10))
+        _backdate(search_json, max_age * 10, now=now)
 
         removed = cache.gc_expired_positives()
         assert removed == 1
@@ -669,29 +594,46 @@ class TestInvalidateAndGc:
 
 
 # ---------------------------------------------------------------------------
-# Encoding: reads must be UTF-8 regardless of the host locale
-# ---------------------------------------------------------------------------
-
-
-# ---------------------------------------------------------------------------
-# Reads must reject non-dict JSON (type-contract guard)
-# ---------------------------------------------------------------------------
-
-
-# ---------------------------------------------------------------------------
 # cached_lookup — the shared "force_refresh -> outer check -> single-flight ->
 # inner re-check" protocol that every provider getter used to hand-roll.
 # ---------------------------------------------------------------------------
 
 
 class TestCachedLookup:
-    def test_cached_lookup_serves_positive_hit_without_fetch(self, tmp_path, monkeypatch):
-        import asyncio
+    @staticmethod
+    def _lookup(
+        fetch,
+        *,
+        sf=None,
+        namespace="openalex",
+        entity="works",
+        canonical="10.1/x",
+        positive_ttl=999.0,
+        force_refresh=False,
+        sf_key=None,
+    ):
+        return cache.cached_lookup(
+            single_flight=sf or singleflight.SingleFlight(),
+            namespace=namespace,
+            entity=entity,
+            canonical=canonical,
+            positive_ttl=positive_ttl,
+            fetch=fetch,
+            force_refresh=force_refresh,
+            sf_key=sf_key,
+        )
 
-        from academic_tools_mcp.store import singleflight
-
-        cache.put("openalex", "works", "10.1/x", {"id": "W1"})
-        sf = singleflight.SingleFlight()
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("seed", "expected"),
+        [
+            (cache.put, {"id": "W1"}),
+            (cache.put_negative, {"error": "404"}),
+        ],
+        ids=["positive", "negative"],
+    )
+    async def test_cached_lookup_serves_hit_without_fetch(self, seed, expected):
+        seed("openalex", "works", "10.1/x", expected)
         calls = 0
 
         async def fetch():
@@ -699,118 +641,41 @@ class TestCachedLookup:
             calls += 1
             return {"id": "fetched"}
 
-        out = asyncio.run(
-            cache.cached_lookup(
-                single_flight=sf,
-                namespace="openalex",
-                entity="works",
-                canonical="10.1/x",
-                positive_ttl=999.0,
-                fetch=fetch,
-            )
-        )
-        assert out == {"id": "W1"}
-        assert calls == 0, "a positive cache hit must short-circuit before fetch"
+        assert await self._lookup(fetch) == expected
+        assert calls == 0, "a cache hit must short-circuit before fetch"
 
-    def test_cached_lookup_serves_negative_hit_without_fetch(self, tmp_path, monkeypatch):
-        import asyncio
-
-        from academic_tools_mcp.store import singleflight
-
-        cache.put_negative("openalex", "works", "10.1/x", {"error": "404"})
-        sf = singleflight.SingleFlight()
-        calls = 0
-
-        async def fetch():
-            nonlocal calls
-            calls += 1
-            return {"id": "fetched"}
-
-        out = asyncio.run(
-            cache.cached_lookup(
-                single_flight=sf,
-                namespace="openalex",
-                entity="works",
-                canonical="10.1/x",
-                positive_ttl=999.0,
-                fetch=fetch,
-            )
-        )
-        assert out == {"error": "404"}
-        assert calls == 0
-
-    def test_cached_lookup_force_refresh_invalidates_then_fetches(self, tmp_path, monkeypatch):
-        import asyncio
-
-        from academic_tools_mcp.store import singleflight
-
+    @pytest.mark.asyncio
+    async def test_cached_lookup_force_refresh_invalidates_then_fetches(self):
         cache.put("openalex", "works", "10.1/x", {"id": "stale"})
         cache.put_negative("openalex", "works", "10.1/x", {"error": "old 404"})
-        sf = singleflight.SingleFlight()
 
         async def fetch():
             return {"id": "fresh"}
 
-        out = asyncio.run(
-            cache.cached_lookup(
-                single_flight=sf,
-                namespace="openalex",
-                entity="works",
-                canonical="10.1/x",
-                positive_ttl=999.0,
-                fetch=fetch,
-                force_refresh=True,
-            )
-        )
+        out = await self._lookup(fetch, force_refresh=True)
         assert out == {"id": "fresh"}
-        # Both halves were dropped before the fetch.
         assert cache.get_negative("openalex", "works", "10.1/x") is None
 
-    def test_cached_lookup_coalesces_concurrent_callers(self, tmp_path, monkeypatch):
-        import asyncio
-
-        from academic_tools_mcp.store import singleflight
-
+    @pytest.mark.asyncio
+    async def test_cached_lookup_coalesces_concurrent_callers(self):
         sf = singleflight.SingleFlight()
         calls = 0
 
         async def fetch():
             nonlocal calls
             calls += 1
-            await asyncio.sleep(0.01)  # let followers pile up behind the leader
+            await asyncio.sleep(0.01)
             data = {"id": "W1"}
             cache.put("openalex", "works", "10.1/x", data)
             return data
 
-        async def run():
-            return await asyncio.gather(
-                *[
-                    cache.cached_lookup(
-                        single_flight=sf,
-                        namespace="openalex",
-                        entity="works",
-                        canonical="10.1/x",
-                        positive_ttl=999.0,
-                        fetch=fetch,
-                    )
-                    for _ in range(5)
-                ]
-            )
-
-        results = asyncio.run(run())
+        results = await asyncio.gather(*(self._lookup(fetch, sf=sf) for _ in range(5)))
         assert calls == 1, "single-flight must coalesce 5 concurrent callers into one fetch"
         assert all(r == {"id": "W1"} for r in results)
 
-    def test_cached_lookup_returns_independent_copies(self, tmp_path, monkeypatch):
-        """In-batch single-flight followers must NOT alias the leader's dict.
-
-        Before the defensive copy, every follower shared the leader's return
-        object, so a caller mutating its result corrupted the others'.
-        """
-        import asyncio
-
-        from academic_tools_mcp.store import singleflight
-
+    @pytest.mark.asyncio
+    async def test_cached_lookup_returns_independent_copies(self):
+        """In-batch single-flight followers must NOT alias the leader's dict."""
         sf = singleflight.SingleFlight()
 
         async def fetch():
@@ -819,36 +684,17 @@ class TestCachedLookup:
             cache.put("openalex", "works", "10.1/x", data)
             return data
 
-        async def run():
-            return await asyncio.gather(
-                *[
-                    cache.cached_lookup(
-                        single_flight=sf,
-                        namespace="openalex",
-                        entity="works",
-                        canonical="10.1/x",
-                        positive_ttl=999.0,
-                        fetch=fetch,
-                    )
-                    for _ in range(3)
-                ]
-            )
-
-        a, b, c = asyncio.run(run())
+        a, b, c = await asyncio.gather(*(self._lookup(fetch, sf=sf) for _ in range(3)))
         assert a is not b and b is not c, "each caller must get its own object"
         a["mutated"] = True
         a["nested"]["k"] = "changed"
         assert "mutated" not in b and "mutated" not in c
         assert b["nested"]["k"] == "v", "nested mutation must not leak across callers"
-        # The on-disk cache must also be untouched by a caller's mutation.
         assert cache.get("openalex", "works", "10.1/x")["nested"]["k"] == "v"
 
-    def test_cached_lookup_uses_custom_single_flight_key(self, tmp_path, monkeypatch):
+    @pytest.mark.asyncio
+    async def test_cached_lookup_uses_custom_single_flight_key(self):
         """A tuple sf_key keeps distinct sub-fetches for one canonical id apart."""
-        import asyncio
-
-        from academic_tools_mcp.store import singleflight
-
         sf = singleflight.SingleFlight()
         order = []
 
@@ -858,36 +704,20 @@ class TestCachedLookup:
                 await asyncio.sleep(0.01)
                 return {"kind": kind}
 
-            return await cache.cached_lookup(
-                single_flight=sf,
-                namespace="opencitations",
-                entity=kind,
-                canonical="10.1/x",
-                positive_ttl=999.0,
-                fetch=fetch,
-                sf_key=(kind, "10.1/x"),
+            return await self._lookup(
+                fetch, sf=sf, namespace="opencitations", entity=kind, sf_key=(kind, "10.1/x")
             )
 
-        async def run():
-            return await asyncio.gather(make("references"), make("citations"))
-
-        refs, cites = asyncio.run(run())
+        refs, cites = await asyncio.gather(make("references"), make("citations"))
         assert refs == {"kind": "references"}
         assert cites == {"kind": "citations"}
         assert sorted(order) == ["citations", "references"], "distinct keys must not coalesce"
 
-    def test_cached_lookup_refetches_once_the_positive_ttl_expires(self, tmp_path, monkeypatch):
-        """positive_ttl is wired through to get()'s max_age_seconds: an entry past
-        it drives a fresh fetch rather than being served stale."""
-        import asyncio
-        import os
-
-        from academic_tools_mcp.store import singleflight
-
+    @pytest.mark.asyncio
+    async def test_cached_lookup_refetches_once_the_positive_ttl_expires(self, tmp_path):
+        """positive_ttl is wired through to get()'s max_age_seconds."""
         cache.put("openalex", "works", "10.1/x", {"id": "stale"})
-        path = tmp_path / "openalex" / "works" / f"{cache._cache_key('10.1/x')}.json"
-        old = path.stat().st_mtime - 3600
-        os.utime(path, (old, old))
+        _backdate(tmp_path / "openalex" / "works" / f"{cache._cache_key('10.1/x')}.json", 3600)
 
         calls = 0
 
@@ -897,31 +727,15 @@ class TestCachedLookup:
             cache.put("openalex", "works", "10.1/x", {"id": "fresh"})
             return {"id": "fresh"}
 
-        async def lookup(ttl):
-            return await cache.cached_lookup(
-                single_flight=singleflight.SingleFlight(),
-                namespace="openalex",
-                entity="works",
-                canonical="10.1/x",
-                positive_ttl=ttl,
-                fetch=fetch,
-            )
-
-        assert asyncio.run(lookup(60.0)) == {"id": "fresh"}
+        assert await self._lookup(fetch, positive_ttl=60.0) == {"id": "fresh"}
         assert calls == 1, "an entry past positive_ttl must not be served"
 
-        # The refreshed entry is now within the TTL, so the next lookup is a hit.
-        assert asyncio.run(lookup(3600.0)) == {"id": "fresh"}
+        assert await self._lookup(fetch, positive_ttl=3600.0) == {"id": "fresh"}
         assert calls == 1
 
-    def test_cached_lookup_propagates_fetch_failure_and_caches_nothing(self, tmp_path, monkeypatch):
-        """A raising fetch is a transient failure, not a result: it reaches the
-        caller, nothing is written to either cache half, and the single-flight slot
-        is free so the next caller retries instead of inheriting the exception."""
-        import asyncio
-
-        from academic_tools_mcp.store import singleflight
-
+    @pytest.mark.asyncio
+    async def test_cached_lookup_propagates_fetch_failure_and_caches_nothing(self):
+        """A raising fetch reaches the caller, caches nothing, and frees the slot."""
         sf = singleflight.SingleFlight()
         calls = 0
 
@@ -930,75 +744,44 @@ class TestCachedLookup:
             calls += 1
             raise RuntimeError("upstream exploded")
 
-        async def lookup():
-            return await cache.cached_lookup(
-                single_flight=sf,
-                namespace="openalex",
-                entity="works",
-                canonical="10.1/x",
-                positive_ttl=999.0,
-                fetch=fetch,
-            )
-
         for _ in range(2):
             with pytest.raises(RuntimeError, match="upstream exploded"):
-                asyncio.run(lookup())
+                await self._lookup(fetch, sf=sf)
 
         assert calls == 2, "a failure must not be cached in the single-flight slot"
         assert cache.get("openalex", "works", "10.1/x") is None
         assert cache.get_negative("openalex", "works", "10.1/x") is None
 
-    def test_cached_lookup_inner_recheck_spares_a_promoted_follower(self, tmp_path, monkeypatch):
-        """The in-slot re-check earns its keep when a leader is cancelled after it
-        has written the cache but before its future resolves. Single-flight then
-        promotes a follower to run the factory again — and the re-check is the only
-        thing standing between that promotion and a duplicate upstream call."""
-        import asyncio
-
-        from academic_tools_mcp.store import singleflight
-
+    @pytest.mark.asyncio
+    async def test_cached_lookup_inner_recheck_spares_a_promoted_follower(self):
+        """When a leader is cancelled after writing the cache, the promoted follower's
+        in-slot re-check avoids a duplicate upstream call."""
         sf = singleflight.SingleFlight()
         calls = 0
+        wrote = asyncio.Event()
+        may_write = asyncio.Event()
 
-        async def run():
-            wrote = asyncio.Event()
-            may_write = asyncio.Event()
+        async def fetch():
+            nonlocal calls
+            calls += 1
+            if calls > 1:
+                return {"id": "re-fetched"}
+            await may_write.wait()
+            cache.put("openalex", "works", "10.1/x", {"id": "from-the-leader"})
+            wrote.set()
+            await asyncio.sleep(3600)
+            raise AssertionError("unreachable")
 
-            async def fetch():
-                nonlocal calls
-                calls += 1
-                if calls > 1:
-                    # A duplicate call is the failure this test is about; return
-                    # a marker rather than blocking, so the regression shows up as
-                    # a failed assertion and not a hung suite.
-                    return {"id": "re-fetched"}
-                await may_write.wait()
-                cache.put("openalex", "works", "10.1/x", {"id": "from-the-leader"})
-                wrote.set()
-                await asyncio.sleep(3600)  # cancelled here, before the slot resolves
-                raise AssertionError("unreachable")
+        leader = asyncio.create_task(self._lookup(fetch, sf=sf))
+        await asyncio.sleep(0)
+        follower = asyncio.create_task(self._lookup(fetch, sf=sf))
+        await asyncio.sleep(0)
 
-            def lookup():
-                return cache.cached_lookup(
-                    single_flight=sf,
-                    namespace="openalex",
-                    entity="works",
-                    canonical="10.1/x",
-                    positive_ttl=999.0,
-                    fetch=fetch,
-                )
+        may_write.set()
+        await wrote.wait()
+        leader.cancel()
+        result = await asyncio.wait_for(follower, timeout=5)
 
-            leader = asyncio.create_task(lookup())
-            await asyncio.sleep(0)  # let the leader claim the slot and enter fetch
-            follower = asyncio.create_task(lookup())
-            await asyncio.sleep(0)  # follower's outer check misses; it joins the slot
-
-            may_write.set()
-            await wrote.wait()
-            leader.cancel()
-            return await asyncio.wait_for(follower, timeout=5)
-
-        result = asyncio.run(run())
         assert result == {"id": "from-the-leader"}
         assert calls == 1, "the promoted follower must read the leader's entry, not re-fetch"
 
@@ -1011,14 +794,9 @@ class TestCacheWriteFailureIsAbsorbed:
     SURROGATE = json.loads(r'{"title": "bad \ud800 surrogate"}')
 
     @pytest.fixture
-    def write_failure_payload(self, request, monkeypatch):
+    def write_failure_payload(self, request):
         if request.param == "full_disk":
-            import errno
-
-            def enospc(*_a, **_kw):
-                raise OSError(errno.ENOSPC, "No space left on device")
-
-            monkeypatch.setattr(atomic, "write_text", enospc)
+            request.getfixturevalue("full_disk")
             return {"title": "Fetched"}
         return self.SURROGATE
 
@@ -1032,8 +810,6 @@ class TestCacheWriteFailureIsAbsorbed:
     @pytest.mark.asyncio
     @pytest.mark.parametrize("write_failure_payload", ["full_disk", "surrogate"], indirect=True)
     async def test_a_lookup_still_returns_its_data(self, write_failure_payload):
-        from academic_tools_mcp.store import singleflight
-
         async def fetch():
             cache.put("arxiv", "papers", "2301.00001", write_failure_payload)
             return write_failure_payload
@@ -1071,8 +847,6 @@ class TestCacheWriteFailureIsAbsorbed:
 class TestCoalesceNegativeAndBatch:
     @pytest.mark.asyncio
     async def test_negative_cached_lookup_short_circuits_and_force_refreshes(self):
-        from academic_tools_mcp.store import singleflight
-
         sf = singleflight.SingleFlight()
         calls = 0
 
@@ -1106,14 +880,10 @@ class TestCoalesceNegativeAndBatch:
         assert calls == 2
 
     def test_partition_batch_splits_live_expired_invalid_negative_and_refresh(self):
-        import os
-
         cache.put("openalex", "works", "live", {"ok": True})
         cache.put("openalex", "works", "invalid", {"ok": False})
         cache.put("openalex", "works", "expired", {"ok": True})
-        expired_path = cache._entry_path("openalex", "works", "expired")
-        old = expired_path.stat().st_mtime - 3600.0
-        os.utime(expired_path, (old, old))
+        _backdate(cache._entry_path("openalex", "works", "expired"), 3600.0)
         cache.put_negative("openalex", "works", "neg", {"error": "404", "not_found": True})
 
         keys = ["live", "invalid", "expired", "neg", "miss"]

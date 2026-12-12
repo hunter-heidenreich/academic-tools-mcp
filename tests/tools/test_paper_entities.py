@@ -10,30 +10,114 @@ import pytest
 
 from academic_tools_mcp.providers import arxiv, biorxiv, crossref, openalex
 from academic_tools_mcp.tools import paper
-from tests.helpers.provider_fakes import stub_async
+from tests.helpers.provider_fakes import stub_async, stub_async_fail
 
 
-class TestGetAuthorForceRefresh:
-    """get_author should expose force_refresh like its sibling metadata
-    tools — author stats (h_index, cited_by_count) drift on the same
-    30-day TTL as works, so an agent must be able to bust the cache.
-    """
+class TestEntityForceRefreshAndErrors:
+    """Shared force_refresh passthrough and error enrichment across entity tools."""
 
     @pytest.mark.asyncio
-    async def test_force_refresh_passthrough(self, monkeypatch):
-        calls = stub_async(
-            monkeypatch,
-            openalex,
-            "get_author",
-            {"display_name": "Ada Lovelace", "id": "https://openalex.org/A123"},
-        )
+    @pytest.mark.parametrize(
+        ("tool", "identifier", "provider", "attr", "payload"),
+        [
+            (
+                paper.get_author,
+                "A123",
+                openalex,
+                "get_author",
+                {"display_name": "Ada", "id": "https://openalex.org/A123"},
+            ),
+            (
+                paper.get_institution,
+                "I1",
+                openalex,
+                "get_institution",
+                {"id": "https://openalex.org/I1"},
+            ),
+            (paper.get_paper_updates, "10.1234/x", crossref, "get_work", {"DOI": "10.1234/x"}),
+        ],
+        ids=["get_author", "get_institution", "get_paper_updates"],
+    )
+    async def test_force_refresh_passthrough(
+        self, monkeypatch, tool, identifier, provider, attr, payload
+    ):
+        calls = stub_async(monkeypatch, provider, attr, payload)
 
-        await paper.get_author("A123")
-        await paper.get_author("A123", force_refresh=True)
+        await tool(identifier)
+        await tool(identifier, force_refresh=True)
 
-        assert [kw.get("force_refresh") for _, kw in calls] == [False, True], (
-            "get_author must thread force_refresh through to openalex.get_author"
-        )
+        assert [kw.get("force_refresh") for _, kw in calls] == [False, True]
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("tool", "identifier", "provider", "attr", "error_payload", "flag", "suggestion_check"),
+        [
+            (
+                paper.get_author,
+                "nope",
+                openalex,
+                "get_author",
+                {"error": "No author found for ID: nope", "not_found": True},
+                "not_found",
+                ("contains", "get_paper_authors"),
+            ),
+            (
+                paper.get_institution,
+                "I9",
+                openalex,
+                "get_institution",
+                {"error": "No institution found for ID: I9", "not_found": True},
+                "not_found",
+                ("present", ""),
+            ),
+            (
+                paper.get_paper_versions,
+                "2301.99999",
+                arxiv,
+                "get_versions",
+                {"error": "No paper found for arXiv ID: 2301.99999", "not_found": True},
+                "not_found",
+                ("equals", paper._METADATA_HINT_BY_SOURCE["arxiv"]),
+            ),
+            (
+                paper.get_paper_versions,
+                "10.1101/2024.01.01.573838",
+                biorxiv,
+                "get_paper",
+                {
+                    "error": "bioRxiv returned a response that could not be parsed.",
+                    "retryable": True,
+                },
+                "retryable",
+                ("equals", paper._METADATA_HINT_BY_SOURCE["biorxiv"]),
+            ),
+            (
+                paper.get_paper_updates,
+                "10.1234/missing",
+                crossref,
+                "get_work",
+                {"error": "No work found on Crossref", "not_found": True},
+                "not_found",
+                ("present", ""),
+            ),
+        ],
+        ids=["get_author", "get_institution", "versions_arxiv", "versions_biorxiv", "updates"],
+    )
+    async def test_provider_errors_keep_verdict_and_gain_suggestion(
+        self, monkeypatch, tool, identifier, provider, attr, error_payload, flag, suggestion_check
+    ):
+        stub_async(monkeypatch, provider, attr, error_payload)
+
+        result = await tool(identifier)
+
+        assert result[flag] is True
+        kind, expected = suggestion_check
+        if kind == "equals":
+            assert result["suggestion"] == expected
+        elif kind == "contains":
+            assert expected in result["suggestion"]
+        else:
+            assert "suggestion" in result
 
 
 class TestGetAuthorShape:
@@ -96,18 +180,6 @@ class TestGetAuthorShape:
         assert result["top_topics"] == []
         assert result["affiliations"] == []
         assert result["h_index"] is None
-
-    @pytest.mark.asyncio
-    async def test_error_carries_the_chaining_suggestion(self, monkeypatch):
-        stub_async(
-            monkeypatch,
-            openalex,
-            "get_author",
-            {"error": "No author found for ID: nope", "not_found": True},
-        )
-        result = await paper.get_author("nope")
-        assert "get_paper_authors" in result["suggestion"]
-        assert result["not_found"] is True
 
 
 class TestGetInstitutionShape:
@@ -173,30 +245,6 @@ class TestGetInstitutionShape:
         assert result["alternative_names"] == []
         assert result["parent_institutions"] == []
 
-    @pytest.mark.asyncio
-    async def test_force_refresh_passthrough(self, monkeypatch):
-        calls = stub_async(
-            monkeypatch, openalex, "get_institution", {"id": "https://openalex.org/I1"}
-        )
-
-        await paper.get_institution("I1")
-        await paper.get_institution("I1", force_refresh=True)
-
-        assert [kw.get("force_refresh") for _, kw in calls] == [False, True]
-
-    @pytest.mark.asyncio
-    async def test_an_error_carries_a_suggestion(self, monkeypatch):
-        stub_async(
-            monkeypatch,
-            openalex,
-            "get_institution",
-            {"error": "No institution found for ID: I9", "not_found": True},
-        )
-
-        result = await paper.get_institution("I9")
-
-        assert "suggestion" in result
-
 
 class TestGetPaperVersions:
     _RECORD: ClassVar[dict] = {
@@ -228,33 +276,22 @@ class TestGetPaperVersions:
     async def test_a_non_preprint_identifier_is_refused_without_a_request(
         self, monkeypatch, identifier
     ):
-        async def no_request(*args, **kwargs):
-            raise AssertionError("a non-preprint identifier must not reach a provider")
-
-        monkeypatch.setattr(arxiv, "get_versions", no_request)
-        monkeypatch.setattr(biorxiv, "get_paper", no_request)
+        stub_async_fail(
+            monkeypatch,
+            arxiv,
+            "get_versions",
+            "a non-preprint identifier must not reach a provider",
+        )
+        stub_async_fail(
+            monkeypatch, biorxiv, "get_paper", "a non-preprint identifier must not reach a provider"
+        )
 
         result = await paper.get_paper_versions(identifier)
 
         assert "Not an arXiv ID or bioRxiv/medRxiv DOI" in result["error"]
         assert "search_arxiv" in result["suggestion"]
-        # Unflagged would read as "unknown", not "can never work".
         assert result["not_found"] is True
         assert "retryable" not in result
-
-    @pytest.mark.asyncio
-    async def test_a_provider_error_keeps_its_verdict_and_gains_a_suggestion(self, monkeypatch):
-        stub_async(
-            monkeypatch,
-            arxiv,
-            "get_versions",
-            {"error": "No paper found for arXiv ID: 2301.99999", "not_found": True},
-        )
-
-        result = await paper.get_paper_versions("2301.99999")
-
-        assert result["not_found"] is True
-        assert result["suggestion"] == paper._METADATA_HINT_BY_SOURCE["arxiv"]
 
     @pytest.mark.asyncio
     async def test_a_biorxiv_doi_reads_the_details_record(self, monkeypatch):
@@ -272,11 +309,7 @@ class TestGetPaperVersions:
                 ],
             },
         )
-
-        async def no_arxiv(*args, **kwargs):
-            raise AssertionError("a bioRxiv DOI must not reach arXiv")
-
-        monkeypatch.setattr(arxiv, "get_versions", no_arxiv)
+        stub_async_fail(monkeypatch, arxiv, "get_versions", "a bioRxiv DOI must not reach arXiv")
 
         result = await paper.get_paper_versions(
             "https://www.biorxiv.org/content/10.1101/2024.01.01.573838v2", force_refresh=True
@@ -310,23 +343,6 @@ class TestGetPaperVersions:
 
         assert result["versions"] == []
         assert result["version_count"] == 0
-
-    @pytest.mark.asyncio
-    async def test_a_biorxiv_error_gains_the_biorxiv_hint(self, monkeypatch):
-        stub_async(
-            monkeypatch,
-            biorxiv,
-            "get_paper",
-            {
-                "error": "bioRxiv returned a response that could not be parsed.",
-                "retryable": True,
-            },
-        )
-
-        result = await paper.get_paper_versions("10.1101/2024.01.01.573838")
-
-        assert result["retryable"] is True
-        assert result["suggestion"] == paper._METADATA_HINT_BY_SOURCE["biorxiv"]
 
 
 _RETRACTED_WORK = {
@@ -381,31 +397,28 @@ class TestGetPaperUpdates:
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize(
-        "update_type", ["retraction", "partial_retraction", "withdrawal", "removal"]
+        ("update_type", "expected_retracted"),
+        [
+            ("retraction", True),
+            ("partial_retraction", True),
+            ("withdrawal", True),
+            ("removal", True),
+            ("correction", False),
+            ("corrigendum", False),
+            ("erratum", False),
+            ("expression_of_concern", False),
+            ("new_version", False),
+        ],
     )
-    async def test_every_withdrawing_type_sets_the_flag(self, monkeypatch, update_type):
-        """Crossmark spells the class four ways and all four are in live data. Keying
-        on `retraction` alone answered `retracted: false` for a withdrawn paper — a
-        clean bill of health for the one thing this tool exists to catch.
-        """
-        _stub_work(monkeypatch, {"updated-by": [{"DOI": "10.1234/n", "type": update_type}]})
-
-        assert (await paper.get_paper_updates("10.1234/x"))["retracted"] is True
-
-    @pytest.mark.asyncio
-    @pytest.mark.parametrize(
-        "update_type",
-        ["correction", "corrigendum", "erratum", "expression_of_concern", "new_version"],
-    )
-    async def test_an_amending_type_is_reported_without_the_flag(self, monkeypatch, update_type):
-        """The other half of the split: an erratum is not a withdrawal, and an agent
-        that read the flag as "any notice" would discard a corrected paper.
-        """
+    async def test_update_type_retracted_classification(
+        self, monkeypatch, update_type, expected_retracted
+    ):
+        """Withdrawing update types set ``retracted=True``; amending types leave it False."""
         _stub_work(monkeypatch, {"updated-by": [{"DOI": "10.1234/n", "type": update_type}]})
 
         result = await paper.get_paper_updates("10.1234/x")
 
-        assert result["retracted"] is False
+        assert result["retracted"] is expected_retracted
         assert [u["type"] for u in result["updates"]] == [update_type]
 
     @pytest.mark.asyncio
@@ -463,21 +476,3 @@ class TestGetPaperUpdates:
 
         assert [args[0] for args, _ in calls] == ["10.1234/traded"]
         assert result["doi"] == "10.1234/traded"
-
-    @pytest.mark.asyncio
-    async def test_a_provider_error_keeps_its_verdict_and_gains_a_hint(self, monkeypatch):
-        _stub_work(monkeypatch, {"error": "No work found on Crossref", "not_found": True})
-
-        result = await paper.get_paper_updates("10.1234/missing")
-
-        assert result["not_found"] is True
-        assert "suggestion" in result
-
-    @pytest.mark.asyncio
-    async def test_force_refresh_passthrough(self, monkeypatch):
-        calls = stub_async(monkeypatch, crossref, "get_work", lambda doi, **kw: {"DOI": doi})
-
-        await paper.get_paper_updates("10.1234/x")
-        await paper.get_paper_updates("10.1234/x", force_refresh=True)
-
-        assert [kw.get("force_refresh") for _, kw in calls] == [False, True]

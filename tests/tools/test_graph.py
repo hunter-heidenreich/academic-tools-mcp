@@ -151,28 +151,18 @@ class TestReferencesAutoSource:
 
     @pytest.mark.asyncio
     async def test_auto_page_gt_one_requires_pinned_source(self, monkeypatch):
-        # Paginating past page 1 with source='auto' is rejected with an
-        # actionable error BEFORE any provider is surveyed — re-surveying
-        # could pick a different source and shift the offsets mid-walk.
-        called = False
-
-        async def fake_cr(doi, **kwargs):
-            nonlocal called
-            called = True
-            return {"reference": []}
-
-        async def fake_oc(doi, **kwargs):
-            nonlocal called
-            called = True
-            return {"references": [], "count": 0}
-
-        monkeypatch.setattr(crossref, "get_work", fake_cr)
-        monkeypatch.setattr(opencitations, "get_references", fake_oc)
+        """Paginating past page 1 with source='auto' is rejected before any provider call."""
+        stub_async_fail(monkeypatch, crossref, "get_work", "page>1 auto must not survey Crossref")
+        stub_async_fail(
+            monkeypatch,
+            opencitations,
+            "get_references",
+            "page>1 auto must not survey OpenCitations",
+        )
 
         result = await graph.get_paper_references("10.1234/x", source="auto", page=2)
         assert "error" in result
         assert "_source" in result["suggestion"]
-        assert called is False, "page>1 auto must not survey either provider"
 
 
 class TestGraphToolsRejectNonDois:
@@ -255,21 +245,14 @@ class TestGraphToolsAcceptPmids:
     )
     @pytest.mark.asyncio
     async def test_citations_count_resolves_and_echoes_the_doi(self, monkeypatch, spelling):
-        seen: list[str] = []
-
-        async def fake_oc(doi, **kwargs):
-            seen.append(doi)
-            return {"count": 7}
-
-        monkeypatch.setattr(opencitations, "get_citations", fake_oc)
+        calls = stub_async(monkeypatch, opencitations, "get_citations", {"count": 7})
         _stub_openalex_work(monkeypatch)
 
         result = await graph.get_paper_citations_count(spelling)
 
         assert result["count"] == 7
-        # Canonical, not the spelling passed — the cross-tool echo contract.
         assert result["doi"] == "10.1234/x"
-        assert seen == ["10.1234/x"]
+        assert [args[0] for args, _ in calls] == ["10.1234/x"]
 
     @pytest.mark.asyncio
     async def test_an_unresolvable_pmid_errors_rather_than_reaching_a_provider(self, monkeypatch):
@@ -401,25 +384,6 @@ class TestReferencesCount:
         assert result["sources"]["crossref"]["error"] == "Crossref down"
         assert result["sources"]["opencitations"]["error"] == "OpenCitations down"
 
-    @pytest.mark.asyncio
-    async def test_force_refresh_reaches_both_providers(self, monkeypatch):
-        seen: dict[str, bool] = {}
-
-        async def fake_cr(doi, *, force_refresh=False):
-            seen["crossref"] = force_refresh
-            return {"reference": []}
-
-        async def fake_oc(doi, *, force_refresh=False):
-            seen["opencitations"] = force_refresh
-            return {"references": [], "count": 0}
-
-        monkeypatch.setattr(crossref, "get_work", fake_cr)
-        monkeypatch.setattr(opencitations, "get_references", fake_oc)
-
-        await graph.get_paper_references_count("10.1234/x", force_refresh=True)
-
-        assert seen == {"crossref": True, "opencitations": True}
-
 
 class TestGraphPagination:
     """`_page` is the one home for the slice arithmetic every graph response
@@ -498,64 +462,54 @@ class TestGraphPagination:
 
 
 class TestCrossrefReferenceFormatting:
-    """The per-entry shape `get_paper_references` promises for `source="crossref"`.
+    """The per-entry shape `get_paper_references` promises for `source="crossref"`."""
 
-    Publisher deposits vary field by field, so the formatter's job is to emit
-    what is there and omit what is not — an absent field must not become a null
-    the agent has to filter.
-    """
-
-    def test_every_documented_field_is_mapped(self):
-        from academic_tools_mcp.tools import graph
-
-        entry = graph._format_crossref_reference(
-            {
-                "key": "ref12",
-                "DOI": "10.1/a",
-                "author": "Curie",
-                "article-title": "On Radioactivity",
-                "year": "1898",
-                "journal-title": "Comptes Rendus",
-                "volume": "127",
-                "first-page": "1215",
-                "unstructured": "Curie, M. (1898).",
-            }
-        )
-
-        assert entry == {
-            "doi": "10.1/a",
-            "author": "Curie",
-            "title": "On Radioactivity",
-            "year": "1898",
-            "journal": "Comptes Rendus",
-            "volume": "127",
-            "first_page": "1215",
-            "unstructured": "Curie, M. (1898).",
-        }
-
-    def test_absent_and_empty_fields_are_omitted_not_nulled(self):
-        from academic_tools_mcp.tools import graph
-
-        entry = graph._format_crossref_reference({"DOI": "10.1/a", "year": "", "volume": None})
-
-        assert entry == {"doi": "10.1/a"}
-
-    def test_a_bookkeeping_only_row_falls_back_to_its_key(self):
-        # Crossref deposits rows carrying only `key` + `doi-asserted-by`. A bare
-        # {} reads to an agent as a formatter that lost the entry; the key says
-        # "deposited, no usable metadata".
-        from academic_tools_mcp.tools import graph
-
-        assert graph._format_crossref_reference(
-            {"key": "ref12", "doi-asserted-by": "publisher"}
-        ) == {"key": "ref12"}
-
-    def test_the_key_is_a_last_resort_not_an_extra_field(self):
-        from academic_tools_mcp.tools import graph
-
-        assert graph._format_crossref_reference({"key": "ref12", "DOI": "10.1/a"}) == {
-            "doi": "10.1/a"
-        }
+    @pytest.mark.parametrize(
+        ("raw", "expected"),
+        [
+            pytest.param(
+                {
+                    "key": "ref12",
+                    "DOI": "10.1/a",
+                    "author": "Curie",
+                    "article-title": "On Radioactivity",
+                    "year": "1898",
+                    "journal-title": "Comptes Rendus",
+                    "volume": "127",
+                    "first-page": "1215",
+                    "unstructured": "Curie, M. (1898).",
+                },
+                {
+                    "doi": "10.1/a",
+                    "author": "Curie",
+                    "title": "On Radioactivity",
+                    "year": "1898",
+                    "journal": "Comptes Rendus",
+                    "volume": "127",
+                    "first_page": "1215",
+                    "unstructured": "Curie, M. (1898).",
+                },
+                id="every_documented_field",
+            ),
+            pytest.param(
+                {"DOI": "10.1/a", "year": "", "volume": None},
+                {"doi": "10.1/a"},
+                id="absent_and_empty_omitted",
+            ),
+            pytest.param(
+                {"key": "ref12", "doi-asserted-by": "publisher"},
+                {"key": "ref12"},
+                id="bookkeeping_only_falls_back_to_key",
+            ),
+            pytest.param(
+                {"key": "ref12", "DOI": "10.1/a"},
+                {"doi": "10.1/a"},
+                id="key_omitted_when_other_fields_exist",
+            ),
+        ],
+    )
+    def test_format_crossref_reference(self, raw, expected):
+        assert graph._format_crossref_reference(raw) == expected
 
 
 class TestCrossrefReferenceRowsAreTypeChecked:
@@ -642,110 +596,109 @@ class TestGraphEchoesACanonicalDoi:
 
 
 class TestGraphErrorsCarryAVerdict:
-    """Every tool-layer error names whether retrying it can help. Without one,
-    a classifier reads "you called this wrong" as "unknown, maybe retry"."""
+    """Every tool-layer error names whether retrying it can help."""
 
+    @pytest.mark.parametrize(
+        ("cr_payload", "oc_payload", "kwargs", "expected_retryable"),
+        [
+            pytest.param(None, None, {"source": "auto", "page": 2}, False, id="auto_past_page_one"),
+            pytest.param(
+                {"error": "Crossref 503", "retryable": True},
+                {"error": "No references found", "not_found": True},
+                {"source": "auto"},
+                True,
+                id="either_source_retryable",
+            ),
+            pytest.param(
+                {"error": "No record", "not_found": True},
+                {"error": "No record", "not_found": True},
+                {"source": "auto"},
+                False,
+                id="both_definitively_absent",
+            ),
+        ],
+    )
     @pytest.mark.asyncio
-    async def test_auto_past_page_one_is_not_retryable(self):
-        result = await graph.get_paper_references("10.1234/x", source="auto", page=2)
+    async def test_error_retryable_verdict(
+        self, monkeypatch, cr_payload, oc_payload, kwargs, expected_retryable
+    ):
+        if cr_payload is not None:
+            stub_async(monkeypatch, crossref, "get_work", cr_payload)
+        if oc_payload is not None:
+            stub_async(monkeypatch, opencitations, "get_references", oc_payload)
 
-        assert result["retryable"] is False, "re-issuing the identical call can never help"
+        result = await graph.get_paper_references("10.1234/x", **kwargs)
 
-    @pytest.mark.asyncio
-    async def test_both_failing_is_retryable_when_either_source_might_answer(self, monkeypatch):
-
-        stub_async(monkeypatch, crossref, "get_work", {"error": "Crossref 503", "retryable": True})
-        stub_async(
-            monkeypatch,
-            opencitations,
-            "get_references",
-            {"error": "No references found", "not_found": True},
-        )
-
-        result = await graph.get_paper_references("10.1234/x", source="auto")
-
-        assert result["retryable"] is True
-
-    @pytest.mark.asyncio
-    async def test_both_definitively_absent_is_not_retryable(self, monkeypatch):
-
-        stub_async(monkeypatch, crossref, "get_work", {"error": "No record", "not_found": True})
-        stub_async(
-            monkeypatch, opencitations, "get_references", {"error": "No record", "not_found": True}
-        )
-
-        result = await graph.get_paper_references("10.1234/x", source="auto")
-
-        assert result["retryable"] is False
+        assert result["retryable"] is expected_retryable
 
 
 class TestGraphForceRefreshThreading:
-    """`force_refresh` has to reach every source a tool touches, or the agent
-    asks for fresh coverage and silently gets the cached half."""
+    """`force_refresh` has to reach every source a tool touches."""
 
+    @pytest.mark.parametrize(
+        ("tool", "kwargs", "expected_called"),
+        [
+            pytest.param(
+                graph.get_paper_references_count,
+                {},
+                {"crossref", "oc_refs"},
+                id="references_count",
+            ),
+            pytest.param(
+                graph.get_paper_references,
+                {"source": "auto"},
+                {"crossref", "oc_refs"},
+                id="references_auto",
+            ),
+            pytest.param(
+                graph.get_paper_references,
+                {"source": "crossref"},
+                {"crossref"},
+                id="references_crossref",
+            ),
+            pytest.param(
+                graph.get_paper_references,
+                {"source": "opencitations"},
+                {"oc_refs"},
+                id="references_opencitations",
+            ),
+            pytest.param(
+                graph.get_paper_citations_count,
+                {},
+                {"oc_cites", "openalex"},
+                id="citations_count",
+            ),
+            pytest.param(
+                graph.get_paper_citations,
+                {},
+                {"oc_cites"},
+                id="citations_page",
+            ),
+        ],
+    )
     @pytest.mark.asyncio
-    async def test_auto_refreshes_both_sources(self, monkeypatch):
-        seen = {}
+    async def test_force_refresh_reaches_expected_sources(
+        self, monkeypatch, tool, kwargs, expected_called
+    ):
+        recorded = {
+            "crossref": stub_async(monkeypatch, crossref, "get_work", {"reference": []}),
+            "oc_refs": stub_async(
+                monkeypatch, opencitations, "get_references", {"references": [], "count": 0}
+            ),
+            "oc_cites": stub_async(
+                monkeypatch, opencitations, "get_citations", {"citations": [], "count": 0}
+            ),
+            "openalex": stub_async(
+                monkeypatch, openalex, "get_work", {"id": "W1", "cited_by_count": 0}
+            ),
+        }
 
-        async def fake_cr(doi, *, force_refresh=False):
-            seen["crossref"] = force_refresh
-            return {"reference": []}
+        await tool("10.1234/x", force_refresh=True, **kwargs)
 
-        async def fake_oc(doi, *, force_refresh=False):
-            seen["opencitations"] = force_refresh
-            return {"references": [], "count": 0}
-
-        monkeypatch.setattr(crossref, "get_work", fake_cr)
-        monkeypatch.setattr(opencitations, "get_references", fake_oc)
-
-        await graph.get_paper_references("10.1234/x", force_refresh=True)
-
-        assert seen == {"crossref": True, "opencitations": True}
-
-    @pytest.mark.parametrize("source", ["crossref", "opencitations"])
-    @pytest.mark.asyncio
-    async def test_an_explicit_source_refreshes_only_itself(self, monkeypatch, source):
-        seen = {}
-
-        async def fake_cr(doi, *, force_refresh=False):
-            seen["crossref"] = force_refresh
-            return {"reference": []}
-
-        async def fake_oc(doi, *, force_refresh=False):
-            seen["opencitations"] = force_refresh
-            return {"references": [], "count": 0}
-
-        monkeypatch.setattr(crossref, "get_work", fake_cr)
-        monkeypatch.setattr(opencitations, "get_references", fake_oc)
-
-        await graph.get_paper_references("10.1234/x", source=source, force_refresh=True)
-
-        assert seen == {source: True}
-
-    @pytest.mark.asyncio
-    async def test_both_citation_tools_refresh_every_source(self, monkeypatch):
-        seen = []
-
-        async def fake_oc(doi, *, force_refresh=False):
-            seen.append(("opencitations", force_refresh))
-            return {"citations": [], "count": 0}
-
-        async def fake_oa(doi, *, force_refresh=False):
-            seen.append(("openalex", force_refresh))
-            return {"id": "W1", "cited_by_count": 0}
-
-        monkeypatch.setattr(opencitations, "get_citations", fake_oc)
-        monkeypatch.setattr(openalex, "get_work", fake_oa)
-
-        await graph.get_paper_citations_count("10.1234/x", force_refresh=True)
-        await graph.get_paper_citations("10.1234/x", force_refresh=True)
-
-        # The count tool surveys both; the page tool reads OpenCitations alone.
-        assert sorted(seen) == [
-            ("openalex", True),
-            ("opencitations", True),
-            ("opencitations", True),
-        ]
+        called = {name for name, calls in recorded.items() if calls}
+        assert called == expected_called
+        for name in expected_called:
+            assert recorded[name][0][1]["force_refresh"] is True
 
 
 class TestGraphSingleSourceErrors:
@@ -810,39 +763,48 @@ class TestGraphSingleSourceErrors:
 
 
 class TestPartialFailureBothDirections:
-    """`partial_failure` names whichever source died, so a short page is never
-    read as a confident "no references". Both directions, or the ternary that
-    picks the name is only half covered."""
+    """`partial_failure` names whichever source died, and is omitted when both answer."""
 
+    @pytest.mark.parametrize(
+        ("cr_payload", "oc_payload", "expected_source", "expected_partial"),
+        [
+            pytest.param(
+                {"reference": [{"DOI": "10.1/a"}]},
+                {"error": "OpenCitations 503", "retryable": True},
+                "crossref",
+                {"source": "opencitations", "error": "OpenCitations 503", "retryable": True},
+                id="opencitations_failed",
+            ),
+            pytest.param(
+                {"error": "Crossref 503", "retryable": True},
+                {"references": [], "count": 0},
+                "opencitations",
+                {"source": "crossref", "error": "Crossref 503", "retryable": True},
+                id="crossref_failed",
+            ),
+            pytest.param(
+                {"reference": [{"DOI": "10.1/a"}]},
+                {"references": [], "count": 0},
+                "crossref",
+                None,
+                id="both_answered",
+            ),
+        ],
+    )
     @pytest.mark.asyncio
-    async def test_opencitations_failing_is_named(self, monkeypatch):
-
-        stub_async(monkeypatch, crossref, "get_work", {"reference": [{"DOI": "10.1/a"}]})
-        stub_async(
-            monkeypatch,
-            opencitations,
-            "get_references",
-            {"error": "OpenCitations 503", "retryable": True},
-        )
+    async def test_partial_failure_reporting(
+        self, monkeypatch, cr_payload, oc_payload, expected_source, expected_partial
+    ):
+        stub_async(monkeypatch, crossref, "get_work", cr_payload)
+        stub_async(monkeypatch, opencitations, "get_references", oc_payload)
 
         result = await graph.get_paper_references("10.1234/x")
 
-        assert result["_source"] == "crossref"
-        assert result["partial_failure"] == {
-            "source": "opencitations",
-            "error": "OpenCitations 503",
-            "retryable": True,
-        }
-
-    @pytest.mark.asyncio
-    async def test_no_partial_failure_when_both_answered(self, monkeypatch):
-
-        stub_async(monkeypatch, crossref, "get_work", {"reference": [{"DOI": "10.1/a"}]})
-        stub_async(monkeypatch, opencitations, "get_references", {"references": [], "count": 0})
-
-        result = await graph.get_paper_references("10.1234/x")
-
-        assert "partial_failure" not in result
+        assert result["_source"] == expected_source
+        if expected_partial is None:
+            assert "partial_failure" not in result
+        else:
+            assert result["partial_failure"] == expected_partial
 
 
 class TestHysteresisBoundary:
@@ -951,44 +913,47 @@ class TestCitationsDispatch:
 
 
 class TestSourceErrorForwarding:
-    """``_source_error`` embeds a provider error inside a multi-source
-    response. It used to keep only error/retryable/suggestion, dropping
-    exactly the fields that make the distinction actionable.
-    """
+    """``_source_error`` embeds a provider error inside a multi-source response."""
 
-    def test_forwards_retry_after_and_backpressure(self):
-        from academic_tools_mcp.tools import graph
-
-        out = graph._source_error(
-            {
-                "error": "Local backpressure: ...",
-                "retryable": True,
-                "backpressure": True,
-                "max_concurrency": 5,
-                "retry_after_seconds": 0.5,
-            }
-        )
-        assert out["retry_after_seconds"] == 0.5
-        assert out["backpressure"] is True
-        assert out["max_concurrency"] == 5
-
-    def test_forwards_not_found_so_definitive_is_distinguishable(self):
-        from academic_tools_mcp.tools import graph
-
-        out = graph._source_error({"error": "No work found", "not_found": True})
-        assert out["not_found"] is True
-
-    def test_drops_unrelated_payload(self):
-        from academic_tools_mcp.tools import graph
-
-        out = graph._source_error({"error": "x", "results": [1, 2, 3], "doi": "10.1/x"})
-        assert out == {"error": "x"}
-
-    def test_forwards_a_suggestion_a_tool_already_attached(self):
-        from academic_tools_mcp.tools import graph
-
-        out = graph._source_error({"error": "x", "suggestion": "Try the other source."})
-        assert out["suggestion"] == "Try the other source."
+    @pytest.mark.parametrize(
+        ("raw", "expected"),
+        [
+            pytest.param(
+                {
+                    "error": "Local backpressure: ...",
+                    "retryable": True,
+                    "backpressure": True,
+                    "max_concurrency": 5,
+                    "retry_after_seconds": 0.5,
+                },
+                {
+                    "error": "Local backpressure: ...",
+                    "retryable": True,
+                    "backpressure": True,
+                    "max_concurrency": 5,
+                    "retry_after_seconds": 0.5,
+                },
+                id="retry_after_and_backpressure",
+            ),
+            pytest.param(
+                {"error": "No work found", "not_found": True},
+                {"error": "No work found", "not_found": True},
+                id="not_found",
+            ),
+            pytest.param(
+                {"error": "x", "results": [1, 2, 3], "doi": "10.1/x"},
+                {"error": "x"},
+                id="drops_unrelated_payload",
+            ),
+            pytest.param(
+                {"error": "x", "suggestion": "Try the other source."},
+                {"error": "x", "suggestion": "Try the other source."},
+                id="forwards_suggestion",
+            ),
+        ],
+    )
+    def test_source_error_projection(self, raw, expected):
+        assert graph._source_error(raw) == expected
 
     def test_the_allowlist_covers_every_key_http_can_emit(self):
         """`_source_error` projects an allowlist, so a classification key added
@@ -999,7 +964,6 @@ class TestSourceErrorForwarding:
         import httpx
 
         from academic_tools_mcp.net import http
-        from academic_tools_mcp.tools import graph
 
         request = httpx.Request("GET", "https://example.test/works/10.1/x")
 
@@ -1141,80 +1105,79 @@ class TestCitationsCountSurvey:
         assert result["sources"]["opencitations"]["retryable"] is True
         assert result["sources"]["openalex"]["retryable"] is True
 
-    @pytest.mark.asyncio
-    async def test_the_page_tool_exposes_source_and_sort_parameters(self):
-        """OpenAlex can now page citing works alongside OpenCitations."""
-        import inspect
-
-        params = inspect.signature(graph.get_paper_citations).parameters
-        assert "source" in params
-        assert "sort" in params
-
 
 class TestGraphToolsAcceptAnthologyIds:
     """An Anthology ID trades for its DOI through the paper's Anthology record."""
 
     @pytest.mark.asyncio
     async def test_an_anthology_id_resolves_to_its_doi(self, monkeypatch):
-
-        seen: list[str] = []
-
-        async def fake_oc(doi, **kwargs):
-            seen.append(doi)
-            return {"count": 3}
-
         stub_async(
             monkeypatch,
             acl,
             "get_paper",
             {"anthology_id": "P16-1160", "doi": "10.18653/v1/P16-1160"},
         )
-        monkeypatch.setattr(opencitations, "get_citations", fake_oc)
+        calls = stub_async(monkeypatch, opencitations, "get_citations", {"count": 3})
         _stub_openalex_work(monkeypatch)
 
         result = await graph.get_paper_citations_count("https://aclanthology.org/P16-1160/")
 
         assert result["doi"] == "10.18653/v1/p16-1160"
-        assert seen == ["10.18653/v1/p16-1160"]
+        assert [args[0] for args, _ in calls] == ["10.18653/v1/p16-1160"]
 
+    @pytest.mark.parametrize(
+        ("anthology_id", "acl_payload", "expected_flag", "expected_in_error", "suggestion_check"),
+        [
+            pytest.param(
+                "W04-1013",
+                {"anthology_id": "W04-1013", "doi": None},
+                "not_found",
+                "W04-1013 has no DOI",
+                None,
+                id="no_doi",
+            ),
+            pytest.param(
+                "W04-1013",
+                {"error": "ACL Anthology: timeout", "retryable": True},
+                "retryable",
+                None,
+                "starts_retry",
+                id="transient_failure",
+            ),
+            pytest.param(
+                "W04-9999",
+                {"error": "No ACL Anthology paper: W04-9999", "not_found": True},
+                "not_found",
+                None,
+                "no_retry",
+                id="unknown_id",
+            ),
+        ],
+    )
     @pytest.mark.asyncio
-    async def test_a_paper_without_a_doi_is_a_definitive_error(self, monkeypatch):
+    async def test_anthology_id_error_branches(
+        self,
+        monkeypatch,
+        anthology_id,
+        acl_payload,
+        expected_flag,
+        expected_in_error,
+        suggestion_check,
+    ):
+        stub_async(monkeypatch, acl, "get_paper", acl_payload)
 
-        stub_async(monkeypatch, acl, "get_paper", {"anthology_id": "W04-1013", "doi": None})
+        result = await graph.get_paper_citations_count(anthology_id)
 
-        result = await graph.get_paper_citations_count("W04-1013")
-
-        assert result["not_found"] is True
-        assert "W04-1013 has no DOI" in result["error"]
+        assert result[expected_flag] is True
         assert "suggestion" in result
-
-    @pytest.mark.asyncio
-    async def test_a_transient_record_failure_stays_retryable(self, monkeypatch):
-
-        stub_async(
-            monkeypatch, acl, "get_paper", {"error": "ACL Anthology: timeout", "retryable": True}
-        )
-
-        result = await graph.get_paper_citations_count("W04-1013")
-
-        assert result["retryable"] is True
-        assert "not_found" not in result
-        assert result["suggestion"].startswith("Retry")
-
-    @pytest.mark.asyncio
-    async def test_an_unknown_anthology_id_is_not_told_to_retry(self, monkeypatch):
-
-        stub_async(
-            monkeypatch,
-            acl,
-            "get_paper",
-            {"error": "No ACL Anthology paper: W04-9999", "not_found": True},
-        )
-
-        result = await graph.get_paper_citations_count("W04-9999")
-
-        assert result["not_found"] is True
-        assert "Retry" not in result["suggestion"]
+        if expected_flag == "retryable":
+            assert "not_found" not in result
+        if expected_in_error is not None:
+            assert expected_in_error in result["error"]
+        if suggestion_check == "starts_retry":
+            assert result["suggestion"].startswith("Retry")
+        elif suggestion_check == "no_retry":
+            assert "Retry" not in result["suggestion"]
 
 
 # ---------------------------------------------------------------------------
@@ -1232,21 +1195,19 @@ class TestCountEndpointFallback:
     def _stub(monkeypatch, *, edges, tally, direction):
         """Stub one direction's list getter and its tally getter."""
         seen: list[str] = []
-
-        async def fake_edges(doi, **kwargs):
-            seen.append("edges")
-            return edges
-
-        async def fake_tally(doi, **kwargs):
-            seen.append("tally")
-            return tally
-
         list_name, count_name = {
             "references": ("get_references", "get_reference_count"),
             "citations": ("get_citations", "get_citation_count"),
         }[direction]
-        monkeypatch.setattr(opencitations, list_name, fake_edges)
-        monkeypatch.setattr(opencitations, count_name, fake_tally)
+        stub_async(
+            monkeypatch, opencitations, list_name, lambda *a, **kw: (seen.append("edges"), edges)[1]
+        )
+        stub_async(
+            monkeypatch,
+            opencitations,
+            count_name,
+            lambda *a, **kw: (seen.append("tally"), tally)[1],
+        )
         return seen
 
     @staticmethod
@@ -1349,21 +1310,15 @@ class TestCountEndpointFallback:
 
     @pytest.mark.asyncio
     async def test_force_refresh_reaches_the_fallback(self, monkeypatch):
-        seen: dict[str, bool] = {}
-
-        async def fake_tally(doi, *, force_refresh=False):
-            seen["tally"] = force_refresh
-            return {"count": 1}
-
         stub_async(
             monkeypatch, opencitations, "get_citations", {"error": "timed out", "retryable": True}
         )
-        monkeypatch.setattr(opencitations, "get_citation_count", fake_tally)
+        tally_calls = stub_async(monkeypatch, opencitations, "get_citation_count", {"count": 1})
         _stub_openalex_work(monkeypatch)
 
         await graph.get_paper_citations_count("10.1234/x", force_refresh=True)
 
-        assert seen == {"tally": True}
+        assert tally_calls[0][1]["force_refresh"] is True
 
     @pytest.mark.asyncio
     async def test_the_page_tool_never_falls_back(self, monkeypatch):
@@ -1387,23 +1342,19 @@ class TestGraphToolsAcceptWorkIds:
 
     @pytest.mark.asyncio
     async def test_a_work_id_resolves_to_its_doi(self, monkeypatch):
-        seen: list[str] = []
-
-        async def fake_oc(doi, **kwargs):
-            seen.append(doi)
-            return {"citations": [], "count": 0}
-
         stub_async(
             monkeypatch,
             openalex,
             "resolve_work_id",
             {"doi": "10.1234/x", "openalex_id": "https://openalex.org/W4312223440"},
         )
-        monkeypatch.setattr(opencitations, "get_citations", fake_oc)
+        calls = stub_async(
+            monkeypatch, opencitations, "get_citations", {"citations": [], "count": 0}
+        )
 
         result = await graph.get_paper_citations("openalex:W4312223440")
 
-        assert seen == ["10.1234/x"]
+        assert [args[0] for args, _ in calls] == ["10.1234/x"]
         assert result["doi"] == "10.1234/x"
 
     @pytest.mark.asyncio
@@ -1425,16 +1376,15 @@ class TestGraphToolsAcceptWorkIds:
 class TestOpenAlexCitationsPaging:
     @pytest.mark.asyncio
     async def test_pages_citing_works_for_doi_with_sort(self, monkeypatch):
-        seen: list[tuple[str, int, int, str]] = []
-
         _stub_openalex_work(
             monkeypatch,
             work={"id": "https://openalex.org/W4312223440", "cited_by_count": 50000},
         )
-
-        async def fake_citing(work_id, *, page=1, per_page=20, sort="cited_by_count"):
-            seen.append((work_id, page, per_page, sort))
-            return {
+        calls = stub_async(
+            monkeypatch,
+            openalex,
+            "get_citing_works",
+            {
                 "total_results": 50000,
                 "items": [
                     {
@@ -1448,15 +1398,16 @@ class TestOpenAlexCitationsPaging:
                         "open_access": {"is_oa": True},
                     }
                 ],
-            }
-
-        monkeypatch.setattr(openalex, "get_citing_works", fake_citing)
+            },
+        )
 
         result = await graph.get_paper_citations(
             "10.1234/x", source="openalex", page=2, page_size=10, sort="publication_date"
         )
 
-        assert seen == [("W4312223440", 2, 10, "publication_date")]
+        assert calls == [
+            (("W4312223440",), {"page": 2, "per_page": 10, "sort": "publication_date"})
+        ]
         assert result["_source"] == "openalex"
         assert result["doi"] == "10.1234/x"
         assert result["total"] == 50000
@@ -1479,20 +1430,21 @@ class TestOpenAlexCitationsPaging:
 
     @pytest.mark.asyncio
     async def test_supports_doi_less_openalex_work_id_directly(self, monkeypatch):
-
-        async def fake_citing(work_id, *, page=1, per_page=20, sort="cited_by_count"):
-            assert work_id == "W4312223440"
-            return {"total_results": 1, "items": [{"id": "https://openalex.org/W2", "title": "C"}]}
-
         stub_async(
             monkeypatch,
             openalex,
             "resolve_work_id",
             {"doi": None, "openalex_id": "https://openalex.org/W4312223440"},
         )
-        monkeypatch.setattr(openalex, "get_citing_works", fake_citing)
+        calls = stub_async(
+            monkeypatch,
+            openalex,
+            "get_citing_works",
+            {"total_results": 1, "items": [{"id": "https://openalex.org/W2", "title": "C"}]},
+        )
 
         result = await graph.get_paper_citations("W4312223440", source="openalex")
+        assert calls[0][0] == ("W4312223440",)
         assert result["_source"] == "openalex"
         assert result["doi"] == "w4312223440"
         assert result["has_more"] is False

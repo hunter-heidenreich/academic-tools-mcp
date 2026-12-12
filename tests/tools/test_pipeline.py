@@ -30,6 +30,7 @@ from tests.helpers.conversion_fakes import (
     c_ctype_locale as _c_ctype_locale,
     seed_index as _seed_index,
     seed_markdown as _seed_markdown,
+    seed_pdf as _seed_pdf,
 )
 from tests.helpers.provider_fakes import stub_async, stub_async_fail
 
@@ -129,21 +130,18 @@ class TestConvertErrorStripsPaths:
     @pytest.mark.asyncio
     async def test_convert_paper_strips_paths_on_error(self, isolated_cache, monkeypatch):
         ident = "strip-error"
-        target = routing.resolve_target(ident)
-        # The pdf.exists() precheck must pass so we reach papers.convert_pdf.
-        pdf = target["pdf_path"]
-        pdf.parent.mkdir(parents=True, exist_ok=True)
-        pdf.write_bytes(b"%PDF-1.4 stub")
-
-        async def _convert_with_path(*args, **kwargs):
-            return {
+        _seed_pdf("manual", ident)
+        stub_async(
+            monkeypatch,
+            papers,
+            "convert_pdf",
+            {
                 "error": "boom",
                 "retryable": False,
                 "markdown_path": "/secret/cache/x.md",
                 "path": "/secret/cache/x.pdf",
-            }
-
-        monkeypatch.setattr(papers, "convert_pdf", _convert_with_path)
+            },
+        )
 
         result = await pipeline.convert_paper(ident)
         assert "error" in result
@@ -197,31 +195,18 @@ class TestAFullDiskReachesTheAgentAsAnErrorDict:
 # ---------------------------------------------------------------------------
 
 
-def _fake_download(**payload):
-    """A provider ``download_pdf`` returning ``payload``, recording its args."""
-    seen = {}
-
-    async def _download(identifier, *, force_refresh=False):
-        seen["identifier"] = identifier
-        seen["force_refresh"] = force_refresh
-        return dict(payload)
-
-    return _download, seen
-
-
 class TestDownloadPdfTool:
     @pytest.mark.asyncio
     async def test_success_reports_size_and_cached_but_never_the_path(
         self, isolated_cache, monkeypatch
     ):
-        """The documented success shape, with the cache path filtered out.
-
-        `path` is what `_strip_internal_paths` exists to drop; nothing else
-        drove the tool, so a regression that removed the wrapper here would
-        have leaked the cache layout to the agent with the suite still green.
-        """
-        download, _ = _fake_download(path="/cache/arxiv/pdfs/x.pdf", size_bytes=99, cached=False)
-        monkeypatch.setattr(arxiv, "download_pdf", download)
+        """`path` is stripped by `_strip_internal_paths` so cache layout never leaks."""
+        stub_async(
+            monkeypatch,
+            arxiv,
+            "download_pdf",
+            {"path": "/cache/arxiv/pdfs/x.pdf", "size_bytes": 99, "cached": False},
+        )
 
         result = await pipeline.download_pdf("2301.00001")
 
@@ -232,14 +217,18 @@ class TestDownloadPdfTool:
     @pytest.mark.asyncio
     async def test_acl_extra_fields_survive_the_strip(self, isolated_cache, monkeypatch):
         """`anthology_id` / `pdf_url` are upstream facts, not cache paths."""
-        download, _ = _fake_download(
-            path="/cache/acl_anthology/pdfs/x.pdf",
-            size_bytes=5,
-            cached=True,
-            anthology_id="P16-1160",
-            pdf_url="https://aclanthology.org/P16-1160.pdf",
+        stub_async(
+            monkeypatch,
+            acl,
+            "download_pdf",
+            {
+                "path": "/cache/acl_anthology/pdfs/x.pdf",
+                "size_bytes": 5,
+                "cached": True,
+                "anthology_id": "P16-1160",
+                "pdf_url": "https://aclanthology.org/P16-1160.pdf",
+            },
         )
-        monkeypatch.setattr(acl, "download_pdf", download)
 
         result = await pipeline.download_pdf("10.18653/v1/P16-1160")
 
@@ -249,52 +238,63 @@ class TestDownloadPdfTool:
 
     @pytest.mark.asyncio
     async def test_the_flags_reach_the_provider(self, isolated_cache, monkeypatch):
-        download, seen = _fake_download(path="/x.pdf", size_bytes=1, cached=True)
-        monkeypatch.setattr(arxiv, "download_pdf", download)
+        calls = stub_async(
+            monkeypatch,
+            arxiv,
+            "download_pdf",
+            {"path": "/x.pdf", "size_bytes": 1, "cached": True},
+        )
 
         await pipeline.download_pdf("arXiv:2301.00001", force_refresh=True)
 
-        assert seen == {"identifier": "arXiv:2301.00001", "force_refresh": True}
+        assert calls == [(("arXiv:2301.00001",), {"force_refresh": True})]
 
     @pytest.mark.asyncio
-    async def test_a_definitive_failure_points_at_import_paper(self, isolated_cache, monkeypatch):
-        """A withdrawn paper is not a dead end — there is still import_paper.
-
-        Provider errors carry a retry verdict but no recovery advice; agents
-        branch on `suggestion`, so this was the one error shape in the module
-        that reached them without one.
-        """
-        download, _ = _fake_download(
-            error="No PDF link found for arXiv ID: 2301.00001", retryable=False
-        )
-        monkeypatch.setattr(arxiv, "download_pdf", download)
+    @pytest.mark.parametrize(
+        ("payload", "expected_in", "expected_not_in", "exact_suggestion"),
+        [
+            pytest.param(
+                {"error": "No PDF link found for arXiv ID: 2301.00001", "retryable": False},
+                "import_paper",
+                None,
+                None,
+                id="definitive-points-at-import",
+            ),
+            pytest.param(
+                {"error": "arXiv server error (HTTP 503).", "retryable": True},
+                "retry",
+                "import_paper",
+                None,
+                id="transient-says-retry",
+            ),
+            pytest.param(
+                {
+                    "error": "Open-access PDF not found",
+                    "retryable": False,
+                    "suggestion": "Ask the publisher.",
+                },
+                None,
+                None,
+                "Ask the publisher.",
+                id="provider-suggestion-preserved",
+            ),
+        ],
+    )
+    async def test_error_suggestions(
+        self, isolated_cache, monkeypatch, payload, expected_in, expected_not_in, exact_suggestion
+    ):
+        """`enrich_error` supplies missing recovery advice without overriding the provider."""
+        stub_async(monkeypatch, arxiv, "download_pdf", payload)
 
         result = await pipeline.download_pdf("2301.00001")
 
-        assert "import_paper" in result["suggestion"]
-        assert result["retryable"] is False
-
-    @pytest.mark.asyncio
-    async def test_a_transient_failure_says_retry_instead(self, isolated_cache, monkeypatch):
-        download, _ = _fake_download(error="arXiv server error (HTTP 503).", retryable=True)
-        monkeypatch.setattr(arxiv, "download_pdf", download)
-
-        result = await pipeline.download_pdf("2301.00001")
-
-        assert "retry" in result["suggestion"].lower()
-        assert "import_paper" not in result["suggestion"]
-
-    @pytest.mark.asyncio
-    async def test_a_providers_own_suggestion_is_not_overwritten(self, isolated_cache, monkeypatch):
-        """`enrich_error` fills a gap; it never argues with the provider."""
-        download, _ = _fake_download(
-            error="Open-access PDF not found", retryable=False, suggestion="Ask the publisher."
-        )
-        monkeypatch.setattr(arxiv, "download_pdf", download)
-
-        result = await pipeline.download_pdf("2301.00001")
-
-        assert result["suggestion"] == "Ask the publisher."
+        assert result["retryable"] is payload["retryable"]
+        if exact_suggestion is not None:
+            assert result["suggestion"] == exact_suggestion
+        if expected_in is not None:
+            assert expected_in in result["suggestion"].lower()
+        if expected_not_in is not None:
+            assert expected_not_in not in result["suggestion"]
 
     @pytest.mark.asyncio
     async def test_a_generic_doi_is_refused_with_both_escape_hatches(self, isolated_cache):
@@ -305,15 +305,16 @@ class TestDownloadPdfTool:
         assert "import_paper" in result["suggestion"]
 
     @pytest.mark.asyncio
-    async def test_an_error_result_never_cascades(self, isolated_cache, monkeypatch):
-        """The arm of the cascade guard that protects against data loss.
-
-        A failed refresh leaves the previous PDF in place, so its markdown is
-        still the right description of it.
-        """
-        download, _ = _fake_download(error="boom", retryable=True, cached=False)
-        monkeypatch.setattr(arxiv, "download_pdf", download)
-
+    @pytest.mark.parametrize(
+        "payload",
+        [
+            pytest.param({"error": "boom", "retryable": True, "cached": False}, id="error-result"),
+            pytest.param({"path": "/x.pdf", "size_bytes": 1}, id="missing-cached-flag"),
+        ],
+    )
+    async def test_no_cascade_guard(self, isolated_cache, monkeypatch, payload):
+        """Errors and results lacking an explicit ``cached=False`` never cascade."""
+        stub_async(monkeypatch, arxiv, "download_pdf", payload)
         md_path = _seed_markdown("arxiv", "2301.00001", "# Keep me\n")
 
         result = await pipeline.download_pdf("2301.00001", force_refresh=True)
@@ -321,55 +322,28 @@ class TestDownloadPdfTool:
         assert "cascaded_invalidated" not in result
         assert md_path.read_text() == "# Keep me\n"
 
-    @pytest.mark.asyncio
-    async def test_a_result_without_a_cached_flag_never_cascades(self, isolated_cache, monkeypatch):
-        """`is False`, not falsiness: an absent flag is not a claim of freshness."""
-        download, _ = _fake_download(path="/x.pdf", size_bytes=1)
-        monkeypatch.setattr(arxiv, "download_pdf", download)
-
-        md_path = _seed_markdown("arxiv", "2301.00001", "# Keep me\n")
-
-        result = await pipeline.download_pdf("2301.00001", force_refresh=True)
-
-        assert "cascaded_invalidated" not in result
-        assert md_path.exists()
-
 
 # ---------------------------------------------------------------------------
 # convert_paper — the failure advice, chosen per cause
 # ---------------------------------------------------------------------------
 
 
-def _seed_pdf(identifier, body=b"%PDF-1.4 stub"):
-    target = routing.resolve_target(identifier)
-    pdf = target["pdf_path"]
-    pdf.parent.mkdir(parents=True, exist_ok=True)
-    pdf.write_bytes(body)
-    return pdf
-
-
-def _fake_convert(**payload):
-    seen = {}
-
-    async def _convert(pdf_path, namespace, canonical, *, force_refresh=False, mode="full"):
-        seen.update(force_refresh=force_refresh, mode=mode, canonical=canonical)
-        return dict(payload)
-
-    return _convert, seen
-
-
 class TestConvertPaperTool:
     @pytest.mark.asyncio
     async def test_success_shape_without_the_markdown_path(self, isolated_cache, monkeypatch):
-        _seed_pdf("conv-ok")
-        convert, seen = _fake_convert(
-            markdown_path="/cache/manual/markdown/conv-ok.md",
-            sections=[{"index": 0, "title": "A", "h3s": [], "approx_tokens": 4}],
-            sections_detected=True,
-            cached=False,
-            conversion_mode="full",
+        _seed_pdf("manual", "conv-ok")
+        calls = stub_async(
+            monkeypatch,
+            papers,
+            "convert_pdf",
+            {
+                "markdown_path": "/cache/manual/markdown/conv-ok.md",
+                "sections": [{"index": 0, "title": "A", "h3s": [], "approx_tokens": 4}],
+                "sections_detected": True,
+                "cached": False,
+                "conversion_mode": "full",
+            },
         )
-        monkeypatch.setattr(papers, "convert_pdf", convert)
 
         result = await pipeline.convert_paper("conv-ok", force_refresh=True, mode="fast")
 
@@ -378,8 +352,7 @@ class TestConvertPaperTool:
         assert result["total_approx_tokens"] == 4
         assert result["cached"] is False
         assert "markdown_path" not in result
-        assert seen["force_refresh"] is True
-        assert seen["mode"] == "fast"
+        assert calls[0][1] == {"force_refresh": True, "mode": "fast"}
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize(
@@ -388,18 +361,10 @@ class TestConvertPaperTool:
     async def test_an_unusable_pdf_is_a_miss_not_a_conversion(
         self, isolated_cache, monkeypatch, body
     ):
-        """`is_usable_pdf`, not `exists()`: a 0-byte or HTML leftover is a miss.
-
-        Handing either to the converter spends the global lock on a file that
-        cannot convert, and reports the failure against the paper.
-        """
+        """`is_usable_pdf`, not `exists()`: a 0-byte or HTML leftover is a miss."""
         if body is not None:
-            _seed_pdf("conv-bad", body)
-
-        def boom(*_a, **_k):  # pragma: no cover - must not be called
-            raise AssertionError("the converter must not be reached")
-
-        monkeypatch.setattr(papers, "convert_pdf", boom)
+            _seed_pdf("manual", "conv-bad", body)
+        stub_async_fail(monkeypatch, papers, "convert_pdf", "the converter must not be reached")
 
         result = await pipeline.convert_paper("conv-bad")
 
@@ -407,82 +372,83 @@ class TestConvertPaperTool:
         assert "import_paper" in result["suggestion"]
 
     @pytest.mark.asyncio
-    async def test_busy_offers_the_lock_free_mode(self, isolated_cache, monkeypatch):
-        _seed_pdf("conv-busy")
-        convert, _ = _fake_convert(
-            error="Another conversion is in progress.",
-            retryable=True,
-            busy=True,
-            conversion_mode="full",
-            in_progress={"namespace": "manual", "canonical": "other"},
-        )
-        monkeypatch.setattr(papers, "convert_pdf", convert)
-
-        result = await pipeline.convert_paper("conv-busy")
-
-        assert "mode='fast'" in result["suggestion"]
-        assert result["retryable"] is True
-
-    @pytest.mark.asyncio
-    async def test_a_full_timeout_offers_fast(self, isolated_cache, monkeypatch):
-        _seed_pdf("conv-slow")
-        convert, _ = _fake_convert(
-            error="PDF conversion timed out after 1800s. Increase PDF_CONVERT_TIMEOUT",
-            retryable=False,
-            timed_out=True,
-            timeout_seconds=1800,
-            conversion_mode="full",
-        )
-        monkeypatch.setattr(papers, "convert_pdf", convert)
-
-        result = await pipeline.convert_paper("conv-slow", mode="full")
-
-        assert "mode='fast'" in result["suggestion"]
-
-    @pytest.mark.asyncio
-    async def test_a_fast_timeout_offers_full_and_never_blames_the_pdf(
-        self, isolated_cache, monkeypatch
+    @pytest.mark.parametrize(
+        ("ident", "mode", "payload", "expected_in", "expected_not_in"),
+        [
+            pytest.param(
+                "conv-busy",
+                "full",
+                {
+                    "error": "Another conversion is in progress.",
+                    "retryable": True,
+                    "busy": True,
+                    "conversion_mode": "full",
+                    "in_progress": {"namespace": "manual", "canonical": "other"},
+                },
+                ("mode='fast'",),
+                (),
+                id="busy-offers-fast",
+            ),
+            pytest.param(
+                "conv-slow",
+                "full",
+                {
+                    "error": "PDF conversion timed out after 1800s. Increase PDF_CONVERT_TIMEOUT",
+                    "retryable": False,
+                    "timed_out": True,
+                    "timeout_seconds": 1800,
+                    "conversion_mode": "full",
+                },
+                ("mode='fast'",),
+                (),
+                id="full-timeout-offers-fast",
+            ),
+            pytest.param(
+                "conv-fast-slow",
+                "fast",
+                {
+                    "error": (
+                        "Fast PDF extraction timed out after 120s. "
+                        "Increase PDF_FAST_CONVERT_TIMEOUT"
+                    ),
+                    "retryable": False,
+                    "timed_out": True,
+                    "timeout_seconds": 120,
+                    "conversion_mode": "fast",
+                },
+                ("mode='full'", "PDF_FAST_CONVERT_TIMEOUT"),
+                ("corrupt",),
+                id="fast-timeout-offers-full",
+            ),
+            pytest.param(
+                "conv-nospawn",
+                "fast",
+                {
+                    "error": "Could not start fast PDF extractor subprocess: [Errno 2] pdftotext",
+                    "retryable": False,
+                    "conversion_mode": "fast",
+                    "pdf_size_mb": 1.2,
+                },
+                ("Read the error above", "import_paper"),
+                (),
+                id="missing-converter",
+            ),
+        ],
+    )
+    async def test_error_suggestions(
+        self, isolated_cache, monkeypatch, ident, mode, payload, expected_in, expected_not_in
     ):
-        """The suggestion must not contradict the error it rides beside.
+        """Each conversion failure cause receives tailored recovery advice."""
+        _seed_pdf("manual", ident)
+        stub_async(monkeypatch, papers, "convert_pdf", payload)
 
-        `convert.py` says "increase PDF_FAST_CONVERT_TIMEOUT"; a catch-all that
-        answers "the PDF is corrupted, do not retry" sends the agent to abandon
-        a paper that `mode='full'` converts.
-        """
-        _seed_pdf("conv-fast-slow")
-        convert, _ = _fake_convert(
-            error="Fast PDF extraction timed out after 120s. Increase PDF_FAST_CONVERT_TIMEOUT",
-            retryable=False,
-            timed_out=True,
-            timeout_seconds=120,
-            conversion_mode="fast",
-        )
-        monkeypatch.setattr(papers, "convert_pdf", convert)
+        result = await pipeline.convert_paper(ident, mode=mode)
 
-        result = await pipeline.convert_paper("conv-fast-slow", mode="fast")
-
-        assert "mode='full'" in result["suggestion"]
-        assert "PDF_FAST_CONVERT_TIMEOUT" in result["suggestion"]
-        assert "corrupt" not in result["suggestion"].lower()
-
-    @pytest.mark.asyncio
-    async def test_a_missing_converter_is_not_reported_as_a_bad_pdf(
-        self, isolated_cache, monkeypatch
-    ):
-        """An operator fix, not a paper defect — so no cause is asserted."""
-        _seed_pdf("conv-nospawn")
-        convert, _ = _fake_convert(
-            error="Could not start fast PDF extractor subprocess: [Errno 2] pdftotext",
-            retryable=False,
-            conversion_mode="fast",
-            pdf_size_mb=1.2,
-        )
-        monkeypatch.setattr(papers, "convert_pdf", convert)
-
-        result = await pipeline.convert_paper("conv-nospawn", mode="fast")
-
-        assert "Read the error above" in result["suggestion"]
-        assert "import_paper" in result["suggestion"]
+        assert result["retryable"] is payload["retryable"]
+        for needle in expected_in:
+            assert needle in result["suggestion"]
+        for forbidden in expected_not_in:
+            assert forbidden not in result["suggestion"].lower()
 
 
 # ---------------------------------------------------------------------------
@@ -570,26 +536,28 @@ class TestGetPaperSectionTool:
         assert rest["next_offset"] is None
 
     @pytest.mark.asyncio
-    async def test_an_out_of_range_index_names_the_range(self, isolated_cache):
-        ident = "oor"
+    @pytest.mark.parametrize(
+        ("ident", "markdown", "query", "expected_error"),
+        [
+            pytest.param("oor", "## A\n\nbody\n", "7", "out of range", id="out-of-range"),
+            pytest.param(
+                "ambig",
+                "## Results\n\na\n\n## Results\n\nb\n",
+                "Results",
+                "Ambiguous",
+                id="ambiguous-title",
+            ),
+        ],
+    )
+    async def test_invalid_section_lookup_errors(
+        self, isolated_cache, ident, markdown, query, expected_error
+    ):
         target = routing.resolve_target(ident)
-        _seed_markdown(target["namespace"], target["canonical"], "## A\n\nbody\n")
+        _seed_markdown(target["namespace"], target["canonical"], markdown)
 
-        result = await pipeline.get_paper_section(ident, "7")
+        result = await pipeline.get_paper_section(ident, query)
 
-        assert "out of range" in result["error"]
-
-    @pytest.mark.asyncio
-    async def test_an_ambiguous_title_lists_the_matches(self, isolated_cache):
-        ident = "ambig"
-        target = routing.resolve_target(ident)
-        _seed_markdown(
-            target["namespace"], target["canonical"], "## Results\n\na\n\n## Results\n\nb\n"
-        )
-
-        result = await pipeline.get_paper_section(ident, "Results")
-
-        assert "Ambiguous" in result["error"]
+        assert expected_error in result["error"]
 
     @pytest.mark.asyncio
     async def test_an_exact_title_beats_a_longer_one_containing_it(self, isolated_cache):
@@ -757,10 +725,12 @@ class TestPipelineToolsAcceptPmids:
 
     @pytest.fixture(autouse=True)
     def _resolve(self, monkeypatch):
-        async def fake_resolve_pmid(pmid, **kwargs):
-            return {"doi": self.DOI, "openalex_id": "https://openalex.org/W1"}
-
-        monkeypatch.setattr(openalex, "resolve_pmid", fake_resolve_pmid)
+        stub_async(
+            monkeypatch,
+            openalex,
+            "resolve_pmid",
+            {"doi": self.DOI, "openalex_id": "https://openalex.org/W1"},
+        )
 
     @staticmethod
     def _markdown(tmp_path):
@@ -802,23 +772,8 @@ class TestPipelineToolsAcceptPmids:
     async def test_an_import_orphaned_under_a_pmid_stem_is_repaired_on_resolve(
         self, isolated_cache
     ):
-        """The lazy migration: an older build's PMID-keyed import becomes readable.
-
-        Its ``conversion_mode`` rides along, so the repair does not expose an
-        operator's own markdown to ``download_pdf``'s cascade.
-        """
-        _seed_markdown("manual", "pmid:20079334", "# Intro\n\nstranded\n")
-        cache.put(
-            "manual",
-            "sections",
-            stems.sections_key("pmid:20079334"),
-            {
-                "sections": [],
-                "sections_detected": True,
-                "markdown_checksum": stems.checksum_text("# Intro\n\nstranded\n"),
-                "conversion_mode": "imported",
-            },
-        )
+        """The lazy migration: an older build's PMID-keyed import becomes readable."""
+        _seed_index("manual", "pmid:20079334", "# Intro\n\nstranded\n", "imported")
 
         sections = await pipeline.get_paper_sections("pmid:20079334")
 
@@ -828,11 +783,12 @@ class TestPipelineToolsAcceptPmids:
     @pytest.mark.asyncio
     async def test_a_failed_pmid_lookup_writes_nothing(self, isolated_cache, tmp_path, monkeypatch):
         """An unresolvable PMID is an error, never a fallback to a manual label."""
-
-        async def unresolvable(pmid, **kwargs):
-            return {"error": f"No work found for PMID: {pmid}", "not_found": True}
-
-        monkeypatch.setattr(openalex, "resolve_pmid", unresolvable)
+        stub_async(
+            monkeypatch,
+            openalex,
+            "resolve_pmid",
+            {"error": "No work found for PMID: 20079334", "not_found": True},
+        )
 
         result = await pipeline.import_paper(str(self._markdown(tmp_path)), "pmid:20079334")
 
@@ -978,9 +934,7 @@ class TestConvertPaperNativeMarkup:
         stub_async(
             monkeypatch, spec.provider, spec.getter, {"error": "No markup", "not_found": True}
         )
-        target = routing.resolve_target(spec.canonical)
-        target["pdf_path"].parent.mkdir(parents=True, exist_ok=True)
-        target["pdf_path"].write_bytes(b"%PDF-1.4 stub")
+        _seed_pdf(spec.namespace, spec.canonical)
         seen = stub_async(
             monkeypatch,
             papers,
@@ -1034,9 +988,7 @@ class TestConvertPaperNativeMarkup:
         self, isolated_cache, monkeypatch, failure
     ):
         """Regression: a failed forced refresh deleted the markdown."""
-        md_path = stems.markdown_path("arxiv", "2301.00001")
-        md_path.parent.mkdir(parents=True, exist_ok=True)
-        papers.store_markdown_and_index("arxiv", "2301.00001", md_path, "## A\n\nb\n", "imported")
+        _seed_index("arxiv", "2301.00001", "## A\n\nb\n", "imported")
         stub_async(monkeypatch, arxiv, "get_html", failure)
         stub_async_fail(monkeypatch, papers, "convert_pdf", "the PDF converter must not run")
 
@@ -1059,9 +1011,7 @@ class TestConvertPaperNativeMarkup:
     @pytest.mark.asyncio
     async def test_skips_pmc_when_usable_pdf_is_already_cached(self, monkeypatch):
         doi = "10.1371/journal.pone.0000002"
-        pdf_path = routing.resolve_target(doi)["pdf_path"]
-        pdf_path.parent.mkdir(parents=True, exist_ok=True)
-        pdf_path.write_bytes(b"%PDF-1.4\nbody")
+        _seed_pdf("manual", doi)
         stub_async_fail(monkeypatch, pmc, "get_jats", "PMC must not be queried with cached PDF")
         stub_async(
             monkeypatch,
@@ -1106,9 +1056,7 @@ class TestPipelineProgressNotifications:
         assert events[-1][:2] == (1.0, 1.0)
 
         events.clear()
-        pdf_path = tmp_path / "manual" / "pdfs" / "my-paper.pdf"
-        pdf_path.parent.mkdir(parents=True, exist_ok=True)
-        pdf_path.write_bytes(b"%PDF-1.4\ncontent")
+        _seed_pdf("manual", "my-paper")
 
         async def slow_convert(pdf, ns, canonical, *, force_refresh=False, mode="full"):
             await asyncio.sleep(0.03)
@@ -1133,10 +1081,12 @@ class TestPipelineProgressNotifications:
             async def report_progress(self, *args, **kwargs) -> None:
                 raise RuntimeError("client disconnected progress channel")
 
-        async def fake_download(identifier, *, force_refresh=False):
-            return {"path": "/tmp/x.pdf", "size_bytes": 42, "cached": True}
-
-        monkeypatch.setattr(arxiv, "download_pdf", fake_download)
+        stub_async(
+            monkeypatch,
+            arxiv,
+            "download_pdf",
+            {"path": "/tmp/x.pdf", "size_bytes": 42, "cached": True},
+        )
 
         res = await pipeline.download_pdf("2301.00001", ctx=BrokenCtx())
         assert res["size_bytes"] == 42
@@ -1151,15 +1101,11 @@ class TestPipelineProgressNotifications:
 class TestListCachedPapersAndResource:
     @pytest.mark.asyncio
     async def test_lists_pdfs_and_converted_markdown_with_filtering_and_paging(self, tmp_path):
-        pdf_path = stems.pdf_path("arxiv", "2301.00001")
-        pdf_path.parent.mkdir(parents=True, exist_ok=True)
-        pdf_path.write_bytes(b"%PDF-1.4\n" + b"x" * 100)
-
-        md_path = stems.markdown_path("manual", "10.1000/sub/part_1")
+        _seed_pdf("arxiv", "2301.00001", b"%PDF-1.4\n" + b"x" * 100)
         papers.store_markdown_and_index(
             "manual",
             "10.1000/sub/part_1",
-            md_path,
+            stems.markdown_path("manual", "10.1000/sub/part_1"),
             "# Intro\n\nSome content here.\n",
             "imported",
         )
@@ -1203,99 +1149,58 @@ class TestListCachedPapersAndResource:
 
 class TestDownloadPdfCascade:
     @pytest.mark.asyncio
-    async def test_force_refresh_drops_markdown_and_sections(self, monkeypatch):
-        """force_refresh=True with cached=False in the result invalidates
-        the converted markdown and section index for that paper."""
-
-        # Stub arxiv.download_pdf to claim a successful re-download
-        async def fake_download(arxiv_id, *, force_refresh=False):
-            return {
-                "path": "/tmp/dummy.pdf",
-                "size_bytes": 1234,
-                "cached": False,
-            }
-
-        monkeypatch.setattr(arxiv, "download_pdf", fake_download)
-
-        # Place a fake markdown + sections cache for the canonical id
+    @pytest.mark.parametrize(
+        ("cached", "force_refresh", "conversion_mode", "expect_cascade"),
+        [
+            pytest.param(False, True, "full", True, id="force-refresh-fresh"),
+            pytest.param(True, True, "full", False, id="cache-hit"),
+            pytest.param(False, False, "full", True, id="implicit-fresh"),
+            pytest.param(False, False, "imported", False, id="imported-survives-implicit"),
+            pytest.param(False, True, "imported", True, id="imported-dropped-by-force"),
+        ],
+    )
+    async def test_cascade_truth_table(
+        self, monkeypatch, cached, force_refresh, conversion_mode, expect_cascade
+    ):
+        """Fresh PDF bytes invalidate converted markdown; cache hits and implicit
+        refetches over operator-imported markdown preserve existing artifacts."""
+        stub_async(
+            monkeypatch,
+            arxiv,
+            "download_pdf",
+            {"path": "/tmp/dummy.pdf", "size_bytes": 1234, "cached": cached},
+        )
         canonical = "2301.00001"
-        md_path = stems.markdown_path("arxiv", canonical)
-        md_path.parent.mkdir(parents=True, exist_ok=True)
-        md_path.write_text("# Stale\n\nold markdown content\n")
-        cache.put(
-            "arxiv",
-            "sections",
-            stems.sections_key(canonical),
-            {"sections": [{"index": 0, "title": "Stale"}], "markdown_checksum": "x"},
-        )
-        assert md_path.exists()
+        md_path = _seed_index("arxiv", canonical, "# Existing\n\nbody\n", conversion_mode)
 
-        result = await pipeline._download_pdf_by_provider("2301.00001", force_refresh=True)
+        result = await pipeline._download_pdf_by_provider(canonical, force_refresh=force_refresh)
 
-        # The cascade must have happened
         assert "error" not in result
-        assert result.get("cached") is False
-        assert result.get("cascaded_invalidated") == ["markdown", "sections"]
-        assert not md_path.exists(), "Markdown should have been deleted"
-        assert cache.get("arxiv", "sections", stems.sections_key(canonical)) is None, (
-            "Sections cache should have been invalidated"
-        )
-
-    @pytest.mark.asyncio
-    async def test_no_cascade_on_cache_hit(self, monkeypatch):
-        """When the PDF was served from cache (cached=True), no cascade —
-        the existing markdown is still consistent with the bytes on disk."""
-
-        async def fake_download(arxiv_id, *, force_refresh=False):
-            return {
-                "path": "/tmp/dummy.pdf",
-                "size_bytes": 1234,
-                "cached": True,
-            }
-
-        monkeypatch.setattr(arxiv, "download_pdf", fake_download)
-
-        canonical = "2301.00002"
-        md_path = stems.markdown_path("arxiv", canonical)
-        md_path.parent.mkdir(parents=True, exist_ok=True)
-        md_path.write_text("# Fresh\n\nstill valid\n")
-
-        result = await pipeline._download_pdf_by_provider("2301.00002", force_refresh=True)
-        assert result.get("cached") is True
-        assert "cascaded_invalidated" not in result
-        assert md_path.exists(), "Cached-hit must NOT delete markdown"
+        assert result.get("cached") is cached
+        if expect_cascade:
+            assert result.get("cascaded_invalidated") == ["markdown", "sections"]
+            assert not md_path.exists()
+            assert cache.get("arxiv", "sections", stems.sections_key(canonical)) is None
+        else:
+            assert "cascaded_invalidated" not in result
+            assert md_path.read_text() == "# Existing\n\nbody\n"
 
     @pytest.mark.asyncio
     async def test_acl_doi_routes_to_the_anthology_and_cascades(self, monkeypatch):
-        """The ACL branch of the provider dispatch, end to end.
-
-        The cascade drops artifacts keyed on ``target["canonical"]``, so this
-        also pins that the ACL PDF is filed under that same key.
-        """
-        seen = {}
-
-        async def fake_download(doi, *, force_refresh=False):
-            seen["doi"] = doi
-            seen["force_refresh"] = force_refresh
-            return {"path": "/tmp/dummy.pdf", "size_bytes": 1234, "cached": False}
-
-        monkeypatch.setattr(acl, "download_pdf", fake_download)
-
+        """The ACL branch of the provider dispatch cascades under ``target['canonical']``."""
+        calls = stub_async(
+            monkeypatch,
+            acl,
+            "download_pdf",
+            {"path": "/tmp/dummy.pdf", "size_bytes": 1234, "cached": False},
+        )
         doi = "10.18653/v1/P16-1160"
         canonical = acl.canonical_key(doi)
-        md_path = stems.markdown_path(acl.NAMESPACE, canonical)
-        md_path.parent.mkdir(parents=True, exist_ok=True)
-        md_path.write_text("# Stale\n")
-        cache.put(
-            acl.NAMESPACE,
-            "sections",
-            stems.sections_key(canonical),
-            {"sections": [], "markdown_checksum": "x"},
-        )
+        md_path = _seed_index(acl.NAMESPACE, canonical, "# Stale\n", "full")
 
         result = await pipeline._download_pdf_by_provider(doi, force_refresh=True)
 
-        assert seen == {"doi": doi, "force_refresh": True}
+        assert calls == [((doi,), {"force_refresh": True})]
         assert result.get("cascaded_invalidated") == ["markdown", "sections"]
         assert not md_path.exists()
         assert cache.get(acl.NAMESPACE, "sections", stems.sections_key(canonical)) is None
@@ -1306,92 +1211,21 @@ class TestDownloadPdfCascade:
     ):
         """A hosted DOI is traded before routing, and its import follows it."""
         doi = "10.1162/tacl.a.63"
-        seen = {}
-
-        async def hosted(candidate):
-            return "2026.tacl-1.1" if candidate == doi else None
-
-        async def fake_download(identifier, *, force_refresh=False):
-            seen["identifier"] = identifier
-            return {"size_bytes": 1234, "cached": True}
-
-        monkeypatch.setattr(acl, "anthology_id_for_doi", hosted)
-        monkeypatch.setattr(acl, "download_pdf", fake_download)
-
-        imported = stems.markdown_path("manual", doi)
-        imported.parent.mkdir(parents=True, exist_ok=True)
-        imported.write_text("# Imported\n")
+        stub_async(
+            monkeypatch,
+            acl,
+            "anthology_id_for_doi",
+            lambda candidate: "2026.tacl-1.1" if candidate == doi else None,
+        )
+        calls = stub_async(monkeypatch, acl, "download_pdf", {"size_bytes": 1234, "cached": True})
+        imported = _seed_markdown("manual", doi, "# Imported\n")
 
         result = await pipeline._download_pdf_by_provider(doi)
 
         assert "error" not in result
-        assert seen == {"identifier": "2026.tacl-1.1"}
+        assert calls[0][0] == ("2026.tacl-1.1",)
         assert stems.markdown_path(acl.NAMESPACE, "2026.tacl-1.1").read_text() == "# Imported\n"
         assert not imported.exists()
-
-    @pytest.mark.asyncio
-    async def test_fresh_bytes_cascade_without_force_refresh(self, monkeypatch):
-        """New bytes on disk invalidate the markdown they superseded.
-
-        The cascade is keyed on what happened, not on what the caller asked
-        for: a PDF that was evicted and re-fetched leaves the old markdown
-        describing a file that is gone, and ``convert_paper`` would serve it as
-        ``cached: True``.
-        """
-
-        async def fake_download(arxiv_id, *, force_refresh=False):
-            return {"path": "/tmp/dummy.pdf", "size_bytes": 100, "cached": False}
-
-        monkeypatch.setattr(arxiv, "download_pdf", fake_download)
-
-        canonical = "2301.00003"
-        md_path = stems.markdown_path("arxiv", canonical)
-        md_path.parent.mkdir(parents=True, exist_ok=True)
-        md_path.write_text("# Stale\n")
-        cache.put(
-            "arxiv",
-            "sections",
-            stems.sections_key(canonical),
-            {"sections": [], "markdown_checksum": "x", "conversion_mode": "full"},
-        )
-
-        result = await pipeline._download_pdf_by_provider("2301.00003", force_refresh=False)
-
-        assert result["cascaded_invalidated"] == ["markdown", "sections"]
-        assert not md_path.exists()
-
-    @pytest.mark.asyncio
-    async def test_imported_markdown_survives_an_implicit_cascade(self, monkeypatch):
-        """Markdown the operator supplied is not converter output to redo.
-
-        No converter can reproduce it, so a download that merely refilled an
-        absent PDF must not destroy it. Explicit ``force_refresh=True`` still
-        does — that is what the flag means.
-        """
-
-        async def fake_download(arxiv_id, *, force_refresh=False):
-            return {"path": "/tmp/dummy.pdf", "size_bytes": 100, "cached": False}
-
-        monkeypatch.setattr(arxiv, "download_pdf", fake_download)
-
-        canonical = "2301.00004"
-        md_path = stems.markdown_path("arxiv", canonical)
-        md_path.parent.mkdir(parents=True, exist_ok=True)
-        md_path.write_text("# Hand written\n")
-        cache.put(
-            "arxiv",
-            "sections",
-            stems.sections_key(canonical),
-            {"sections": [], "markdown_checksum": "x", "conversion_mode": "imported"},
-        )
-
-        result = await pipeline._download_pdf_by_provider("2301.00004", force_refresh=False)
-        assert "cascaded_invalidated" not in result
-        assert md_path.read_text() == "# Hand written\n"
-
-        forced = await pipeline._download_pdf_by_provider("2301.00004", force_refresh=True)
-        assert forced["cascaded_invalidated"] == ["markdown", "sections"]
-        assert not md_path.exists()
 
 
 class TestSectionNavigationAndDetection:

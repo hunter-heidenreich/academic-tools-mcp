@@ -17,116 +17,117 @@ from tests.helpers.provider_fakes import (
     make_biorxiv_paper,
     make_openalex_work,
     stub_async,
+    stub_async_fail,
 )
 
 
 class TestAuthorsShapeSymmetry:
-    """Agents that paginate get_paper_authors expect the same keys
-    regardless of which provider serves the paper. Earlier the
-    page_institutions / page_institution_count fields only appeared on
-    the OpenAlex branch, which forced agent code to feature-detect the
-    shape mid-loop. They now appear on every branch (empty for arxiv /
-    biorxiv where the upstream API doesn't carry institution rollups).
-    """
+    """`page_institutions` / `page_institution_count` appear on every provider branch."""
 
     @pytest.mark.asyncio
-    async def test_arxiv_branch_includes_empty_institution_fields(self, monkeypatch):
-        stub_async(
-            monkeypatch,
-            arxiv,
-            "get_paper",
-            make_arxiv_paper(authors=[{"name": "Jane Doe"}, {"name": "John Roe"}]),
-        )
-
-        result = await paper.get_paper_authors("2301.00001")
-        assert result["_source"] == "arxiv"
-        assert result["page_institutions"] == []
-        assert result["page_institution_count"] == 0
-
-    @pytest.mark.asyncio
-    async def test_biorxiv_branch_includes_empty_institution_fields(self, monkeypatch):
-        stub_async(
-            monkeypatch,
-            biorxiv,
-            "get_paper",
-            make_biorxiv_paper(
-                doi="10.1101/x",
-                author_corresponding="Jane Doe",
-                author_corresponding_institution="Some Lab",
+    @pytest.mark.parametrize(
+        ("identifier", "provider", "attr", "payload", "expected_source", "expected_insts", "extra"),
+        [
+            (
+                "2301.00001",
+                arxiv,
+                "get_paper",
+                make_arxiv_paper(authors=[{"name": "Jane Doe"}, {"name": "John Roe"}]),
+                "arxiv",
+                [],
+                {},
             ),
-        )
-
-        result = await paper.get_paper_authors("10.1101/x")
-        assert result["_source"] == "biorxiv"
-        assert result["page_institutions"] == []
-        assert result["page_institution_count"] == 0
-        # Author-corresponding fields still surface independently.
-        assert result["author_corresponding"] == "Jane Doe"
-        assert result["author_corresponding_institution"] == "Some Lab"
-
-    @pytest.mark.asyncio
-    async def test_openalex_branch_populates_institutions(self, monkeypatch):
-        # Sanity check that the OpenAlex branch still rolls up
-        # institutions from the page — symmetry can't come at the cost
-        # of the original behaviour.
-        stub_async(
-            monkeypatch,
-            openalex,
-            "get_work",
-            make_openalex_work(
-                authorships=[
-                    {
-                        "author": {"id": "A1", "display_name": "Jane Doe"},
-                        "institutions": [{"display_name": "MIT"}],
-                    },
-                    {
-                        "author": {"id": "A2", "display_name": "John Roe"},
-                        "institutions": [{"display_name": "MIT"}, {"display_name": "Stanford"}],
-                    },
-                ]
+            (
+                "10.1101/x",
+                biorxiv,
+                "get_paper",
+                make_biorxiv_paper(
+                    doi="10.1101/x",
+                    author_corresponding="Jane Doe",
+                    author_corresponding_institution="Some Lab",
+                ),
+                "biorxiv",
+                [],
+                {
+                    "author_corresponding": "Jane Doe",
+                    "author_corresponding_institution": "Some Lab",
+                },
             ),
-        )
+            (
+                "10.1234/x",
+                openalex,
+                "get_work",
+                make_openalex_work(
+                    authorships=[
+                        {
+                            "author": {"id": "A1", "display_name": "Jane Doe"},
+                            "institutions": [{"display_name": "MIT"}],
+                        },
+                        {
+                            "author": {"id": "A2", "display_name": "John Roe"},
+                            "institutions": [{"display_name": "MIT"}, {"display_name": "Stanford"}],
+                        },
+                    ]
+                ),
+                "openalex",
+                ["MIT", "Stanford"],
+                {},
+            ),
+        ],
+        ids=["arxiv", "biorxiv", "openalex"],
+    )
+    async def test_institution_fields_across_providers(
+        self,
+        monkeypatch,
+        identifier,
+        provider,
+        attr,
+        payload,
+        expected_source,
+        expected_insts,
+        extra,
+    ):
+        stub_async(monkeypatch, provider, attr, payload)
 
-        result = await paper.get_paper_authors("10.1234/x")
-        assert result["_source"] == "openalex"
-        # MIT appears in both authorships; dedupe keeps it once.
-        assert sorted(result["page_institutions"]) == ["MIT", "Stanford"]
-        assert result["page_institution_count"] == 2
+        result = await paper.get_paper_authors(identifier)
+        assert result["_source"] == expected_source
+        assert sorted(result["page_institutions"]) == expected_insts
+        assert result["page_institution_count"] == len(expected_insts)
+        for key, value in extra.items():
+            assert result[key] == value
 
 
 class TestCanonicalIdInResponses:
-    """Every successful metadata response carries _canonical_id (the
-    provider's normalized form of the input identifier). Agents reuse
-    that across subsequent tool calls instead of re-normalizing whatever
-    the user originally typed.
-    """
+    """Every successful metadata response carries ``_canonical_id``."""
 
     @pytest.mark.asyncio
-    async def test_arxiv_metadata_keeps_version_and_lowercases(self, monkeypatch):
-        stub_async(
-            monkeypatch,
-            arxiv,
-            "get_paper",
-            make_arxiv_paper(id="http://arxiv.org/abs/2301.00001v3", title="x"),
-        )
+    @pytest.mark.parametrize(
+        ("identifier", "provider", "attr", "payload", "expected_canonical"),
+        [
+            (
+                "2301.00001v3",
+                arxiv,
+                "get_paper",
+                make_arxiv_paper(id="http://arxiv.org/abs/2301.00001v3", title="x"),
+                "2301.00001v3",
+            ),
+            (
+                "https://doi.org/10.1038/X.2024.Y",
+                openalex,
+                "get_work",
+                make_openalex_work(title="x", doi="https://doi.org/10.1038/X.2024.Y"),
+                "10.1038/x.2024.y",
+            ),
+        ],
+        ids=["arxiv_keeps_version", "openalex_lowercases_doi"],
+    )
+    async def test_canonical_id_normalization(
+        self, monkeypatch, identifier, provider, attr, payload, expected_canonical
+    ):
+        stub_async(monkeypatch, provider, attr, payload)
 
-        # Caller passes the version-suffixed form; canonical keeps it, so a
-        # request for v3 can never be answered from another version's entry.
-        result = await paper.get_paper_metadata("2301.00001v3")
-        assert result["_canonical_id"] == "2301.00001v3"
-
-    @pytest.mark.asyncio
-    async def test_openalex_metadata_lowercases_doi(self, monkeypatch):
-        stub_async(
-            monkeypatch,
-            openalex,
-            "get_work",
-            make_openalex_work(title="x", doi="https://doi.org/10.1038/X.2024.Y"),
-        )
-
-        # Mixed-case URL form normalises to lowercase bare DOI.
-        result = await paper.get_paper_metadata("https://doi.org/10.1038/X.2024.Y")
-        assert result["_canonical_id"] == "10.1038/x.2024.y"
+        result = await paper.get_paper_metadata(identifier)
+        assert result["_canonical_id"] == expected_canonical
 
     @pytest.mark.asyncio
     async def test_canonical_id_present_across_paper_tool_family(self, monkeypatch):
@@ -333,127 +334,147 @@ class TestAuthorsPagination:
 
 
 class TestAbstractDispatch:
-    """Each source keeps the abstract under a different key; nothing had ever
-    asserted the returned text, only that the tool echoed `_canonical_id`."""
+    """Each source keeps the abstract under a different key."""
 
     @pytest.mark.asyncio
-    async def test_arxiv_reads_summary(self, monkeypatch):
-        stub_async(
-            monkeypatch, arxiv, "get_paper", make_arxiv_paper(title="T", summary="We show that.")
-        )
-        result = await paper.get_paper_abstract("2301.00001")
-        assert result == {
-            "_source": "arxiv",
-            "_canonical_id": "2301.00001",
-            "title": "T",
-            "abstract": "We show that.",
-        }
-
-    @pytest.mark.asyncio
-    async def test_biorxiv_reads_abstract(self, monkeypatch):
-        stub_async(
-            monkeypatch,
-            biorxiv,
-            "get_paper",
-            make_biorxiv_paper(doi="10.1101/x", title="T", abstract="Preprint abstract."),
-        )
-        result = await paper.get_paper_abstract("10.1101/x")
-        assert result["_source"] == "biorxiv"
-        assert result["abstract"] == "Preprint abstract."
-
-    @pytest.mark.asyncio
-    async def test_openalex_reconstructs_the_inverted_index(self, monkeypatch):
-        stub_async(
-            monkeypatch,
-            openalex,
-            "get_work",
-            make_openalex_work(
-                title="T",
-                abstract_inverted_index={"Hello": [0], "inverted": [2], "world": [1]},
+    @pytest.mark.parametrize(
+        ("identifier", "provider", "attr", "payload", "expected_source", "expected_abstract"),
+        [
+            (
+                "2301.00001",
+                arxiv,
+                "get_paper",
+                make_arxiv_paper(title="T", summary="We show that."),
+                "arxiv",
+                "We show that.",
             ),
-        )
-        result = await paper.get_paper_abstract("10.1234/x")
-        assert result["_source"] == "openalex"
-        assert result["abstract"] == "Hello world inverted"
+            (
+                "10.1101/x",
+                biorxiv,
+                "get_paper",
+                make_biorxiv_paper(doi="10.1101/x", title="T", abstract="Preprint abstract."),
+                "biorxiv",
+                "Preprint abstract.",
+            ),
+            (
+                "10.1234/x",
+                openalex,
+                "get_work",
+                make_openalex_work(
+                    title="T", abstract_inverted_index={"Hello": [0], "inverted": [2], "world": [1]}
+                ),
+                "openalex",
+                "Hello world inverted",
+            ),
+            (
+                "10.1234/x",
+                openalex,
+                "get_work",
+                make_openalex_work(title="T", abstract_inverted_index=None),
+                "openalex",
+                None,
+            ),
+        ],
+        ids=[
+            "arxiv_summary",
+            "biorxiv_abstract",
+            "openalex_inverted_index",
+            "openalex_missing_index",
+        ],
+    )
+    async def test_abstract_dispatch(
+        self, monkeypatch, identifier, provider, attr, payload, expected_source, expected_abstract
+    ):
+        stub_async(monkeypatch, provider, attr, payload)
 
-    @pytest.mark.asyncio
-    async def test_a_missing_openalex_index_is_null_not_empty_string(self, monkeypatch):
-        """`reconstruct_abstract` answers "" for a missing or malformed index.
-        Returning that verbatim would read as "the abstract is blank"; the tool
-        normalizes it to null, which is "we don't have one"."""
-        stub_async(
-            monkeypatch,
-            openalex,
-            "get_work",
-            make_openalex_work(title="T", abstract_inverted_index=None),
-        )
-        result = await paper.get_paper_abstract("10.1234/x")
-        assert result["abstract"] is None
+        assert await paper.get_paper_abstract(identifier) == {
+            "_source": expected_source,
+            "_canonical_id": identifier,
+            "title": "T",
+            "abstract": expected_abstract,
+        }
 
 
 class TestBibtexDispatch:
-    """One generator per provider shape; the tool picks which. `test_bibtex.py`
-    drives all three directly and never through the dispatch."""
+    """One generator per provider shape; the tool picks which."""
 
     @pytest.mark.asyncio
-    async def test_arxiv_without_journal_ref_is_misc_with_eprint(self, monkeypatch):
-        stub_async(
-            monkeypatch,
-            arxiv,
-            "get_paper",
-            make_arxiv_paper(primary_category="cs.LG"),
-        )
-        result = await paper.get_paper_bibtex("2301.00001")
-        assert result["_source"] == "arxiv"
-        assert result["bibtex"].startswith("@misc{")
-        # Field names render lowercased; BibTeX field names are case-insensitive.
-        assert "eprint={2301.00001}" in result["bibtex"]
-        assert "archiveprefix={arXiv}" in result["bibtex"]
-        assert "primaryclass={cs.LG}" in result["bibtex"]
-
-    @pytest.mark.asyncio
-    async def test_arxiv_with_journal_ref_is_article(self, monkeypatch):
-        stub_async(
-            monkeypatch,
-            arxiv,
-            "get_paper",
-            make_arxiv_paper(journal_ref="Nature 615 (2023) 1-9"),
-        )
-        result = await paper.get_paper_bibtex("2301.00001")
-        assert result["bibtex"].startswith("@article{")
-
-    @pytest.mark.asyncio
-    async def test_biorxiv_preprint_is_misc_and_published_is_article(self, monkeypatch):
-        base = make_biorxiv_paper(doi="10.1101/x", title="A Preprint", server="bioRxiv")
-
-        stub_async(monkeypatch, biorxiv, "get_paper", base)
-        assert (await paper.get_paper_bibtex("10.1101/x"))["bibtex"].startswith("@misc{")
-
-        stub_async(
-            monkeypatch,
-            biorxiv,
-            "get_paper",
-            {**base, "published_doi": "10.1038/s41586-024-07000-0"},
-        )
-        out = await paper.get_paper_bibtex("10.1101/x")
-        assert out["_source"] == "biorxiv"
-        assert out["bibtex"].startswith("@article{")
-
-    @pytest.mark.asyncio
-    async def test_openalex_type_selects_the_entry(self, monkeypatch):
-        stub_async(
-            monkeypatch,
-            openalex,
-            "get_work",
-            make_openalex_work(
-                title="A Conference Paper",
-                type="conference-paper",
-                authorships=[{"author": {"display_name": "Jane Doe"}}],
+    @pytest.mark.parametrize(
+        ("identifier", "provider", "attr", "payload", "expected_source", "prefix", "substrings"),
+        [
+            (
+                "2301.00001",
+                arxiv,
+                "get_paper",
+                make_arxiv_paper(primary_category="cs.LG"),
+                "arxiv",
+                "@misc{",
+                ("eprint={2301.00001}", "archiveprefix={arXiv}", "primaryclass={cs.LG}"),
             ),
-        )
-        result = await paper.get_paper_bibtex("10.1234/x")
-        assert result["_source"] == "openalex"
-        assert result["bibtex"].startswith("@inproceedings{")
+            (
+                "2301.00001",
+                arxiv,
+                "get_paper",
+                make_arxiv_paper(journal_ref="Nature 615 (2023) 1-9"),
+                "arxiv",
+                "@article{",
+                (),
+            ),
+            (
+                "10.1101/x",
+                biorxiv,
+                "get_paper",
+                make_biorxiv_paper(doi="10.1101/x", title="A Preprint", server="bioRxiv"),
+                "biorxiv",
+                "@misc{",
+                (),
+            ),
+            (
+                "10.1101/x",
+                biorxiv,
+                "get_paper",
+                make_biorxiv_paper(
+                    doi="10.1101/x",
+                    title="A Preprint",
+                    server="bioRxiv",
+                    published_doi="10.1038/s41586-024-07000-0",
+                ),
+                "biorxiv",
+                "@article{",
+                (),
+            ),
+            (
+                "10.1234/x",
+                openalex,
+                "get_work",
+                make_openalex_work(
+                    title="A Conference Paper",
+                    type="conference-paper",
+                    authorships=[{"author": {"display_name": "Jane Doe"}}],
+                ),
+                "openalex",
+                "@inproceedings{",
+                (),
+            ),
+        ],
+        ids=[
+            "arxiv_misc",
+            "arxiv_journal_ref",
+            "biorxiv_preprint",
+            "biorxiv_published",
+            "openalex_conference",
+        ],
+    )
+    async def test_bibtex_dispatch(
+        self, monkeypatch, identifier, provider, attr, payload, expected_source, prefix, substrings
+    ):
+        stub_async(monkeypatch, provider, attr, payload)
+
+        result = await paper.get_paper_bibtex(identifier)
+        assert result["_source"] == expected_source
+        assert result["bibtex"].startswith(prefix)
+        for substr in substrings:
+            assert substr in result["bibtex"]
 
 
 class TestPaperFamilyForceRefreshThreading:
@@ -612,10 +633,12 @@ class TestUntypedPaperFieldGuards:
             make_biorxiv_paper(title="T", published_doi=12345),
         )
 
-        async def _no_openalex(doi, **kwargs):
-            raise AssertionError("non-string published_doi must not trigger OpenAlex lookup")
-
-        monkeypatch.setattr(openalex, "get_work", _no_openalex)
+        stub_async_fail(
+            monkeypatch,
+            openalex,
+            "get_work",
+            "non-string published_doi must not trigger OpenAlex lookup",
+        )
 
         result = await paper.get_paper_metadata("10.1101/2024.01.01.123", follow_published=True)
         assert result["_source"] == "biorxiv"

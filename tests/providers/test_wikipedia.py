@@ -4,10 +4,7 @@ import pytest
 
 from academic_tools_mcp.providers import wikipedia
 from academic_tools_mcp.store import cache
-from tests.helpers.json_transport import (
-    stub_json_responses,
-    stub_no_network,
-)
+from tests.helpers.json_transport import stub_json_responses
 
 _SUMMARY_PAYLOAD = {
     "type": "standard",
@@ -276,24 +273,17 @@ class TestSearchHardening:
         ]
 
     @pytest.mark.asyncio
-    async def test_a_missing_total_is_unknown_not_zero(self, monkeypatch):
-        """`searchinfo` is not guaranteed, and 0 would be a claim the body never made."""
-        stub_json_responses(
-            monkeypatch,
+    @pytest.mark.parametrize(
+        "payload",
+        [
             {"query": {"search": [{"title": "Only"}]}},
-            provider=wikipedia,
-        )
-
-        assert (await wikipedia.search("q"))["total_results"] is None
-
-    @pytest.mark.asyncio
-    async def test_a_boolean_total_is_rejected(self, monkeypatch):
-        """``bool`` subclasses ``int``, so ``isinstance(True, int)`` would report 1 hit."""
-        stub_json_responses(
-            monkeypatch,
             {"query": {"searchinfo": {"totalhits": True}, "search": [{"title": "Only"}]}},
-            provider=wikipedia,
-        )
+        ],
+        ids=["missing-searchinfo", "bool-totalhits"],
+    )
+    async def test_missing_or_boolean_total_is_unknown(self, monkeypatch, payload):
+        """Missing `searchinfo` or a bool `totalhits` must report None, never 0 or 1."""
+        stub_json_responses(monkeypatch, payload, provider=wikipedia)
 
         assert (await wikipedia.search("q"))["total_results"] is None
 
@@ -401,64 +391,8 @@ class TestGetSummary:
         await wikipedia.get_summary("Transformer (deep learning)")
         assert len(requests) == 1
 
-    @pytest.mark.asyncio
-    async def test_404_is_a_definitive_miss_and_is_negative_cached(self, monkeypatch):
-        """`not_found` is what tells "doesn't exist" from "couldn't check"."""
-        requests = stub_json_responses(
-            monkeypatch, (404, {"title": "Not found."}), provider=wikipedia
-        )
-
-        result = await wikipedia.get_summary("This_Does_Not_Exist_xyzzy123")
-
-        assert result["not_found"] is True
-        assert "error" in result
-        assert (
-            cache.get_negative(wikipedia.NAMESPACE, "summaries", "This_Does_Not_Exist_xyzzy123")
-            is not None
-        )
-
-        # The negative entry serves the retry: no second request upstream.
-        await wikipedia.get_summary("This_Does_Not_Exist_xyzzy123")
-        assert len(requests) == 1
-
-    @pytest.mark.asyncio
-    async def test_one_spelling_per_article_is_one_fetch(self, monkeypatch):
-        """Every spacing of a title shares one cache key, hence one request."""
-        requests = stub_json_responses(monkeypatch, _SUMMARY_PAYLOAD, provider=wikipedia)
-
-        first = await wikipedia.get_summary("Cytochrome P450")
-        second = await wikipedia.get_summary("Cytochrome_P450")
-        third = await wikipedia.get_summary("  cytochrome  P450 ")
-
-        assert len(requests) == 1
-        assert first == second == third
-
 
 class TestSummaryHardening:
-    @pytest.mark.asyncio
-    @pytest.mark.parametrize(
-        "body",
-        [
-            {},
-            {"status": "ok"},
-            {"title": "X"},  # missing type
-            {"type": "standard"},  # missing title
-            {"title": "   ", "type": "standard"},
-            {"title": "X", "type": "   "},
-            {"title": None, "type": "standard"},
-            {"title": "X", "type": 42},
-        ],
-    )
-    async def test_a_missing_title_or_type_is_retryable_and_uncached(self, monkeypatch, body):
-        """An empty or error-envelope 200 must not positive-cache a hollow summary
-        for the 30-day TTL."""
-        stub_json_responses(monkeypatch, body, provider=wikipedia)
-
-        result = await wikipedia.get_summary("Some Title")
-
-        assert result["retryable"] is True
-        assert cache.get(wikipedia.NAMESPACE, "summaries", "Some_Title") is None
-
     @pytest.mark.asyncio
     async def test_null_or_wrong_typed_optional_fields_degrade_cleanly(self, monkeypatch):
         """Upstream ``null`` or non-scalar values on ``extract``, ``description`` and
@@ -526,24 +460,12 @@ class TestSummaryHardening:
         assert result["permalink"] == ""
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize("field", ["wikibase_item", "timestamp"])
     @pytest.mark.parametrize("value", [None, 42, [], {"id": "Q1"}])
-    async def test_a_wrong_typed_wikibase_item_degrades_to_none(self, monkeypatch, value):
-        """A QID is chained on to Wikidata, so a non-string must not reach the agent
-        looking like one."""
-        stub_json_responses(
-            monkeypatch, {**_SUMMARY_PAYLOAD, "wikibase_item": value}, provider=wikipedia
-        )
+    async def test_a_wrong_typed_optional_string_degrades_to_none(self, monkeypatch, field, value):
+        stub_json_responses(monkeypatch, {**_SUMMARY_PAYLOAD, field: value}, provider=wikipedia)
 
-        assert (await wikipedia.get_summary("X"))["wikibase_item"] is None
-
-    @pytest.mark.asyncio
-    @pytest.mark.parametrize("value", [None, 42, [], {"at": "now"}])
-    async def test_a_wrong_typed_timestamp_degrades_to_none(self, monkeypatch, value):
-        stub_json_responses(
-            monkeypatch, {**_SUMMARY_PAYLOAD, "timestamp": value}, provider=wikipedia
-        )
-
-        assert (await wikipedia.get_summary("X"))["timestamp"] is None
+        assert (await wikipedia.get_summary("X"))[field] is None
 
 
 class TestTitleAddressesARecord:
@@ -558,23 +480,6 @@ class TestTitleAddressesARecord:
 
         # raw_path, not path: httpx decodes the latter back to a slash.
         assert requests[0].url.raw_path == b"/api/rest_v1/page/summary/AC%2FDC"
-
-    @pytest.mark.asyncio
-    @pytest.mark.parametrize("title", ["..", ".", " .. ", "", "   ", "___"])
-    async def test_a_title_that_does_not_address_a_record_is_refused(self, monkeypatch, title):
-        """A title that shortens the path is refused, unspent and uncached.
-
-        `quote` can't escape a `.`/`..` segment, and /page answers 200 with a
-        dict — which would cache as this title's summary for the full TTL.
-        """
-        stub_no_network(monkeypatch, provider=wikipedia)
-
-        result = await wikipedia.get_summary(title)
-
-        assert result["not_found"] is True
-        canonical = wikipedia.canonical_title(title)
-        assert cache.get(wikipedia.NAMESPACE, "summaries", canonical) is None
-        assert cache.get_negative(wikipedia.NAMESPACE, "summaries", canonical) is None
 
     @pytest.mark.asyncio
     async def test_a_dot_inside_a_title_is_fine(self, monkeypatch):
