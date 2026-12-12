@@ -61,6 +61,7 @@ uv run fastmcp run src/academic_tools_mcp/server.py:mcp
 | [Wikipedia](https://www.wikipedia.org/) | Full-text article search, summaries, Wikidata QIDs | Optional email (for User-Agent) |
 | [Papers with Code](https://paperswithcode.co/) | Code repositories, tasks, methods, benchmark results and leaderboards, Hugging Face links (arXiv papers) | None |
 | [Europe PMC](https://europepmc.org/) | Open-access PubMed Central JATS XML full text for biomedical papers | None |
+| [OpenReview](https://openreview.net/) | Anonymous forum search across API v2 (2024+ venues: ICLR, COLM, TMLR) and v1 (pre-2024 venues) for venue confirmation, forum IDs, and verbatim BibTeX | None |
 
 All API responses are cached locally. Multiple tool calls for the same paper = one API hit. Concurrent calls for the same paper are coalesced into a single fetch (request single-flight), transient failures (5xx, 429, timeouts) get one transparent retry honouring `Retry-After`, and definitive 404s are negative-cached (24h; 1h for arXiv/bioRxiv, whose identifiers go live mid-session) so retry-happy agents don't burn rate budget on guaranteed misses.
 
@@ -96,6 +97,7 @@ An arXiv ID is accepted in every spelling that names the same paper, so one pape
 | Tool | Description |
 |------|-------------|
 | `search_arxiv` | Search arXiv with field prefixes (`ti:`, `au:`, `abs:`, `cat:`), boolean operators and `submittedDate:[… TO …]` ranges; pages with `page`, sorts by relevance, submission or update date. arXiv serves only a query's first 10,000 results, so narrow the query rather than paging past them. |
+| `search_openreview` | Anonymous search of OpenReview forum submissions (ICLR, COLM, TMLR, NeurIPS) with `field` (`all`/`title`/`authors`/`abstract`), explicit `api_version` (`v2` for 2024+ venues, `v1` for pre-2024), client-side DBLP mirror filtering (`include_dblp=False` default), and optional verbatim BibTeX (`include_bibtex=True`). |
 | `search_openalex` | Free-text search and structured filtering across all of OpenAlex (title, abstract, fulltext, plus `year` or `from_year`/`to_year`, `author_id`/ORCID, `is_oa`, `sort`, and `page`). Omit `query` with `author_id` to list an author's works at 1/10th the credit cost. Every hit surfaces `doi`, `openalex_id`, `pmid`, `pmcid`, and `arxiv_id` and warms the `get_paper_metadata` cache so follow-ups are free. Use `autocomplete_openalex` when you know an exact name |
 | `autocomplete_openalex` | Match a name or title prefix to an OpenAlex ID, across works, authors, institutions or sources. Costs no credit budget, so reach for it when you know what something is called. Hits are *not* cached, so chaining one costs a request |
 
@@ -194,6 +196,7 @@ All configuration is via environment variables in `.env`. Nothing is required to
 | `OPENCITATIONS_MAILTO` | No | Your email, appended to the OpenCitations User-Agent. Buys no rate tier either; it leaves an operator reachable. |
 | `ARXIV_MAILTO` | No | Your email, appended to the arXiv User-Agent. A descriptive agent is sent either way — arXiv's edge throttles generic library agents far harder. |
 | `WIKIPEDIA_MAILTO` | No | Your email, appended to the Wikipedia User-Agent. A descriptive agent is sent either way, which is what matters: [Wikimedia](https://www.mediawiki.org/wiki/Wikimedia_APIs/Rate_limits) caps an unidentified client at 10 req/min against 200 with a compliant one. |
+| `OPENREVIEW_MAILTO` | No | Your email, appended to the OpenReview User-Agent on anonymous forum search requests. |
 | `CACHE_DIR` | No | Where the on-disk cache lives (default: `.cache/` beside the project). Set it when running from an installed wheel. |
 | `ACADEMIC_TOOLS_ENV_FILE` | No | Explicit path to the `.env` to load. Authoritative: when set it is the *only* candidate, so a path that isn't there means no `.env` rather than a silent fallback to another file. |
 | `MAX_PDF_BYTES` | No | Cap on a single PDF download (default `200000000` ≈ 200 MB). `none` / `off` / `disabled` / `0` disables; any other unparseable value (including a negative one) falls back to the default. |
@@ -302,6 +305,8 @@ API responses and downloaded files are cached under `.cache/`:
   paperswithcode/tasks/    # Tasks (JSON)
   paperswithcode/datasets/ # Benchmarks (JSON)
   paperswithcode/searches/ # Search result pages (JSON)
+  openreview/searches/     # OpenReview search result pages (JSON)
+  openreview/notes/        # Warmed non-DBLP OpenReview forum notes (JSON)
   <namespace>/downloads/_neg/  # Definitive PDF-download failures (TTL below)
   oa_download/downloads/   # Open-access fetch bookkeeping (the PDF itself is
                            #   filed under the routed provider's namespace)
@@ -330,6 +335,7 @@ Cache keys are SHA-256 hashes of canonical identifiers. Writes are atomic (temp 
 | paperswithcode (papers, evaluations, datasets) | 7d | 24h | Repository stars drift; leaderboards gain rows. |
 | paperswithcode (tasks) | 30d | 24h | The taxonomy is curated and slow-moving. |
 | paperswithcode (searches) | 1d | 24h | Results reorder as papers are ingested. |
+| openreview (searches / warmed notes) | 1d / 7d | 24h | Venues release decisions asynchronously; warmed notes stay reusable. |
 | acl_anthology | 7d | 24h (1h for a paper missing from its collection) | Collection files change only through corrections. |
 
 **arXiv HTML renderings** that don't exist are negative-cached for 1h under an `html` entity, **bioRxiv JATS files** for 1h under `biorxiv`'s `jats` entity, and **Europe PMC JATS files** for 24h under `pmc`'s `jats` entity; the markup itself is not cached, only the markdown made from it.
@@ -404,12 +410,12 @@ server.py            thin entry: imports tools to register @mcp.tool handlers,
   │                    wikipedia.py      Wikipedia search + summary
   │                    paperswithcode.py Papers with Code: code, tasks, leaderboards
   │
-  ├── providers/     nine API clients + shared fetch/parse companions
+  ├── providers/     ten API clients + shared fetch/parse companions
   │                    fetch.py          shared cached JSON / markup / batch helpers
   │                    openalex.py       arxiv.py        biorxiv.py    crossref.py
   │                    openalex_parse.py arxiv_parse.py                crossref_parse.py
   │                    opencitations.py  wikipedia.py    acl.py        paperswithcode.py
-  │                    pmc.py
+  │                    pmc.py            openreview.py   openreview_parse.py
   │
   ├── papers/        PDF / HTML / JATS → markdown → sections
   │                    sections.py  markdown structure + search

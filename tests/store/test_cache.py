@@ -53,6 +53,7 @@ class TestNamespaceVocabulary:
             "oa_download",
             "openalex",
             "opencitations",
+            "openreview",
             "paperswithcode",
             "pmc",
             "wikipedia",

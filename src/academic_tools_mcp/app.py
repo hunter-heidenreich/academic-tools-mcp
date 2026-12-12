@@ -62,7 +62,7 @@ mcp = FastMCP(
     lifespan=_lifespan,
     instructions=(
         "Academic paper research: OpenAlex, arXiv, bioRxiv/medRxiv, Crossref, "
-        "OpenCitations, ACL Anthology, Wikipedia, Papers with Code.\n\n"
+        "OpenCitations, ACL Anthology, OpenReview, Wikipedia, Papers with Code.\n\n"
         "get_paper_metadata / _authors / _abstract / _bibtex take an arXiv ID, "
         "an ACL Anthology ID (P16-1160, 2023.acl-long.1) or URL, any DOI, a "
         "PMID, a PMCID, or an OpenAlex work ID and route to the right provider; each "
@@ -104,7 +104,11 @@ mcp = FastMCP(
         "chain (by doi or openalex_id), except ACL Anthology papers, whose "
         "cache is Anthology-keyed; search_arxiv the field-scoped preprint one; "
         "search_crossref_by_title finds a DOI from a title, and warms the "
-        "reference tools rather than get_paper_metadata. search_authors is the "
+        "reference tools rather than get_paper_metadata. search_openreview "
+        "searches OpenReview forum submissions anonymously for ICLR/COLM/TMLR "
+        "venue confirmation, openreview_id discovery, and verbatim BibTeX "
+        "(include_bibtex=True; use api_version='v1' for pre-2024 venues). "
+        "search_authors is the "
         "way into get_author when you have a person rather than one of their "
         "papers; chain its hits on openalex_id. autocomplete_openalex is the "
         "cheap way from a name to an OpenAlex ID — it is the route into "

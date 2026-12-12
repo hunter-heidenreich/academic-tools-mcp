@@ -30,7 +30,7 @@ def _prepare_provider(monkeypatch: pytest.MonkeyPatch, provider: Any) -> None:
     """Zero pacing gaps and reset single-flight state on ``provider`` when given."""
     if provider is None:
         return
-    for attr in ("_throttle", "_search_gap", "_content_gap"):
+    for attr in ("_throttle", "_search_gap", "_content_gap", "_v1_gap"):
         gate = getattr(provider, attr, None)
         if gate is not None:
             monkeypatch.setattr(gate, "min_gap_seconds", 0.0)

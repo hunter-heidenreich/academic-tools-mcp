@@ -9,6 +9,7 @@ from pydantic import Field
 from .. import corpus, papers
 from ..app import (
     CACHE_SEARCH_NAMESPACE,
+    FORCE_REFRESH,
     PAGE,
     PAPER_ID,
     READ_ONLY_LOCAL_ANNOTATIONS,
@@ -18,8 +19,8 @@ from ..app import (
     page_bounds,
     read_markdown,
 )
-from ..providers import arxiv, crossref, openalex
-from ..util.jsonshape import as_dict, dict_list, non_empty_str, unwrap_first
+from ..providers import arxiv, crossref, openalex, openreview
+from ..util.jsonshape import as_dict, dict_list, non_empty_str, str_list, unwrap_first
 from .formatting import format_openalex_work_triage, institution_names
 
 SEARCH_YEAR_MIN = 1000
@@ -176,6 +177,100 @@ async def search_crossref_by_title(
         )
 
     return _search_envelope(response, results)
+
+
+@mcp.tool(annotations=READ_ONLY_NETWORK_ANNOTATIONS)
+async def search_openreview(
+    query: Annotated[
+        str,
+        Field(
+            description="Paper title, author name, or free-text query for OpenReview "
+            "forum submissions (e.g. ICLR, COLM, TMLR, NeurIPS). Plain text, not a "
+            "field syntax; use `field='title'` to narrow to title matches.",
+            min_length=1,
+        ),
+    ],
+    field: Annotated[
+        openreview.SearchField,
+        Field(
+            description="Which submission field to search: 'all' (default), 'title', "
+            "'authors', or 'abstract'."
+        ),
+    ] = "all",
+    api_version: Annotated[
+        openreview.ApiVersion,
+        Field(
+            description="OpenReview API generation: 'v2' (default, 2024+ venues such as "
+            "ICLR 2024–2026, COLM, TMLR; 20 req/min) or 'v1' (pre-2024 venues such as "
+            "ICLR 2017–2023; 5 req/min)."
+        ),
+    ] = "v2",
+    max_results: Annotated[int, _max_results_field(openreview.MAX_SEARCH_LIMIT)] = 10,
+    page: PAGE = 1,
+    include_dblp: Annotated[
+        bool,
+        Field(
+            description="Include mirrored DBLP.org records. Default False — DBLP mirrors "
+            "often outrank the native conference submission; filtering them client-side "
+            "may leave `result_count` below `max_results`."
+        ),
+    ] = False,
+    include_bibtex: Annotated[
+        bool,
+        Field(
+            description="Include each submission's verbatim `_bibtex` string in the "
+            "result rows. Default False to keep search triage compact."
+        ),
+    ] = False,
+    force_refresh: FORCE_REFRESH = False,
+) -> dict[str, Any]:
+    """Search OpenReview forum submissions for venue confirmation, IDs, and BibTeX (anonymous).
+
+    Returns ``{total_results, result_count, api_version, results}`` where each hit
+    carries ``openreview_id``, ``title``, ``first_author``, ``author_count``,
+    ``venue``, ``venueid``, ``year``, ``url``, ``has_pdf``, and ``is_dblp`` (plus
+    ``bibtex`` when ``include_bibtex=True``). Reviews and comments are excluded
+    upstream. Try ``api_version='v1'`` for pre-2024 venues (e.g. ICLR 2017–2023).
+    """
+    start, _ = page_bounds(page, max_results)
+    response = await openreview.search_notes(
+        query,
+        field=field,
+        api_version=api_version,
+        limit=max_results,
+        offset=start,
+        force_refresh=force_refresh,
+    )
+    if "error" in response:
+        return enrich_error(
+            response,
+            "Retry if OpenReview is temporarily unavailable or rate-limited, narrow "
+            "with field='title', or switch api_version ('v1' for pre-2024 venues).",
+        )
+
+    results: list[dict[str, Any]] = []
+    for note in dict_list(response.get("notes")):
+        is_dblp = bool(note.get("is_dblp"))
+        if is_dblp and not include_dblp:
+            continue
+        authors = str_list(note.get("authors"))
+        row: dict[str, Any] = {
+            "openreview_id": note.get("openreview_id"),
+            "title": note.get("title"),
+            "first_author": authors[0] if authors else None,
+            "author_count": len(authors),
+            "venue": note.get("venue"),
+            "venueid": note.get("venueid"),
+            "year": note.get("year"),
+            "url": note.get("url"),
+            "has_pdf": bool(note.get("has_pdf")),
+            "is_dblp": is_dblp,
+        }
+        if include_bibtex:
+            row["bibtex"] = note.get("bibtex")
+        results.append(row)
+
+    return {**_search_envelope(response, results), "api_version": api_version}
 
 
 @mcp.tool(annotations=READ_ONLY_NETWORK_ANNOTATIONS)
