@@ -305,22 +305,6 @@ async def search_papers(
     }
 
 
-async def _fetch_batch_chunk(
-    chunk: list[str],
-    *,
-    force_refresh: bool = False,
-) -> dict[str, dict[str, Any]]:
-    """Fetch one ``id_list=a,b,c`` chunk, coalesced by single-flight."""
-    return await fetch.coalesce_batch_chunk(
-        single_flight=_single_flight,
-        namespace=NAMESPACE,
-        entity="papers",
-        chunk=chunk,
-        fetch_chunk=lambda c: _fetch_batch_chunk_uncoalesced(c, force_refresh=force_refresh),
-        force_refresh=force_refresh,
-    )
-
-
 async def _fetch_singletons(chunk: list[str], *, force_refresh: bool) -> dict[str, dict[str, Any]]:
     """A failed chunk's ids one at a time, so one bad id fails alone.
 
@@ -434,7 +418,18 @@ async def get_papers_batch(
     # concurrency buys nothing and a gather past the burst cap is refused.
     for start in range(0, len(misses), _BATCH_CHUNK_SIZE):
         chunk = misses[start : start + _BATCH_CHUNK_SIZE]
-        out.update(await _fetch_batch_chunk(chunk, force_refresh=force_refresh))
+        out.update(
+            await fetch.coalesce_batch_chunk(
+                single_flight=_single_flight,
+                namespace=NAMESPACE,
+                entity="papers",
+                chunk=chunk,
+                fetch_chunk=lambda c: _fetch_batch_chunk_uncoalesced(
+                    c, force_refresh=force_refresh
+                ),
+                force_refresh=force_refresh,
+            )
+        )
 
     return {c: out[c] for c in canonicals_in_order}
 

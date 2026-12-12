@@ -22,7 +22,6 @@ from .openalex_parse import (
     _author_path_id,
     _canonical_from_response_doi,
     _extract_batch_pmcid,
-    _extract_batch_pmid,
     _extract_batch_work_id,
     _institution_path_id,
     _meta_count,
@@ -112,7 +111,7 @@ def _warm_work_mappings(work: dict[str, Any], *, doi: str | None = None) -> dict
     mapping = {"doi": canonical_doi_val, "openalex_id": jsonshape.str_or_none(work.get("id"))}
     if (w_key := _extract_batch_work_id(work)) is not None:
         cache.warm(NAMESPACE, "work_ids", w_key, mapping, max_age_seconds=_POSITIVE_TTL_SECONDS)
-    if (pmid_key := _extract_batch_pmid(work)) is not None:
+    if (pmid_key := work_pmid(work)) is not None:
         cache.warm(NAMESPACE, "pmids", pmid_key, mapping, max_age_seconds=_POSITIVE_TTL_SECONDS)
     if (pmcid_key := _extract_batch_pmcid(work)) is not None:
         cache.warm(NAMESPACE, "pmcids", pmcid_key, mapping, max_age_seconds=_POSITIVE_TTL_SECONDS)
@@ -159,7 +158,7 @@ _PMID_SPEC = _IdSpec(
     normalize=normalize_pmid,
     canonicalize=normalize_pmid,
     shape_re=_PMID_RE,
-    extract_key=_extract_batch_pmid,
+    extract_key=work_pmid,
 )
 _PMCID_SPEC = _IdSpec(
     entity="pmcids",
@@ -341,29 +340,24 @@ async def get_work(doi: str, *, force_refresh: bool = False) -> dict[str, Any]:
         url = f"{OPENALEX_BASE_URL}/works/doi:{quote(bare, safe='/')}"
         not_found_error = f"No work found for DOI: {doi}"
 
-    result = await _fetch_singleton(
-        entity="works",
-        url=url,
-        bare=bare,
-        canonical=canonical,
-        not_found_error=not_found_error,
-        sf_key=("work", canonical),
-        force_refresh=force_refresh,
-        on_stored=_warm_work_mappings,
-    )
+    async def _fetch_work(url: str, bare_id: str, key: str) -> dict[str, Any]:
+        return await _fetch_singleton(
+            entity="works",
+            url=url,
+            bare=bare_id,
+            canonical=key,
+            not_found_error=not_found_error,
+            sf_key=("work", key),
+            force_refresh=force_refresh,
+            on_stored=_warm_work_mappings,
+        )
+
+    result = await _fetch_work(url, bare, canonical)
     if not is_work_id(doi) and result.get("not_found") is True:
         alt = _chemrxiv_alternate_doi(canonical)
         if alt is not None:
-            alt_url = f"{OPENALEX_BASE_URL}/works/doi:{quote(alt, safe='/')}"
-            alt_result = await _fetch_singleton(
-                entity="works",
-                url=alt_url,
-                bare=alt,
-                canonical=alt,
-                not_found_error=not_found_error,
-                sf_key=("work", alt),
-                force_refresh=force_refresh,
-                on_stored=_warm_work_mappings,
+            alt_result = await _fetch_work(
+                f"{OPENALEX_BASE_URL}/works/doi:{quote(alt, safe='/')}", alt, alt
             )
             if "error" not in alt_result:
                 return alt_result
@@ -636,35 +630,6 @@ async def _fetch_filter_chunk_uncoalesced(
     return out
 
 
-async def _fetch_filter_chunk(
-    chunk: list[str],
-    *,
-    entity: str,
-    filter_key: str,
-    not_found_label: str,
-    store_work_item: Callable[[dict[str, Any], set[str]], tuple[str, dict[str, Any]] | None],
-    force_refresh: bool = False,
-) -> dict[str, dict[str, Any]]:
-    """Fetch one ``/works?filter=<filter_key>:a|b|c`` chunk, coalesced by single-flight.
-
-    Entries are not deep-copied; callers that mutate a record must copy it first.
-    """
-    return await fetch.coalesce_batch_chunk(
-        single_flight=_single_flight,
-        namespace=NAMESPACE,
-        entity=entity,
-        chunk=chunk,
-        fetch_chunk=lambda c: _fetch_filter_chunk_uncoalesced(
-            c,
-            entity=entity,
-            filter_key=filter_key,
-            not_found_label=not_found_label,
-            store_work_item=store_work_item,
-        ),
-        force_refresh=force_refresh,
-    )
-
-
 def _store_doi_work(work: dict[str, Any], chunk_set: set[str]) -> tuple[str, dict[str, Any]] | None:
     """Cache and warm one batch-fetched work keyed by DOI."""
     work_canonical = _canonical_from_response_doi(work.get("doi"))
@@ -720,12 +685,18 @@ async def _run_filter_batch(
     results = await asyncio.gather(
         *fallback_coros,
         *(
-            _fetch_filter_chunk(
-                chunk,
+            fetch.coalesce_batch_chunk(
+                single_flight=_single_flight,
+                namespace=NAMESPACE,
                 entity=entity,
-                filter_key=filter_key,
-                not_found_label=not_found_label,
-                store_work_item=store_work_item,
+                chunk=chunk,
+                fetch_chunk=lambda c: _fetch_filter_chunk_uncoalesced(
+                    c,
+                    entity=entity,
+                    filter_key=filter_key,
+                    not_found_label=not_found_label,
+                    store_work_item=store_work_item,
+                ),
                 force_refresh=force_refresh,
             )
             for chunk in chunks
