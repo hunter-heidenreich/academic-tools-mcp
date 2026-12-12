@@ -18,7 +18,7 @@ from ..net.throttle import SubGap, Throttle
 from ..store import singleflight
 from ..util import textnorm, useragent
 from ..util.jsonshape import (
-    as_bool as _bool,
+    as_bool,
     as_dict as _dict,
     as_int as _int,
     dict_list as _dicts,
@@ -177,7 +177,7 @@ def _paper_of(data: Any) -> dict[str, Any] | None:
         "conference": _str(data.get("conference_name")) or _str(data.get("proceeding")),
         "conference_url": _str(data.get("conference_url_abs")),
         "conference_award": _str(data.get("conference_award")),
-        "has_official_implementation": _bool(data.get("has_official_implementation")),
+        "has_official_implementation": as_bool(data.get("has_official_implementation")),
         "repository_count": _int(data.get("code_repository_count")),
         "repositories": [
             repo for raw in _dicts(data.get("repositories")) if (repo := _repository(raw))
@@ -252,8 +252,8 @@ def _evaluation(raw: dict[str, Any]) -> dict[str, Any]:
         "best_metric": _str(raw.get("best_metric")),
         "rank": _int(raw.get("best_rank")),
         "num_parameters": _int(raw.get("num_parameters")),
-        "is_open": _bool(raw.get("is_open")),
-        "uses_additional_data": _bool(raw.get("uses_additional_data")),
+        "is_open": as_bool(raw.get("is_open")),
+        "uses_additional_data": as_bool(raw.get("uses_additional_data")),
         "harness": _str(raw.get("harness")),
         "evaluated_on": _str(raw.get("evaluated_on")),
         "paper_title": _str(raw.get("paper_title")),
@@ -350,7 +350,7 @@ def _summary_hit(raw: dict[str, Any]) -> dict[str, Any] | None:
         "first_author": authors[0] if authors else None,
         "author_count": len(authors),
         "published": _str(raw.get("published")),
-        "has_official_implementation": _bool(raw.get("has_official_implementation")),
+        "has_official_implementation": as_bool(raw.get("has_official_implementation")),
         "repository_count": _int(raw.get("code_repository_count")),
     }
 

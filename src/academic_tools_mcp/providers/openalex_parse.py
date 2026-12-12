@@ -7,7 +7,7 @@ from urllib.parse import quote
 
 from ..net import http
 from ..util import doinorm, orcidnorm
-from ..util.jsonshape import as_dict, non_empty_str, non_neg_int as _non_neg_int
+from ..util.jsonshape import as_dict, non_empty_str, non_neg_int
 
 canonical_doi = doinorm.canonical
 
@@ -243,7 +243,7 @@ def _canonical_from_response_doi(work_doi: Any) -> str | None:
 
 def _meta_count(data: dict[str, Any]) -> int | None:
     """The non-negative integer ``meta.count`` from a list response, or ``None``."""
-    return _non_neg_int(as_dict(data.get("meta")).get("count"))
+    return non_neg_int(as_dict(data.get("meta")).get("count"))
 
 
 def _extract_id(raw: Any, normalize: Callable[[str], str], pattern: re.Pattern[str]) -> str | None:
@@ -284,7 +284,7 @@ def reconstruct_abstract(inverted_index: Any) -> str:
         if not isinstance(word, str) or not isinstance(positions, list):
             continue
         word_positions.extend(
-            (idx, word) for pos in positions if (idx := _non_neg_int(pos)) is not None
+            (idx, word) for pos in positions if (idx := non_neg_int(pos)) is not None
         )
     word_positions.sort()
     return " ".join(word for _, word in word_positions)

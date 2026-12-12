@@ -49,7 +49,6 @@ _AUTHORS_RE = re.compile(
     r'(?:<span\s+class="paper-authors"[^>]*>|<i>)(.*?)(?:</span>|</i>)',
     re.IGNORECASE | re.DOTALL,
 )
-norm_match_text = textnorm.fold_alnum
 
 
 def extract_neurips_id(identifier: str) -> str | None:

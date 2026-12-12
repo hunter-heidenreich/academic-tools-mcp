@@ -31,31 +31,18 @@ class _Route(NamedTuple):
     namespace: str
     source: MetadataSource
     canonical_key: Callable[[str], str]
-    pdf_path: Callable[[str], Path]
 
 
 # Ordered: an arXiv id is not a DOI, an ACL DOI is, so the generic fallback comes last.
 _ROUTES = (
-    _Route(arxiv.is_arxiv_id, arxiv.NAMESPACE, "arxiv", arxiv.canonical_arxiv_id, arxiv.pdf_path),
-    _Route(acl.is_anthology_id, acl.NAMESPACE, "acl_anthology", acl.canonical_key, acl.pdf_path),
+    _Route(arxiv.is_arxiv_id, arxiv.NAMESPACE, "arxiv", arxiv.canonical_arxiv_id),
+    _Route(acl.is_anthology_id, acl.NAMESPACE, "acl_anthology", acl.canonical_key),
+    _Route(biorxiv.is_biorxiv_doi, biorxiv.NAMESPACE, "biorxiv", biorxiv.canonical_key),
     _Route(
-        biorxiv.is_biorxiv_doi,
-        biorxiv.NAMESPACE,
-        "biorxiv",
-        biorxiv.canonical_key,
-        biorxiv.pdf_path,
+        openreview.is_openreview_id, openreview.NAMESPACE, "openreview", openreview.canonical_key
     ),
-    _Route(
-        openreview.is_openreview_id,
-        openreview.NAMESPACE,
-        "openreview",
-        openreview.canonical_key,
-        openreview.pdf_path,
-    ),
-    _Route(pmlr.is_pmlr_id, pmlr.NAMESPACE, "pmlr", pmlr.canonical_key, pmlr.pdf_path),
-    _Route(
-        neurips.is_neurips_id, neurips.NAMESPACE, "neurips", neurips.canonical_key, neurips.pdf_path
-    ),
+    _Route(pmlr.is_pmlr_id, pmlr.NAMESPACE, "pmlr", pmlr.canonical_key),
+    _Route(neurips.is_neurips_id, neurips.NAMESPACE, "neurips", neurips.canonical_key),
 )
 
 
@@ -69,7 +56,7 @@ def resolve_target(identifier: str) -> Target:
             return Target(
                 namespace=route.namespace,
                 canonical=canonical,
-                pdf_path=route.pdf_path(canonical),
+                pdf_path=stems.pdf_path(route.namespace, canonical),
             )
 
     canonical = doinorm.canonical(normalized)

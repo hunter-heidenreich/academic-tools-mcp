@@ -54,9 +54,6 @@ VENUE_ALIASES: dict[str, str] = {
 }
 
 
-norm_match_text = textnorm.fold_alnum
-
-
 def normalize_volume(volume: str) -> str | None:
     """Normalize ``'235'`` or ``'v235'`` to ``'v235'``, or ``None`` if invalid."""
     match = _VOL_RE.match(volume.strip())

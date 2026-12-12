@@ -28,7 +28,7 @@ NAMESPACE = "acl_anthology"
 LABEL = "ACL Anthology"
 
 # Both are transient, not "not found".
-_PARSE_ERRORS = fetch.XML_PARSE_ERRORS
+# Matches the XML parse errors raised by defusedxml / ElementTree.
 
 
 def _parse_error_dict() -> dict[str, Any]:
@@ -306,7 +306,7 @@ async def _fetch_collection(collection_id: str, *, force_refresh: bool) -> dict[
                 return err
             response.raise_for_status()
             records = await asyncio.to_thread(_parse_and_store, response.content, collection_id)
-        except _PARSE_ERRORS:
+        except fetch.XML_PARSE_ERRORS:
             return _parse_error_dict()
         except http.HTTPX_ERRORS as e:
             return http.error_dict(LABEL, e)
