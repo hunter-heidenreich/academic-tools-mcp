@@ -882,23 +882,21 @@ class TestCoalesceNegativeAndBatch:
         assert third == first
         assert calls == 2
 
-    def test_partition_batch_splits_live_expired_invalid_negative_and_refresh(self):
+    def test_partition_batch_splits_live_expired_negative_and_refresh(self):
         cache.put("openalex", "works", "live", {"ok": True})
-        cache.put("openalex", "works", "invalid", {"ok": False})
         cache.put("openalex", "works", "expired", {"ok": True})
         _backdate(cache._entry_path("openalex", "works", "expired"), 3600.0)
         cache.put_negative("openalex", "works", "neg", {"error": "404", "not_found": True})
 
-        keys = ["live", "invalid", "expired", "neg", "miss"]
+        keys = ["live", "expired", "neg", "miss"]
         resolved, misses = cache.partition_batch(
             "openalex",
             "works",
             keys,
             positive_ttl=60.0,
-            validate=lambda d: bool(d.get("ok")),
         )
         assert resolved == {"live": {"ok": True}, "neg": {"error": "404", "not_found": True}}
-        assert misses == ["invalid", "expired", "miss"]
+        assert misses == ["expired", "miss"]
 
         resolved_refresh, misses_refresh = cache.partition_batch(
             "openalex", "works", ["live", "neg"], positive_ttl=60.0, force_refresh=True

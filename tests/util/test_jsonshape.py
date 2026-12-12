@@ -98,6 +98,15 @@ class TestJsonShape:
         assert jsonshape.unwrap_first([]) is None
         assert jsonshape.unwrap_first("scalar") == "scalar"
 
+    def test_pick_and_omit(self) -> None:
+        data = {"a": 1, "b": None, "c": 3}
+        assert jsonshape.pick(data, ("a", "b", "missing")) == {"a": 1, "b": None}
+        assert jsonshape.pick(data, ("a", "missing"), include_missing=True) == {
+            "a": 1,
+            "missing": None,
+        }
+        assert jsonshape.omit(data, frozenset({"b", "missing"})) == {"a": 1, "c": 3}
+
     @given(json_values)
     def test_guards_never_raise_on_arbitrary_json(self, value: Any) -> None:
         d = jsonshape.as_dict(value)

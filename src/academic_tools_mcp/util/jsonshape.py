@@ -8,6 +8,7 @@ nested read goes through these guards so a malformed record degrades to ``None``
 past the provider's ``{error, retryable}`` boundary.
 """
 
+from collections.abc import Container, Iterable, Mapping
 from typing import Any
 
 
@@ -103,3 +104,23 @@ def unwrap_first(value: Any) -> Any:
     if isinstance(value, list):
         return value[0] if value else None
     return value
+
+
+def pick(
+    data: Mapping[str, Any],
+    keys: Iterable[str],
+    *,
+    include_missing: bool = False,
+) -> dict[str, Any]:
+    """Return a dict containing only ``keys`` from ``data``.
+
+    When ``include_missing`` is True, absent keys are included with value ``None``.
+    """
+    if include_missing:
+        return {k: data.get(k) for k in keys}
+    return {k: data[k] for k in keys if k in data}
+
+
+def omit(data: Mapping[str, Any], keys: Container[str]) -> dict[str, Any]:
+    """Return a shallow copy of ``data`` without any key in ``keys``."""
+    return {k: v for k, v in data.items() if k not in keys}
