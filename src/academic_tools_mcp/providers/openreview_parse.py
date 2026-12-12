@@ -12,9 +12,10 @@ from __future__ import annotations
 import re
 from datetime import UTC, datetime
 from typing import Any
-from urllib.parse import parse_qs, urlsplit
+from urllib.parse import parse_qs
 
 from ..util.jsonshape import as_dict, as_int, non_empty_str, str_list
+from . import proceedings
 
 FORUM_URL = "https://openreview.net/forum?id={}"
 
@@ -47,9 +48,8 @@ def extract_openreview_id(identifier: str) -> str | None:
 
     if "openreview.net" not in text.lower():
         return None
-    url = text if "://" in text else f"https://{text}"
-    parts = urlsplit(url)
-    if (parts.hostname or "").lower() not in _OPENREVIEW_HOSTS:
+    parts = proceedings.parse_host_url(text, _OPENREVIEW_HOSTS)
+    if parts is None:
         return None
     if parts.path.rstrip("/") not in _OPENREVIEW_PATHS:
         return None

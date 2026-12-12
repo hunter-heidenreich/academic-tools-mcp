@@ -327,7 +327,8 @@ def _chemrxiv_alternate_doi(canonical: str) -> str | None:
 
 async def get_work(doi: str, *, force_refresh: bool = False) -> dict[str, Any]:
     """Fetch a work by DOI or OpenAlex work ID, using cache when available."""
-    if is_work_id(doi):
+    work_id = is_work_id(doi)
+    if work_id:
         canonical = canonical_work_id(doi)
         bare = canonical
         url = f"{OPENALEX_BASE_URL}/works/{quote(canonical, safe='')}"
@@ -353,7 +354,7 @@ async def get_work(doi: str, *, force_refresh: bool = False) -> dict[str, Any]:
         )
 
     result = await _fetch_work(url, bare, canonical)
-    if not is_work_id(doi) and result.get("not_found") is True:
+    if not work_id and result.get("not_found") is True:
         alt = _chemrxiv_alternate_doi(canonical)
         if alt is not None:
             alt_result = await _fetch_work(
@@ -588,14 +589,10 @@ async def _fetch_filter_chunk_uncoalesced(
         # object across the chunk, so a caller mutating its error corrupts all of them.
         return {c: dict(err) for c in chunk}
 
-    if not isinstance(data, dict):
-        return {c: http.parse_error_dict(LABEL) for c in chunk}
-
     # No ``or []`` ahead of the guard: it turns a falsy wrong shape — and a body with no
     # ``results`` at all — into an empty page, which the accounting below then reads as
     # every key in the chunk being definitively absent.
-    results = data.get("results")
-    if not isinstance(results, list):
+    if not isinstance(data, dict) or not isinstance(results := data.get("results"), list):
         return {c: http.parse_error_dict(LABEL) for c in chunk}
 
     chunk_set = set(chunk)

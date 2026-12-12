@@ -11,9 +11,9 @@ from __future__ import annotations
 
 import asyncio
 import time
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from pathlib import Path
-from typing import Any, Literal, NamedTuple
+from typing import Any, Literal, NamedTuple, TypeVar
 
 import httpx
 
@@ -25,44 +25,20 @@ from ..util import config, useragent
 from ..util.jsonshape import as_int, non_empty_str
 from . import fetch
 from .openreview_parse import (
-    FORUM_URL,
-    canonical_key,
-    extract_openreview_id,
-    extract_year,
-    is_dblp_note,
-    is_openreview_id,
-    parse_forum_reviews,
-    parse_note,
-    parse_search_response,
-    unwrap_field,
+    FORUM_URL as FORUM_URL,
+    canonical_key as canonical_key,
+    extract_openreview_id as extract_openreview_id,
+    extract_year as extract_year,
+    is_dblp_note as is_dblp_note,
+    is_openreview_id as is_openreview_id,
+    parse_forum_reviews as parse_forum_reviews,
+    parse_note as parse_note,
+    parse_search_response as parse_search_response,
+    unwrap_field as unwrap_field,
 )
 
-__all__ = [
-    "FORUM_URL",
-    "LABEL",
-    "MAX_SEARCH_LIMIT",
-    "NAMESPACE",
-    "ApiVersion",
-    "SearchField",
-    "canonical_key",
-    "credentials_configured",
-    "download_pdf",
-    "extract_openreview_id",
-    "extract_year",
-    "get_forum_reviews",
-    "get_note",
-    "is_dblp_note",
-    "is_openreview_id",
-    "parse_forum_reviews",
-    "parse_note",
-    "parse_search_response",
-    "pdf_path",
-    "reset_auth",
-    "search_notes",
-    "unwrap_field",
-]
-
 NAMESPACE = "openreview"
+_T = TypeVar("_T")
 LABEL = "OpenReview"
 
 _V2_BASE_URL = "https://api2.openreview.net"
@@ -169,10 +145,6 @@ async def _stream_pdf_from(
 
     Returns ``(result, is_404)``.
     """
-    token, err = await _get_token(api_version)
-    if err is not None or token is None:
-        return err or _missing_credentials_error(), False
-
     url = f"{_base_url(api_version)}/pdf?id={canonical}"
     not_found_msg = f"PDF not found on {LABEL} for: {canonical}"
 
@@ -190,16 +162,15 @@ async def _stream_pdf_from(
             headers={"Authorization": f"Bearer {bearer}"},
         )
 
-    result = await _attempt(token)
-    if "error" in result and f"{LABEL} HTTP 401:" in str(result["error"]):
-        _tokens.pop(api_version, None)
-        new_token, relogin_err = await _get_token(api_version, force_refresh=True)
-        if relogin_err is not None or new_token is None:
-            return relogin_err or _missing_credentials_error(), False
-        result = await _attempt(new_token)
+    result, err = await _with_bearer_retry(
+        api_version,
+        _attempt,
+        lambda res: "error" in res and f"{LABEL} HTTP 401:" in str(res["error"]),
+    )
+    if err is not None or result is None:
+        return err or _missing_credentials_error(), False
 
-    is_404 = result.get("error") == not_found_msg
-    return result, is_404
+    return result, result.get("error") == not_found_msg
 
 
 async def download_pdf(identifier: str, *, force_refresh: bool = False) -> dict[str, Any]:
@@ -295,21 +266,42 @@ async def _login(api_version: ApiVersion) -> tuple[str | None, dict[str, Any] | 
     return token, None
 
 
+def _valid_token(api_version: ApiVersion) -> str | None:
+    entry = _tokens.get(api_version)
+    return entry.token if entry is not None and time.monotonic() < entry.expires_at else None
+
+
 async def _get_token(
     api_version: ApiVersion, *, force_refresh: bool = False
 ) -> tuple[str | None, dict[str, Any] | None]:
     """Return a valid bearer token for *api_version*, logging in under a per-version lock."""
-    now = time.monotonic()
-    entry = _tokens.get(api_version)
-    if not force_refresh and entry is not None and now < entry.expires_at:
-        return entry.token, None
+    if not force_refresh and (token := _valid_token(api_version)) is not None:
+        return token, None
 
     async with _auth_locks.setdefault(api_version, asyncio.Lock()):
-        now = time.monotonic()
-        entry = _tokens.get(api_version)
-        if not force_refresh and entry is not None and now < entry.expires_at:
-            return entry.token, None
+        if not force_refresh and (token := _valid_token(api_version)) is not None:
+            return token, None
         return await _login(api_version)
+
+
+async def _with_bearer_retry(
+    api_version: ApiVersion,
+    attempt: Callable[[str], Awaitable[_T]],
+    is_unauthorized: Callable[[_T], bool],
+) -> tuple[_T, None] | tuple[None, dict[str, Any]]:
+    """Run ``attempt(bearer)`` with a cached token and transparently re-login once on 401."""
+    token, err = await _get_token(api_version)
+    if err is not None or token is None:
+        return None, err or _missing_credentials_error()
+
+    result = await attempt(token)
+    if is_unauthorized(result):
+        _tokens.pop(api_version, None)
+        new_token, relogin_err = await _get_token(api_version, force_refresh=True)
+        if relogin_err is not None or new_token is None:
+            return None, relogin_err or _missing_credentials_error()
+        result = await attempt(new_token)
+    return result, None
 
 
 async def _authenticated_get(
@@ -319,26 +311,19 @@ async def _authenticated_get(
     params: dict[str, str | int],
 ) -> tuple[httpx.Response | None, dict[str, Any] | None]:
     """Send an authenticated GET, transparently re-logging in once on HTTP 401."""
-    token, err = await _get_token(api_version)
-    if err is not None or token is None:
-        return None, err or _missing_credentials_error()
-
     url = f"{_base_url(api_version)}{path}"
     getter = _throttled_get if api_version == "v2" else _throttled_v1_get
 
     try:
-        response = await getter(url, params=params, headers={"Authorization": f"Bearer {token}"})
-        if response.status_code == 401:
-            _tokens.pop(api_version, None)
-            new_token, relogin_err = await _get_token(api_version, force_refresh=True)
-            if relogin_err is not None or new_token is None:
-                return None, relogin_err or _missing_credentials_error()
-            response = await getter(
-                url, params=params, headers={"Authorization": f"Bearer {new_token}"}
-            )
+        return await _with_bearer_retry(
+            api_version,
+            lambda bearer: getter(
+                url, params=params, headers={"Authorization": f"Bearer {bearer}"}
+            ),
+            lambda response: response.status_code == 401,
+        )
     except http.HTTPX_ERRORS as exc:
         return None, http.error_dict(LABEL, exc)
-    return response, None
 
 
 async def _fetch_notes_v(
@@ -391,7 +376,6 @@ async def _get_authenticated_entity(
     parse: Callable[[Any, str], tuple[dict[str, Any] | None, dict[str, Any] | None]],
     not_found_label: str,
     force_refresh: bool = False,
-    sf_key: Any = None,
 ) -> dict[str, Any]:
     canonical = extract_openreview_id(identifier)
     if canonical is None:
@@ -422,7 +406,7 @@ async def _get_authenticated_entity(
         fetch_record=_fetch_record,
         not_found_error=f"{LABEL}: {not_found_label} not found: {canonical}",
         force_refresh=force_refresh,
-        sf_key=sf_key,
+        sf_key=(entity, canonical),
     )
 
 
@@ -452,7 +436,6 @@ async def get_forum_reviews(identifier: str, *, force_refresh: bool = False) -> 
     Caches for 7 days under ``.cache/openreview/reviews/``; dual misses are
     negative-cached for 24h while credential and transient errors stay uncached.
     """
-    canonical = extract_openreview_id(identifier)
     return await _get_authenticated_entity(
         identifier,
         entity="reviews",
@@ -461,7 +444,6 @@ async def get_forum_reviews(identifier: str, *, force_refresh: bool = False) -> 
         parse=_parse_forum_reviews_payload,
         not_found_label="forum",
         force_refresh=force_refresh,
-        sf_key=("reviews", canonical) if canonical is not None else None,
     )
 
 

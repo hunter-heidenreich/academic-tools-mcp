@@ -16,33 +16,17 @@ from ..store import singleflight
 from ..util import useragent
 from . import fetch, proceedings
 from .neurips_parse import (
-    ABSTRACT_URL_TEMPLATES,
-    BASE_URL,
-    BIBTEX_URL,
-    DEFAULT_PDF_URL,
-    YEAR_INDEX_URL,
-    canonical_key,
-    extract_neurips_id,
-    is_neurips_id,
-    parse_paper_page,
-    parse_year_index,
+    ABSTRACT_URL_TEMPLATES as ABSTRACT_URL_TEMPLATES,
+    BASE_URL as BASE_URL,
+    BIBTEX_URL as BIBTEX_URL,
+    DEFAULT_PDF_URL as DEFAULT_PDF_URL,
+    YEAR_INDEX_URL as YEAR_INDEX_URL,
+    canonical_key as canonical_key,
+    extract_neurips_id as extract_neurips_id,
+    is_neurips_id as is_neurips_id,
+    parse_paper_page as parse_paper_page,
+    parse_year_index as parse_year_index,
 )
-
-__all__ = [
-    "BASE_URL",
-    "LABEL",
-    "MAX_SEARCH_RESULTS",
-    "MIN_YEAR",
-    "NAMESPACE",
-    "canonical_key",
-    "download_pdf",
-    "extract_neurips_id",
-    "get_paper",
-    "is_neurips_id",
-    "parse_paper_page",
-    "parse_year_index",
-    "search_papers",
-]
 
 NAMESPACE = "neurips"
 LABEL = "NeurIPS"
@@ -166,17 +150,17 @@ async def search_papers(
     force_refresh: bool = False,
 ) -> dict[str, Any]:
     """Search papers in a NeurIPS proceedings year index (cached 30 days)."""
-    clamped_limit = max(1, min(limit, MAX_SEARCH_RESULTS))
     year_data = await _get_year_papers(year, force_refresh=force_refresh)
     if "error" in year_data:
         return year_data
 
-    matches = proceedings.filter_papers_by_query(year_data.get("papers", []), query)
-    return {
-        "year": year,
-        "total_results": len(matches),
-        "papers": matches[:clamped_limit],
-    }
+    return proceedings.slice_query_matches(
+        year_data.get("papers", []),
+        query,
+        limit=limit,
+        max_results=MAX_SEARCH_RESULTS,
+        year=year,
+    )
 
 
 async def download_pdf(identifier: str, *, force_refresh: bool = False) -> dict[str, Any]:

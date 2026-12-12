@@ -5,7 +5,6 @@ from __future__ import annotations
 import html
 import re
 from typing import Any
-from urllib.parse import urlsplit
 
 from ..util import textnorm
 from . import proceedings
@@ -71,9 +70,8 @@ def extract_pmlr_id(identifier: str) -> str | None:
 
     if "proceedings.mlr.press" not in text.lower():
         return None
-    url = text if "://" in text else f"https://{text}"
-    parts = urlsplit(url)
-    if (parts.hostname or "").lower() not in _PMLR_HOSTS:
+    parts = proceedings.parse_host_url(text, _PMLR_HOSTS)
+    if parts is None:
         return None
     if match := _URL_PATH_RE.match(parts.path):
         slug = match.group(2).lower().removesuffix(".html")
@@ -112,11 +110,7 @@ def parse_paper_page(page_html: str, canonical: str) -> dict[str, Any] | None:
         year = int(ym.group(1))
 
     pages = proceedings.page_range(metas)
-
-    abstract: str | None = None
-    if ab_match := _ABSTRACT_RE.search(page_html):
-        cleaned = textnorm.strip_markup(ab_match.group(1))
-        abstract = cleaned or None
+    abstract = proceedings.extract_stripped(_ABSTRACT_RE, page_html)
 
     bibtex: str | None = None
     if bib_match := _BIBTEX_RE.search(page_html):
@@ -160,10 +154,7 @@ def parse_volume_papers(page_html: str) -> list[dict[str, Any]]:
             continue
         pmlr_id = id_match.group(1).lower()
         title = textnorm.strip_markup(title_match.group(1))
-        authors: list[str] = []
-        if auth_match := _AUTHORS_SPAN_RE.search(block):
-            raw_authors = textnorm.strip_markup(auth_match.group(1))
-            authors = [a.strip() for a in raw_authors.split(",") if a.strip()]
+        authors = proceedings.extract_comma_authors(_AUTHORS_SPAN_RE, block)
         pdf_match = _PDF_HREF_RE.search(block)
         entries.append(
             {

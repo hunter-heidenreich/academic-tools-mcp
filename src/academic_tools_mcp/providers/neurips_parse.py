@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import re
 from typing import Any
-from urllib.parse import urlsplit
 
 from ..util import textnorm
 from . import proceedings
@@ -62,9 +61,8 @@ def extract_neurips_id(identifier: str) -> str | None:
     low = text.lower()
     if "neurips.cc" not in low and "nips.cc" not in low:
         return None
-    url = text if "://" in text else f"https://{text}"
-    parts = urlsplit(url)
-    if (parts.hostname or "").lower() not in _NEURIPS_HOSTS:
+    parts = proceedings.parse_host_url(text, _NEURIPS_HOSTS)
+    if parts is None:
         return None
     if match := _URL_PATH_RE.match(parts.path):
         return f"{match.group(1)}/{match.group(2).lower()}"
@@ -98,11 +96,7 @@ def parse_paper_page(
     year_str, paper_hash = canonical.split("/", 1)
     authors = [textnorm.flip_author_name(a) for a in metas.get("citation_author", [])]
     pages = proceedings.page_range(metas)
-
-    abstract: str | None = None
-    if ab_match := _ABSTRACT_RE.search(page_html):
-        cleaned = textnorm.strip_markup(ab_match.group(1))
-        abstract = cleaned or None
+    abstract = proceedings.extract_stripped(_ABSTRACT_RE, page_html)
 
     pdf_url = proceedings.first_meta(metas, "citation_pdf_url") or DEFAULT_PDF_URL.format(
         year=year_str, hash=paper_hash
@@ -143,13 +137,7 @@ def parse_year_index(page_html: str) -> list[dict[str, Any]]:
             continue
         seen.add(neurips_id)
         title = textnorm.strip_markup(raw_title)
-        authors: list[str] = []
-        if auth_match := _AUTHORS_RE.search(block):
-            authors = [
-                a.strip()
-                for a in textnorm.strip_markup(auth_match.group(1)).split(",")
-                if a.strip()
-            ]
+        authors = proceedings.extract_comma_authors(_AUTHORS_RE, block)
         entries.append(
             {
                 "neurips_id": neurips_id,
