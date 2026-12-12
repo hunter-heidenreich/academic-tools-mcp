@@ -11,7 +11,13 @@ import pytest
 from academic_tools_mcp.net import http, stats
 from academic_tools_mcp.providers import openreview
 from academic_tools_mcp.store import cache
-from tests.helpers.json_transport import BAD_JSON, Resp, stub_json_responses, stub_transport
+from tests.helpers.json_transport import (
+    BAD_JSON,
+    Resp,
+    stub_json_responses,
+    stub_no_network,
+    stub_transport,
+)
 
 
 def _v2_note(
@@ -339,46 +345,26 @@ def _set_creds(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 def _json_resp(status: int, body: object) -> httpx.Response:
-    return httpx.Response(
-        status,
-        headers={"content-type": "application/json"},
-        content=json.dumps(body).encode(),
-    )
+    return httpx.Response(status, json=body)
 
 
 class TestGetNoteAndAuth:
     @pytest.mark.asyncio
     async def test_invalid_identifier_refused_without_network(self, monkeypatch):
-        called = 0
-
-        def _fail(request: httpx.Request) -> httpx.Response:
-            nonlocal called
-            called += 1
-            raise AssertionError("should not hit network")
-
-        stub_transport(monkeypatch, _fail, provider=openreview)
+        stub_no_network(monkeypatch, provider=openreview)
         result = await openreview.get_note("bare-not-openreview")
         assert result["not_found"] is True
-        assert called == 0
 
     @pytest.mark.asyncio
     async def test_missing_credentials_returns_non_retryable_error_without_network(
         self, monkeypatch
     ):
-        called = 0
-
-        def _fail(request: httpx.Request) -> httpx.Response:
-            nonlocal called
-            called += 1
-            raise AssertionError("should not hit network")
-
-        stub_transport(monkeypatch, _fail, provider=openreview)
+        stub_no_network(monkeypatch, provider=openreview)
         result = await openreview.get_note("openreview:sGpCzsfd1K")
         assert "error" in result
         assert result["retryable"] is False
         assert "not_found" not in result
         assert "OPENREVIEW_USERNAME" in result["error"]
-        assert called == 0
 
     @pytest.mark.asyncio
     async def test_warmed_note_cache_hit_works_without_credentials(self, monkeypatch):

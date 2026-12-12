@@ -1280,3 +1280,36 @@ class TestSectionNavigationAndDetection:
         assert recomputed["sections_detected"] is expected_detected
         assert ("sections_note" in recomputed) is (not expected_detected)
         assert cache.get("manual", "sections", key)["sections_detected"] is expected_detected
+
+
+class TestConvertPaperPreferPdf:
+    @pytest.mark.asyncio
+    async def test_prefer_pdf_skips_arxiv_html_and_converts_pdf(self, monkeypatch):
+        target = routing.resolve_target("2301.00001")
+        target["pdf_path"].parent.mkdir(parents=True, exist_ok=True)
+        target["pdf_path"].write_bytes(b"%PDF-1.4\n%%EOF\n")
+
+        async def _fail_html(*args, **kwargs):
+            raise AssertionError("HTML path must not be called when prefer_pdf=True")
+
+        monkeypatch.setattr(arxiv, "get_html", _fail_html)
+        monkeypatch.setattr(papers, "recorded_conversion_mode", lambda _ns, _cid: "html")
+
+        captured: dict = {}
+
+        async def _fake_convert_pdf(pdf, ns, cid, *, force_refresh=False, mode="full"):
+            captured["force_refresh"] = force_refresh
+            captured["mode"] = mode
+            return {
+                "sections": [{"index": 0, "title": "Intro", "approx_tokens": 10}],
+                "total_approx_tokens": 10,
+                "sections_detected": True,
+                "cached": False,
+                "conversion_mode": mode,
+            }
+
+        monkeypatch.setattr(papers, "convert_pdf", _fake_convert_pdf)
+
+        result = await pipeline.convert_paper("2301.00001", prefer_pdf=True)
+        assert result["conversion_mode"] == "full"
+        assert captured["force_refresh"] is True

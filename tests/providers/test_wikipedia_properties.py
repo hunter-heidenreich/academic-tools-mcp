@@ -21,6 +21,7 @@ from hypothesis import HealthCheck, given, settings, strategies as st
 from academic_tools_mcp.providers import wikipedia
 from academic_tools_mcp.store import cache
 from tests.helpers.json_transport import stub_json_responses, stub_no_network
+from tests.helpers.strategies import json_values
 
 _SETTINGS = settings(max_examples=100, suppress_health_check=[HealthCheck.function_scoped_fixture])
 
@@ -33,14 +34,7 @@ _titles = st.text(
     max_size=40,
 )
 
-# Arbitrary JSON, for the bodies no upstream contract promises not to send.
-_json_values = st.recursive(
-    st.none() | st.booleans() | st.integers() | st.floats(allow_nan=False) | st.text(max_size=8),
-    lambda children: (
-        st.lists(children, max_size=3) | st.dictionaries(st.text(max_size=6), children, max_size=3)
-    ),
-    max_leaves=8,
-)
+_json_values = json_values()
 
 _SUMMARY_PATH_PREFIX = "/api/rest_v1/page/summary/"
 

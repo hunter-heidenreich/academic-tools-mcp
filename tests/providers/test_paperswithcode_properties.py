@@ -14,16 +14,10 @@ from hypothesis import HealthCheck, given, settings, strategies as st
 
 from academic_tools_mcp.providers import paperswithcode as pwc
 from tests.helpers.json_transport import stub_json_responses
+from tests.helpers.strategies import json_values
 
 _SETTINGS = settings(max_examples=100, suppress_health_check=[HealthCheck.function_scoped_fixture])
-
-_json_values = st.recursive(
-    st.none() | st.booleans() | st.integers() | st.floats(allow_nan=False) | st.text(max_size=8),
-    lambda children: (
-        st.lists(children, max_size=3) | st.dictionaries(st.text(max_size=6), children, max_size=3)
-    ),
-    max_leaves=8,
-)
+_json_values = json_values()
 
 
 @_SETTINGS

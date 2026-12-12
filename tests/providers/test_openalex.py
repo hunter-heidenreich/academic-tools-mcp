@@ -1387,3 +1387,26 @@ class TestPmcidBatchResolution:
         assert out["pmc999"]["not_found"] is True
         params = parse_qs(requests[0].url.query.decode())
         assert params["filter"] == ["pmcid:pmc100|pmc999"]
+
+
+class TestChemrxivDoiToggle:
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("input_doi", "expected_alt"),
+        [
+            ("10.26434/chemrxiv.15000288", "10.26434/chemrxiv.15000288/v1"),
+            ("10.26434/chemrxiv.11439984/v1", "10.26434/chemrxiv.11439984"),
+        ],
+    )
+    async def test_toggles_v1_suffix_on_definitive_404(self, monkeypatch, input_doi, expected_alt):
+        seen = stub_json_responses(
+            monkeypatch,
+            _Resp(404, {"error": "not found"}),
+            _Resp(200, {"id": "https://openalex.org/W99", "title": "ChemRxiv Paper"}),
+            provider=openalex,
+        )
+
+        result = await openalex.get_work(input_doi)
+        assert result["id"] == "https://openalex.org/W99"
+        assert len(seen) == 2
+        assert expected_alt in str(seen[1].url)

@@ -5,15 +5,9 @@ from __future__ import annotations
 from hypothesis import given, strategies as st
 
 from academic_tools_mcp.providers import openreview_parse
+from tests.helpers.strategies import json_values
 
-_JSON_ATOMS = st.none() | st.booleans() | st.integers() | st.floats(allow_nan=False) | st.text()
-_JSON_VALUES = st.recursive(
-    _JSON_ATOMS,
-    lambda children: (
-        st.lists(children, max_size=5) | st.dictionaries(st.text(max_size=12), children, max_size=5)
-    ),
-    max_leaves=20,
-)
+_JSON_VALUES = json_values()
 
 
 @given(payload=_JSON_VALUES)
