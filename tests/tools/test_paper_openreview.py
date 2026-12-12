@@ -6,7 +6,7 @@ import pytest
 
 from academic_tools_mcp import bibtex, routing
 from academic_tools_mcp.providers import openreview
-from academic_tools_mcp.tools import paper
+from academic_tools_mcp.tools import paper, pipeline
 from tests.helpers.provider_fakes import stub_async
 
 _NOTE = {
@@ -165,3 +165,40 @@ class TestOpenReviewUnifiedPaperTools:
         await paper.get_papers_metadata(["openreview:sGpCzsfd1K"], force_refresh=True)
 
         assert seen == [True, True, True, True, True]
+
+
+class TestOpenReviewPipelineDownload:
+    @pytest.mark.asyncio
+    async def test_download_pdf_routes_to_openreview_and_strips_internal_path(self, monkeypatch):
+        stub_async(
+            monkeypatch,
+            openreview,
+            "download_pdf",
+            {
+                "openreview_id": "sGpCzsfd1K",
+                "pdf_url": "https://openreview.net/pdf?id=sGpCzsfd1K",
+                "path": "/tmp/internal/sGpCzsfd1K.pdf",
+                "size_bytes": 1234,
+                "cached": False,
+            },
+        )
+
+        result = await pipeline.download_pdf("openreview:sGpCzsfd1K")
+
+        assert result["openreview_id"] == "sGpCzsfd1K"
+        assert result["size_bytes"] == 1234
+        assert "path" not in result
+
+    @pytest.mark.asyncio
+    async def test_download_pdf_enriches_openreview_error_with_suggestion(self, monkeypatch):
+        stub_async(
+            monkeypatch,
+            openreview,
+            "download_pdf",
+            {"error": "OpenReview: credentials not configured.", "retryable": False},
+        )
+
+        result = await pipeline.download_pdf("openreview:sGpCzsfd1K")
+
+        assert result["retryable"] is False
+        assert "import_paper" in result["suggestion"]

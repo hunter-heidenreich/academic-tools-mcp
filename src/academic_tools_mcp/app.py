@@ -78,7 +78,7 @@ mcp = FastMCP(
         "total_approx_tokens). Use get_paper_markdown when total_approx_tokens is "
         "small enough to read the paper in one call, or get_paper_section / "
         "find_in_paper for targeted section reading. download_pdf "
-        "handles arXiv/bioRxiv/ACL; other DOIs need allow_oa_url=True (fetches "
+        "handles arXiv/bioRxiv/ACL/OpenReview; other DOIs need allow_oa_url=True (fetches "
         "only the OA URL OpenAlex reports) or import_paper with a file you "
         "fetched, which also takes pre-converted .md. convert_paper turns an "
         "arXiv paper's HTML, a bioRxiv/medRxiv paper's JATS XML, or an "

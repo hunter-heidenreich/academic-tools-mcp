@@ -17,6 +17,12 @@ grouped by milestone rather than per commit.
 
 ### Added
 
+- **Authenticated OpenReview PDF downloads (`download_pdf("openreview:<id>")`).**
+  Added `openreview.download_pdf()` streaming from `api2.openreview.net/pdf?id=<id>`
+  with bearer auth, single 401 re-login, and v2 → v1 fallback, wired into
+  `tools/pipeline.py` alongside `%PDF-` sniffing, `MAX_PDF_BYTES` enforcement, and
+  24h negative caching of genuine 404s ([#71]).
+
 - **Unified paper tool routing for OpenReview (`openreview:<id>`).** Wired OpenReview
   into `routing.py`, `bibtex.py` (`generate_openreview_bibtex` returning verbatim
   `_bibtex` with synthesized fallback), `tools/formatting.py`, and all five paper tools
