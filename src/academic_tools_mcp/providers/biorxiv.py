@@ -32,13 +32,6 @@ def _get_client() -> httpx.AsyncClient:
 # not the function.
 DOI_PREFIX = "10.1101/"
 
-# No documented limit, so pace conservatively. Concurrency 2 lets a metadata and a
-# PDF fetch overlap; past ``_MAX_PENDING`` a stacked caller gets backpressure, not
-# silent queueing.
-_MAX_CONCURRENT = 2
-_MIN_REQUEST_GAP = 0.5
-_MAX_PENDING = 5
-
 _single_flight = singleflight.SingleFlight()
 
 # Short: a DOI is minted on upload, so a miss at 9am can be live by 10. Definitive
@@ -56,20 +49,16 @@ _POSITIVE_TTL_SECONDS = 7 * 86400.0
 _throttle = Throttle(
     namespace=NAMESPACE,
     label=LABEL,
-    max_concurrent=_MAX_CONCURRENT,
-    min_gap_seconds=_MIN_REQUEST_GAP,
-    max_pending=_MAX_PENDING,
+    # No documented limit, so pace conservatively; concurrency 2 lets metadata and PDF overlap.
+    max_concurrent=2,
+    min_gap_seconds=0.5,
+    max_pending=5,
 )
 
 
 # Cloudflare fronts the content hosts (www.biorxiv.org, www.medrxiv.org) and
 # rate-limits (429, error 1015) or challenges (403) at the API's pace.
-_CONTENT_REQUEST_GAP = 3.0
-_content_gap = SubGap(_throttle, min_gap_seconds=_CONTENT_REQUEST_GAP)
-
-
-# Module-level alias: it is a test seam.
-_request_slot = _throttle.slot
+_content_gap = SubGap(_throttle, min_gap_seconds=3.0)
 
 
 async def _throttled_get(url: str, **kwargs: Any) -> httpx.Response:
@@ -541,7 +530,7 @@ async def download_pdf(doi: str, *, force_refresh: bool = False) -> dict[str, An
         canonical=canonical,
         resolve_url=_resolve_url,
         client_factory=_get_client,
-        slot_factory=_request_slot,
+        slot_factory=_throttle.slot,
         timeout=_PDF_TIMEOUT_SECONDS,
         neg_ttl=_NEG_TTL_SECONDS,
         not_found_message=f"PDF not found for DOI: {doi}",

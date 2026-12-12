@@ -50,7 +50,7 @@ def _setup(mod, identifier: str, monkeypatch) -> None:
             return {"pdf_url": "http://example.com/x.pdf"}
 
     monkeypatch.setattr(mod, "get_paper", fake_get_paper)
-    monkeypatch.setattr(mod, "_request_slot", _passthrough_slot)
+    monkeypatch.setattr(mod._throttle, "slot", _passthrough_slot)
 
 
 @pytest.mark.asyncio
@@ -135,7 +135,7 @@ async def test_download_slot_does_not_deadlock_on_get_paper(mod, identifier, mon
         return await mod._single_flight.do(canonical, lambda: stub_get(ident))
 
     monkeypatch.setattr(mod, "get_paper", fake_get_paper)
-    monkeypatch.setattr(mod, "_request_slot", _passthrough_slot)
+    monkeypatch.setattr(mod._throttle, "slot", _passthrough_slot)
 
     async def aiter_bytes(_chunk_size):
         yield b"%PDF-1.4 ok"

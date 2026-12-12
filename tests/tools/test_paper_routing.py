@@ -8,7 +8,6 @@ from typing import ClassVar
 
 import pytest
 
-from academic_tools_mcp import server
 from academic_tools_mcp.providers import acl, arxiv, openalex
 from academic_tools_mcp.store import cache
 from academic_tools_mcp.tools import paper
@@ -49,7 +48,7 @@ class TestPmidRouting:
     async def test_metadata_answers_under_the_doi(self, monkeypatch):
         _stub_pmid(monkeypatch, {"doi": "10.1234/x", "openalex_id": "https://openalex.org/W1"})
 
-        result = await server.get_paper_metadata("pmid:20079334")
+        result = await paper.get_paper_metadata("pmid:20079334")
 
         assert result["_source"] == "openalex"
         assert result["_canonical_id"] == "10.1234/x"
@@ -58,8 +57,8 @@ class TestPmidRouting:
     async def test_pmid_and_doi_agree_on_canonical_id(self, monkeypatch):
         _stub_pmid(monkeypatch, {"doi": "10.1234/x", "openalex_id": "https://openalex.org/W1"})
 
-        via_pmid = await server.get_paper_metadata("20079334")
-        via_doi = await server.get_paper_metadata("10.1234/x")
+        via_pmid = await paper.get_paper_metadata("20079334")
+        via_doi = await paper.get_paper_metadata("10.1234/x")
 
         assert via_pmid["_canonical_id"] == via_doi["_canonical_id"]
 
@@ -71,7 +70,7 @@ class TestPmidRouting:
             work={"ids": {"pmid": "https://pubmed.ncbi.nlm.nih.gov/20079334"}},
         )
 
-        result = await server.get_paper_metadata("10.1234/x")
+        result = await paper.get_paper_metadata("10.1234/x")
 
         assert result["pmid"] == "20079334"
 
@@ -79,7 +78,7 @@ class TestPmidRouting:
     async def test_metadata_pmid_is_null_when_openalex_has_none(self, monkeypatch):
         _stub_pmid(monkeypatch, {"doi": "10.1234/x", "openalex_id": "https://openalex.org/W1"})
 
-        result = await server.get_paper_metadata("10.1234/x")
+        result = await paper.get_paper_metadata("10.1234/x")
 
         assert result["pmid"] is None
 
@@ -88,8 +87,8 @@ class TestPmidRouting:
         calls = _stub_pmid(monkeypatch, {"doi": "10.1234/x", "openalex_id": "W1"})
         stub_async(monkeypatch, arxiv, "get_paper", make_arxiv_paper(title="T"))
 
-        await server.get_paper_metadata("10.1234/x")
-        await server.get_paper_metadata("2301.00001v1")
+        await paper.get_paper_metadata("10.1234/x")
+        await paper.get_paper_metadata("2301.00001v1")
 
         assert calls == []
 
@@ -97,7 +96,7 @@ class TestPmidRouting:
     async def test_unresolvable_pmid_carries_a_suggestion(self, monkeypatch):
         _stub_pmid(monkeypatch, {"error": "No work found for PMID: 99999999", "not_found": True})
 
-        result = await server.get_paper_metadata("pmid:99999999")
+        result = await paper.get_paper_metadata("pmid:99999999")
 
         assert result.get("not_found") is True
         assert "suggestion" in result
@@ -112,7 +111,7 @@ class TestPmidRouting:
             work={"id": "https://openalex.org/W4312223440", "title": "DOI-less PubMed Work"},
         )
 
-        result = await server.get_paper_metadata("pmid:20079334")
+        result = await paper.get_paper_metadata("pmid:20079334")
 
         assert result["_source"] == "openalex"
         assert result["_canonical_id"] == "w4312223440"
@@ -125,7 +124,7 @@ class TestPmidRouting:
         than minting a cache identity."""
         _stub_pmid(monkeypatch, {"doi": None, "openalex_id": None})
 
-        result = await server.get_paper_metadata("pmid:20079334")
+        result = await paper.get_paper_metadata("pmid:20079334")
 
         assert result.get("not_found") is True
         assert "import_paper" in result["suggestion"]
@@ -145,7 +144,7 @@ class TestPmidRouting:
             },
         )
 
-        result = await server.get_papers_metadata(["pmid:20079334"])
+        result = await paper.get_papers_metadata(["pmid:20079334"])
 
         assert result["papers"][0]["_input"] == "pmid:20079334"
         assert result["papers"][0]["_canonical_id"] == "10.1234/x"
@@ -163,7 +162,7 @@ class TestPmidRouting:
             },
         )
 
-        result = await server.get_papers_metadata(["pmid:99999999", "10.1234/x"])
+        result = await paper.get_papers_metadata(["pmid:99999999", "10.1234/x"])
 
         bad, good = result["papers"]
         assert bad["_input"] == "pmid:99999999"
@@ -185,9 +184,9 @@ class TestPmidRouting:
             ),
         )
 
-        authors = await server.get_paper_authors("pmid:20079334")
-        abstract = await server.get_paper_abstract("pmid:20079334")
-        bibtex = await server.get_paper_bibtex("pmid:20079334")
+        authors = await paper.get_paper_authors("pmid:20079334")
+        abstract = await paper.get_paper_abstract("pmid:20079334")
+        bibtex = await paper.get_paper_bibtex("pmid:20079334")
 
         assert authors["authors"][0]["name"] == "Ada Lovelace"
         assert abstract["abstract"] == "Hello world"
@@ -217,7 +216,7 @@ class TestAclAnthologySource:
         "identifier", ["W04-1013", "https://aclanthology.org/W04-1013/", "10.18653/v1/w04-1013"]
     )
     async def test_metadata_echoes_the_anthology_id(self, identifier):
-        result = await server.get_paper_metadata(identifier)
+        result = await paper.get_paper_metadata(identifier)
 
         assert result["_source"] == "acl_anthology"
         assert result["_canonical_id"] == "W04-1013"
@@ -226,7 +225,7 @@ class TestAclAnthologySource:
 
     @pytest.mark.asyncio
     async def test_metadata_carries_the_journal_fields(self):
-        result = await server.get_paper_metadata("W04-1013")
+        result = await paper.get_paper_metadata("W04-1013")
 
         assert (result["volume_type"], result["journal_volume"], result["journal_issue"]) == (
             "proceedings",
@@ -236,7 +235,7 @@ class TestAclAnthologySource:
 
     @pytest.mark.asyncio
     async def test_authors_keep_the_symmetric_shape(self):
-        result = await server.get_paper_authors("W04-1013")
+        result = await paper.get_paper_authors("W04-1013")
 
         assert result["_source"] == "acl_anthology"
         assert result["authors"][0]["affiliation"] == "ISI"
@@ -244,20 +243,20 @@ class TestAclAnthologySource:
 
     @pytest.mark.asyncio
     async def test_abstract(self):
-        result = await server.get_paper_abstract("W04-1013")
+        result = await paper.get_paper_abstract("W04-1013")
 
         assert (result["_source"], result["abstract"]) == ("acl_anthology", "An abstract.")
 
     @pytest.mark.asyncio
     async def test_bibtex_is_the_anthology_generator(self):
-        result = await server.get_paper_bibtex("W04-1013")
+        result = await paper.get_paper_bibtex("W04-1013")
 
         assert result["bibtex"].startswith("@inproceedings{lin2004rouge,")
         assert "booktitle={Text Summarization Branches Out}" in result["bibtex"]
 
     @pytest.mark.asyncio
     async def test_batch_fetches_anthology_papers_as_singletons(self):
-        result = await server.get_papers_metadata(["W04-1013"])
+        result = await paper.get_papers_metadata(["W04-1013"])
 
         assert result["papers"][0]["_source"] == "acl_anthology"
         assert result["papers"][0]["_input"] == "W04-1013"
@@ -271,7 +270,7 @@ class TestAclAnthologySource:
             {"error": "No ACL Anthology paper: W04-1013", "not_found": True},
         )
 
-        result = await server.get_paper_metadata("W04-1013", fallback_crossref=True)
+        result = await paper.get_paper_metadata("W04-1013", fallback_crossref=True)
 
         assert result["suggestion"] == paper._METADATA_HINT_BY_SOURCE["acl_anthology"]
         assert "crossref_fallback_retryable" not in result
@@ -285,7 +284,7 @@ class TestAclAnthologySource:
             lambda doi: "2026.tacl-1.1" if doi.endswith("10.1162/tacl.a.63") else None,
         )
 
-        result = await server.get_paper_metadata("https://doi.org/10.1162/tacl.a.63")
+        result = await paper.get_paper_metadata("https://doi.org/10.1162/tacl.a.63")
 
         assert result["_source"] == "acl_anthology"
         assert result["_canonical_id"] == "2026.tacl-1.1"
@@ -298,7 +297,7 @@ class TestAclAnthologySource:
 
         monkeypatch.setattr(acl, "anthology_id_for_doi", boom)
 
-        assert (await server.get_paper_metadata("10.18653/v1/W04-1013"))["_source"] == (
+        assert (await paper.get_paper_metadata("10.18653/v1/W04-1013"))["_source"] == (
             "acl_anthology"
         )
 
@@ -337,7 +336,7 @@ class TestWorkIdRouting:
     async def test_metadata_answers_under_the_doi(self, monkeypatch):
         _stub_work_id(monkeypatch, self.MAPPING)
 
-        result = await server.get_paper_metadata("W4312223440")
+        result = await paper.get_paper_metadata("W4312223440")
 
         assert result["_source"] == "openalex"
         assert result["_canonical_id"] == "10.1234/x"
@@ -350,8 +349,8 @@ class TestWorkIdRouting:
     async def test_every_spelling_agrees_with_the_doi(self, monkeypatch, spelling):
         _stub_work_id(monkeypatch, self.MAPPING)
 
-        via_id = await server.get_paper_metadata(spelling)
-        via_doi = await server.get_paper_metadata("10.1234/x")
+        via_id = await paper.get_paper_metadata(spelling)
+        via_doi = await paper.get_paper_metadata("10.1234/x")
 
         assert via_id["_canonical_id"] == via_doi["_canonical_id"]
 
@@ -359,7 +358,7 @@ class TestWorkIdRouting:
     async def test_a_doi_never_reaches_the_work_id_trade(self, monkeypatch):
         calls = _stub_work_id(monkeypatch, self.MAPPING)
 
-        await server.get_paper_metadata("10.1234/x")
+        await paper.get_paper_metadata("10.1234/x")
 
         assert calls == []
 
@@ -379,11 +378,11 @@ class TestWorkIdRouting:
             ),
         )
 
-        meta = await server.get_paper_metadata("https://openalex.org/W4312223440")
-        authors = await server.get_paper_authors("W4312223440")
-        abstract = await server.get_paper_abstract("openalex:W4312223440")
-        bibtex = await server.get_paper_bibtex("W4312223440")
-        batch = await server.get_papers_metadata(["https://openalex.org/W4312223440"])
+        meta = await paper.get_paper_metadata("https://openalex.org/W4312223440")
+        authors = await paper.get_paper_authors("W4312223440")
+        abstract = await paper.get_paper_abstract("openalex:W4312223440")
+        bibtex = await paper.get_paper_bibtex("W4312223440")
+        batch = await paper.get_papers_metadata(["https://openalex.org/W4312223440"])
 
         for out in (meta, authors, abstract, bibtex, batch["papers"][0]):
             assert out["_source"] == "openalex"
@@ -400,7 +399,7 @@ class TestWorkIdRouting:
         """When neither a DOI nor a usable work ID is returned, refuse with not_found."""
         _stub_work_id(monkeypatch, {"doi": None, "openalex_id": None})
 
-        result = await server.get_paper_metadata("W4312223440")
+        result = await paper.get_paper_metadata("W4312223440")
 
         assert result["not_found"] is True
         assert "W4312223440" in result["error"]
@@ -410,7 +409,7 @@ class TestWorkIdRouting:
     async def test_a_provider_error_is_forwarded_with_a_suggestion(self, monkeypatch):
         _stub_work_id(monkeypatch, {"error": "OpenAlex 503", "retryable": True})
 
-        result = await server.get_paper_metadata("W4312223440")
+        result = await paper.get_paper_metadata("W4312223440")
 
         assert result["retryable"] is True
         assert "openalex.org" in result["suggestion"]
@@ -421,7 +420,7 @@ class TestWorkIdRouting:
         """``is_work_id``'s two tiers: claiming a sub-live-range run hijacks a label."""
         calls = _stub_work_id(monkeypatch, self.MAPPING)
 
-        result = await server.get_paper_metadata(label)
+        result = await paper.get_paper_metadata(label)
 
         assert calls == []
         assert "Cannot resolve paper provider" in result["error"]
@@ -454,7 +453,7 @@ class TestPmcidPaperTools:
         monkeypatch.setattr(openalex, "resolve_pmcid", fake_resolve)
         monkeypatch.setattr(openalex, "get_work", fake_work)
 
-        result = await server.get_paper_metadata("PMC1762313")
+        result = await paper.get_paper_metadata("PMC1762313")
 
         assert result["_source"] == "openalex"
         assert result["_canonical_id"] == "10.1371/journal.pone.0000001"
@@ -493,7 +492,7 @@ class TestPmcidPaperTools:
         )
         monkeypatch.setattr(openalex, "resolve_pmcids_batch", fake_batch_pmcids)
 
-        result = await server.get_papers_metadata(["PMC100", "PMC200"])
+        result = await paper.get_papers_metadata(["PMC100", "PMC200"])
 
         assert batched == [["PMC100", "PMC200"]]
         assert result["count"] == 2

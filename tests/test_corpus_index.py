@@ -7,8 +7,9 @@ from pathlib import Path
 
 import pytest
 
-from academic_tools_mcp import corpus, server
+from academic_tools_mcp import corpus
 from academic_tools_mcp.store import cache
+from academic_tools_mcp.tools import search
 from tests.helpers.conversion_fakes import seed_markdown
 
 
@@ -358,7 +359,7 @@ class TestIndexFailuresAreNotSilent:
     async def test_the_tool_reports_an_unreadable_index_as_an_error(self, corpus_cache):
         self._break_the_index()
 
-        result = await server.search_cached_papers("attention")
+        result = await search.search_cached_papers("attention")
 
         assert "error" in result
         assert result["retryable"] is True
@@ -404,7 +405,7 @@ class TestIndexFailuresAreNotSilent:
             raise PermissionError("read-only file system")
 
         monkeypatch.setattr(Path, "mkdir", unwritable)
-        result = await server.search_cached_papers("attention")
+        result = await search.search_cached_papers("attention")
 
         assert "error" in result
         assert result["retryable"] is True
@@ -486,7 +487,7 @@ class TestIndexFailuresAreNotSilent:
         no diagnostic to offer — and must not invent one from a cold index."""
         seed_markdown("manual", "punctuation", "# ---\n\n... !!!\n")
 
-        result = await server.search_cached_papers("the and of")
+        result = await search.search_cached_papers("the and of")
 
         assert result["result_count"] == 0
         assert "unindexable_count" not in result

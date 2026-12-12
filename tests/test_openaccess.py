@@ -193,7 +193,7 @@ class TestMetadataPdfUrl:
 class TestOaDownload:
     @pytest.fixture(autouse=True)
     def _skip_slot(self, monkeypatch):
-        monkeypatch.setattr(openaccess, "_request_slot", _passthrough_slot)
+        monkeypatch.setattr(openaccess._throttle, "slot", _passthrough_slot)
 
     @pytest.mark.asyncio
     async def test_success_writes_pdf_to_manual_namespace(self, monkeypatch):
@@ -427,7 +427,7 @@ class TestOaDownload:
             yield
 
         _stub_get_work(monkeypatch, {"best_oa_location": {"pdf_url": "https://pub.example/p.pdf"}})
-        monkeypatch.setattr(openaccess, "_request_slot", recording_slot)
+        monkeypatch.setattr(openaccess._throttle, "slot", recording_slot)
         _install_stream(monkeypatch, _mock_stream_response(chunks=[b"%PDF-1.4 x"]))
 
         await openaccess.download_pdf(_DOI)
@@ -644,9 +644,9 @@ class TestRequestSlot:
         """The real wrapper, not the passthrough every other test installs:
         `per_host=True` means the last-start map is keyed by netloc, so two
         publishers never pace each other."""
-        async with openaccess._request_slot("https://a.example/one.pdf"):
+        async with openaccess._throttle.slot("https://a.example/one.pdf"):
             pass
-        async with openaccess._request_slot("https://b.example:8443/two.pdf"):
+        async with openaccess._throttle.slot("https://b.example:8443/two.pdf"):
             pass
 
         assert set(openaccess._throttle._last_start) == {"a.example", "b.example:8443"}
@@ -732,7 +732,7 @@ class TestRedirectChase:
 
     @pytest.fixture(autouse=True)
     def _skip_slot(self, monkeypatch):
-        monkeypatch.setattr(openaccess, "_request_slot", _passthrough_slot)
+        monkeypatch.setattr(openaccess._throttle, "slot", _passthrough_slot)
 
     @pytest.mark.asyncio
     async def test_a_redirect_to_another_host_is_followed(self, tmp_path):

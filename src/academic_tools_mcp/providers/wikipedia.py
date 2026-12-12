@@ -40,12 +40,6 @@ _ARTICLE_URL = "https://en.wikipedia.org/wiki"
 # Exported so ``search_wikipedia``'s validation bound isn't a second spelling of it.
 MAX_SEARCH_LIMIT = 10
 
-# 200 req/min is the documented ceiling for an identified anonymous client, so the gap
-# leaves ample headroom; concurrency stays under Wikimedia's recommended cap of 3.
-_MAX_CONCURRENT = 2
-_MIN_REQUEST_GAP = 1.0
-_MAX_PENDING = 5
-
 _single_flight = singleflight.SingleFlight()
 
 # Articles are edited continuously; a month bounds how stale a summary gets.
@@ -68,9 +62,10 @@ def _get_client() -> httpx.AsyncClient:
 _throttle = Throttle(
     namespace=NAMESPACE,
     label=LABEL,
-    max_concurrent=_MAX_CONCURRENT,
-    min_gap_seconds=_MIN_REQUEST_GAP,
-    max_pending=_MAX_PENDING,
+    # 200 req/min documented ceiling for an identified client; concurrency under Wikimedia's cap of 3.
+    max_concurrent=2,
+    min_gap_seconds=1.0,
+    max_pending=5,
 )
 
 

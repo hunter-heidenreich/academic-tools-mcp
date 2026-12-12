@@ -10,7 +10,6 @@ from typing import ClassVar
 
 import pytest
 
-from academic_tools_mcp import server
 from academic_tools_mcp.providers import acl, arxiv, biorxiv, openalex
 from academic_tools_mcp.tools import paper
 from tests.helpers.provider_fakes import (
@@ -39,7 +38,7 @@ class TestAuthorsShapeSymmetry:
             make_arxiv_paper(authors=[{"name": "Jane Doe"}, {"name": "John Roe"}]),
         )
 
-        result = await server.get_paper_authors("2301.00001")
+        result = await paper.get_paper_authors("2301.00001")
         assert result["_source"] == "arxiv"
         assert result["page_institutions"] == []
         assert result["page_institution_count"] == 0
@@ -57,7 +56,7 @@ class TestAuthorsShapeSymmetry:
             ),
         )
 
-        result = await server.get_paper_authors("10.1101/x")
+        result = await paper.get_paper_authors("10.1101/x")
         assert result["_source"] == "biorxiv"
         assert result["page_institutions"] == []
         assert result["page_institution_count"] == 0
@@ -88,7 +87,7 @@ class TestAuthorsShapeSymmetry:
             ),
         )
 
-        result = await server.get_paper_authors("10.1234/x")
+        result = await paper.get_paper_authors("10.1234/x")
         assert result["_source"] == "openalex"
         # MIT appears in both authorships; dedupe keeps it once.
         assert sorted(result["page_institutions"]) == ["MIT", "Stanford"]
@@ -113,7 +112,7 @@ class TestCanonicalIdInResponses:
 
         # Caller passes the version-suffixed form; canonical keeps it, so a
         # request for v3 can never be answered from another version's entry.
-        result = await server.get_paper_metadata("2301.00001v3")
+        result = await paper.get_paper_metadata("2301.00001v3")
         assert result["_canonical_id"] == "2301.00001v3"
 
     @pytest.mark.asyncio
@@ -126,7 +125,7 @@ class TestCanonicalIdInResponses:
         )
 
         # Mixed-case URL form normalises to lowercase bare DOI.
-        result = await server.get_paper_metadata("https://doi.org/10.1038/X.2024.Y")
+        result = await paper.get_paper_metadata("https://doi.org/10.1038/X.2024.Y")
         assert result["_canonical_id"] == "10.1038/x.2024.y"
 
     @pytest.mark.asyncio
@@ -141,10 +140,10 @@ class TestCanonicalIdInResponses:
         )
 
         for tool in (
-            server.get_paper_metadata,
-            server.get_paper_authors,
-            server.get_paper_abstract,
-            server.get_paper_bibtex,
+            paper.get_paper_metadata,
+            paper.get_paper_authors,
+            paper.get_paper_abstract,
+            paper.get_paper_bibtex,
         ):
             result = await tool("2301.00001v1")
             assert result["_canonical_id"] == "2301.00001v1", (
@@ -173,7 +172,7 @@ class TestCanonicalIdInResponses:
             lambda doi, **kw: make_openalex_work(title="Journal version", doi=doi),
         )
 
-        result = await server.get_paper_metadata("10.1101/2024.01.01.123", follow_published=True)
+        result = await paper.get_paper_metadata("10.1101/2024.01.01.123", follow_published=True)
         assert result["_source"] == "openalex_via_biorxiv"
         assert result["_canonical_id"] == "10.1038/s41586-024-07000-0"
         assert result["preprint_doi"] == "10.1101/2024.01.01.123"
@@ -228,9 +227,9 @@ class TestMetadataHintsCentralized:
             ("10.1038/s41586-024-07000-0", paper._METADATA_HINT_BY_SOURCE["openalex"]),
         ]
         sibling_tools = (
-            server.get_paper_authors,
-            server.get_paper_abstract,
-            server.get_paper_bibtex,
+            paper.get_paper_authors,
+            paper.get_paper_abstract,
+            paper.get_paper_bibtex,
         )
         for tool in sibling_tools:
             for identifier, expected_hint in cases:
@@ -253,9 +252,9 @@ class TestAuthorsPagination:
     async def test_pages_are_disjoint_and_cover_the_list(self, monkeypatch):
         stub_async(monkeypatch, arxiv, "get_paper", make_arxiv_paper(authors=_flat_authors(5)))
 
-        first = await server.get_paper_authors("2301.00001", page=1, page_size=2)
-        second = await server.get_paper_authors("2301.00001", page=2, page_size=2)
-        third = await server.get_paper_authors("2301.00001", page=3, page_size=2)
+        first = await paper.get_paper_authors("2301.00001", page=1, page_size=2)
+        second = await paper.get_paper_authors("2301.00001", page=2, page_size=2)
+        third = await paper.get_paper_authors("2301.00001", page=3, page_size=2)
 
         assert [a["name"] for a in first["authors"]] == ["A0", "A1"]
         assert [a["name"] for a in second["authors"]] == ["A2", "A3"]
@@ -269,7 +268,7 @@ class TestAuthorsPagination:
     async def test_a_page_past_the_end_is_empty(self, monkeypatch):
         stub_async(monkeypatch, arxiv, "get_paper", make_arxiv_paper(authors=_flat_authors(3)))
 
-        result = await server.get_paper_authors("2301.00001", page=9, page_size=25)
+        result = await paper.get_paper_authors("2301.00001", page=9, page_size=25)
         assert result["authors"] == []
         assert result["has_more"] is False
         assert result["author_count"] == 3
@@ -279,8 +278,8 @@ class TestAuthorsPagination:
     async def test_both_page_size_bounds(self, monkeypatch):
         stub_async(monkeypatch, arxiv, "get_paper", make_arxiv_paper(authors=_flat_authors(30)))
 
-        one = await server.get_paper_authors("2301.00001", page=1, page_size=1)
-        cap = await server.get_paper_authors("2301.00001", page=1, page_size=25)
+        one = await paper.get_paper_authors("2301.00001", page=1, page_size=1)
+        cap = await paper.get_paper_authors("2301.00001", page=1, page_size=25)
         assert len(one["authors"]) == 1
         assert len(cap["authors"]) == 25
         assert cap["has_more"] is True
@@ -299,7 +298,7 @@ class TestAuthorsPagination:
             ),
         )
 
-        second = await server.get_paper_authors("10.1101/x", page=2, page_size=2)
+        second = await paper.get_paper_authors("10.1101/x", page=2, page_size=2)
         assert [a["name"] for a in second["authors"]] == ["A2"]
         assert second["author_corresponding"] == "Jane Doe"
         assert second["author_corresponding_institution"] == "Some Lab"
@@ -324,8 +323,8 @@ class TestAuthorsPagination:
             ),
         )
 
-        first = await server.get_paper_authors("10.1234/x", page=1, page_size=1)
-        second = await server.get_paper_authors("10.1234/x", page=2, page_size=1)
+        first = await paper.get_paper_authors("10.1234/x", page=1, page_size=1)
+        second = await paper.get_paper_authors("10.1234/x", page=2, page_size=1)
         # MIT is on both authors, so it must be reported on both pages — the
         # roll-up describes the page, not the paper.
         assert first["page_institutions"] == ["MIT"]
@@ -342,7 +341,7 @@ class TestAbstractDispatch:
         stub_async(
             monkeypatch, arxiv, "get_paper", make_arxiv_paper(title="T", summary="We show that.")
         )
-        result = await server.get_paper_abstract("2301.00001")
+        result = await paper.get_paper_abstract("2301.00001")
         assert result == {
             "_source": "arxiv",
             "_canonical_id": "2301.00001",
@@ -358,7 +357,7 @@ class TestAbstractDispatch:
             "get_paper",
             make_biorxiv_paper(doi="10.1101/x", title="T", abstract="Preprint abstract."),
         )
-        result = await server.get_paper_abstract("10.1101/x")
+        result = await paper.get_paper_abstract("10.1101/x")
         assert result["_source"] == "biorxiv"
         assert result["abstract"] == "Preprint abstract."
 
@@ -373,7 +372,7 @@ class TestAbstractDispatch:
                 abstract_inverted_index={"Hello": [0], "inverted": [2], "world": [1]},
             ),
         )
-        result = await server.get_paper_abstract("10.1234/x")
+        result = await paper.get_paper_abstract("10.1234/x")
         assert result["_source"] == "openalex"
         assert result["abstract"] == "Hello world inverted"
 
@@ -388,7 +387,7 @@ class TestAbstractDispatch:
             "get_work",
             make_openalex_work(title="T", abstract_inverted_index=None),
         )
-        result = await server.get_paper_abstract("10.1234/x")
+        result = await paper.get_paper_abstract("10.1234/x")
         assert result["abstract"] is None
 
 
@@ -404,7 +403,7 @@ class TestBibtexDispatch:
             "get_paper",
             make_arxiv_paper(primary_category="cs.LG"),
         )
-        result = await server.get_paper_bibtex("2301.00001")
+        result = await paper.get_paper_bibtex("2301.00001")
         assert result["_source"] == "arxiv"
         assert result["bibtex"].startswith("@misc{")
         # Field names render lowercased; BibTeX field names are case-insensitive.
@@ -420,7 +419,7 @@ class TestBibtexDispatch:
             "get_paper",
             make_arxiv_paper(journal_ref="Nature 615 (2023) 1-9"),
         )
-        result = await server.get_paper_bibtex("2301.00001")
+        result = await paper.get_paper_bibtex("2301.00001")
         assert result["bibtex"].startswith("@article{")
 
     @pytest.mark.asyncio
@@ -428,7 +427,7 @@ class TestBibtexDispatch:
         base = make_biorxiv_paper(doi="10.1101/x", title="A Preprint", server="bioRxiv")
 
         stub_async(monkeypatch, biorxiv, "get_paper", base)
-        assert (await server.get_paper_bibtex("10.1101/x"))["bibtex"].startswith("@misc{")
+        assert (await paper.get_paper_bibtex("10.1101/x"))["bibtex"].startswith("@misc{")
 
         stub_async(
             monkeypatch,
@@ -436,7 +435,7 @@ class TestBibtexDispatch:
             "get_paper",
             {**base, "published_doi": "10.1038/s41586-024-07000-0"},
         )
-        out = await server.get_paper_bibtex("10.1101/x")
+        out = await paper.get_paper_bibtex("10.1101/x")
         assert out["_source"] == "biorxiv"
         assert out["bibtex"].startswith("@article{")
 
@@ -452,7 +451,7 @@ class TestBibtexDispatch:
                 authorships=[{"author": {"display_name": "Jane Doe"}}],
             ),
         )
-        result = await server.get_paper_bibtex("10.1234/x")
+        result = await paper.get_paper_bibtex("10.1234/x")
         assert result["_source"] == "openalex"
         assert result["bibtex"].startswith("@inproceedings{")
 
@@ -471,10 +470,10 @@ class TestPaperFamilyForceRefreshThreading:
             ("10.1234/x", openalex, "get_work"),
         ):
             for tool in (
-                server.get_paper_metadata,
-                server.get_paper_authors,
-                server.get_paper_abstract,
-                server.get_paper_bibtex,
+                paper.get_paper_metadata,
+                paper.get_paper_authors,
+                paper.get_paper_abstract,
+                paper.get_paper_bibtex,
             ):
                 calls = stub_async(
                     monkeypatch,
@@ -497,8 +496,8 @@ class TestPaperFamilyForceRefreshThreading:
             "get_works_batch",
             lambda dois, **kw: {openalex.canonical_doi(d): {"id": "W1"} for d in dois},
         )
-        await server.get_papers_metadata(identifiers=["10.1234/x"])
-        await server.get_papers_metadata(identifiers=["10.1234/x"], force_refresh=True)
+        await paper.get_papers_metadata(identifiers=["10.1234/x"])
+        await paper.get_papers_metadata(identifiers=["10.1234/x"], force_refresh=True)
         assert [kw.get("force_refresh") for _, kw in calls] == [False, True]
 
     @pytest.mark.asyncio
@@ -513,8 +512,8 @@ class TestPaperFamilyForceRefreshThreading:
         )
         calls = stub_async(monkeypatch, openalex, "get_work", make_openalex_work(title="Journal"))
 
-        await server.get_paper_metadata("10.1101/x", follow_published=True)
-        await server.get_paper_metadata("10.1101/x", follow_published=True, force_refresh=True)
+        await paper.get_paper_metadata("10.1101/x", follow_published=True)
+        await paper.get_paper_metadata("10.1101/x", follow_published=True, force_refresh=True)
         assert [kw.get("force_refresh") for _, kw in calls] == [False, True]
 
 
@@ -526,10 +525,10 @@ class TestUnknownIdentifierAcrossTheFamily:
     @pytest.mark.asyncio
     async def test_every_unified_tool_refuses_a_freeform_label(self):
         for tool in (
-            server.get_paper_metadata,
-            server.get_paper_authors,
-            server.get_paper_abstract,
-            server.get_paper_bibtex,
+            paper.get_paper_metadata,
+            paper.get_paper_authors,
+            paper.get_paper_abstract,
+            paper.get_paper_bibtex,
         ):
             result = await tool("my reading notes")
             assert "Cannot resolve paper provider" in result["error"], tool.__name__
@@ -538,7 +537,7 @@ class TestUnknownIdentifierAcrossTheFamily:
 
     @pytest.mark.asyncio
     async def test_the_batch_answers_it_per_input(self):
-        result = await server.get_papers_metadata(identifiers=["my reading notes"])
+        result = await paper.get_papers_metadata(identifiers=["my reading notes"])
         entry = result["papers"][0]
         assert entry["_input"] == "my reading notes"
         assert "Cannot resolve paper provider" in entry["error"]
@@ -553,7 +552,7 @@ class TestCitedByCountReachesEveryOpenalexPath:
     async def test_a_work_without_the_field_reports_null(self, monkeypatch):
         stub_async(monkeypatch, openalex, "get_work", {"id": "W1"})
 
-        assert (await server.get_paper_metadata("10.1234/x"))["cited_by_count"] is None
+        assert (await paper.get_paper_metadata("10.1234/x"))["cited_by_count"] is None
 
     @pytest.mark.asyncio
     async def test_the_three_paths_agree_on_the_key_set_and_cited_by_count(self, monkeypatch):
@@ -572,9 +571,9 @@ class TestCitedByCountReachesEveryOpenalexPath:
             make_biorxiv_paper(doi="10.1101/x", published_doi="10.1234/x"),
         )
 
-        single = await server.get_paper_metadata("10.1234/x")
-        batched = (await server.get_papers_metadata(identifiers=["10.1234/x"]))["papers"][0]
-        followed = await server.get_paper_metadata("10.1101/x", follow_published=True)
+        single = await paper.get_paper_metadata("10.1234/x")
+        batched = (await paper.get_papers_metadata(identifiers=["10.1234/x"]))["papers"][0]
+        followed = await paper.get_paper_metadata("10.1101/x", follow_published=True)
 
         assert followed["_source"] == "openalex_via_biorxiv"
         assert (
@@ -600,7 +599,7 @@ class TestUntypedPaperFieldGuards:
             {"id": "2301.00001v1", "authors": [None, "raw", {"name": "Jane Doe"}]},
         )
 
-        result = await server.get_paper_authors("2301.00001")
+        result = await paper.get_paper_authors("2301.00001")
         assert result["author_count"] == 1
         assert result["authors"] == [{"name": "Jane Doe"}]
 
@@ -618,6 +617,6 @@ class TestUntypedPaperFieldGuards:
 
         monkeypatch.setattr(openalex, "get_work", _no_openalex)
 
-        result = await server.get_paper_metadata("10.1101/2024.01.01.123", follow_published=True)
+        result = await paper.get_paper_metadata("10.1101/2024.01.01.123", follow_published=True)
         assert result["_source"] == "biorxiv"
         assert "followed_published" not in result

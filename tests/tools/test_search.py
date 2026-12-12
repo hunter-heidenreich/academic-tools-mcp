@@ -6,9 +6,9 @@ error contract, and ``find_in_paper``.
 
 import pytest
 
-from academic_tools_mcp import corpus, server
+from academic_tools_mcp import corpus
 from academic_tools_mcp.providers import arxiv, crossref, openalex
-from academic_tools_mcp.tools import search as search_tools
+from academic_tools_mcp.tools import search, search as search_tools
 from academic_tools_mcp.tools.search import SEARCH_YEAR_MAX, SEARCH_YEAR_MIN
 from tests.helpers.conversion_fakes import seed_markdown as _seed_markdown
 from tests.helpers.provider_fakes import stub_async
@@ -42,7 +42,7 @@ class TestSearchAuthorCount:
 
         monkeypatch.setattr(arxiv, "search_papers", fake_search)
 
-        result = await server.search_arxiv("anything")
+        result = await search.search_arxiv("anything")
         assert result["results"][0]["author_count"] == 2
         assert result["results"][0]["first_author"] == "Jane Doe"
 
@@ -65,7 +65,7 @@ class TestSearchAuthorCount:
 
         monkeypatch.setattr(arxiv, "search_papers", fake_search)
 
-        result = await server.search_arxiv("anything")
+        result = await search.search_arxiv("anything")
         assert result["results"][0]["author_count"] == 0
         assert result["results"][0]["first_author"] is None
 
@@ -85,8 +85,8 @@ class TestSearchAuthorCount:
         monkeypatch.setattr(arxiv, "search_papers", fake_arxiv)
         monkeypatch.setattr(crossref, "search_works", fake_crossref)
 
-        arxiv_result = await server.search_arxiv("anything")
-        crossref_result = await server.search_crossref_by_title("anything")
+        arxiv_result = await search.search_arxiv("anything")
+        crossref_result = await search.search_crossref_by_title("anything")
         assert set(arxiv_result.keys()) == {"total_results", "result_count", "results"}
         assert set(crossref_result.keys()) == set(arxiv_result.keys())
 
@@ -109,7 +109,7 @@ class TestSearchAuthorCount:
 
         monkeypatch.setattr(arxiv, "search_papers", fake_search)
 
-        result = await server.search_arxiv("anything")
+        result = await search.search_arxiv("anything")
         assert result["total_results"] == 50000
         assert result["result_count"] == 1
 
@@ -133,7 +133,7 @@ class TestSearchAuthorCount:
 
         monkeypatch.setattr(crossref, "search_works", fake_search)
 
-        result = await server.search_crossref_by_title("anything")
+        result = await search.search_crossref_by_title("anything")
         assert result["total_results"] == 312
         assert result["result_count"] == 1
 
@@ -210,7 +210,7 @@ class TestSearchAuthorCount:
 
         monkeypatch.setattr(crossref, "search_works", fake_search)
 
-        hit = (await server.search_crossref_by_title("anything"))["results"][0]
+        hit = (await search.search_crossref_by_title("anything"))["results"][0]
         for key, value in expected.items():
             assert hit[key] == value
 
@@ -231,8 +231,8 @@ class TestSearchParameterThreading:
 
         monkeypatch.setattr(arxiv, "search_papers", fake_search)
 
-        await server.search_arxiv("x", max_results=1)
-        await server.search_arxiv("x", max_results=arxiv.MAX_SEARCH_RESULTS)
+        await search.search_arxiv("x", max_results=1)
+        await search.search_arxiv("x", max_results=arxiv.MAX_SEARCH_RESULTS)
         assert seen == [1, arxiv.MAX_SEARCH_RESULTS]
 
     @pytest.mark.asyncio
@@ -245,7 +245,7 @@ class TestSearchParameterThreading:
 
         monkeypatch.setattr(arxiv, "search_papers", fake_search)
 
-        await server.search_arxiv(
+        await search.search_arxiv(
             "x", max_results=10, page=3, sort_by="submitted", sort_order="ascending"
         )
         assert seen == {
@@ -265,7 +265,7 @@ class TestSearchParameterThreading:
 
         monkeypatch.setattr(arxiv, "search_papers", fake_search)
 
-        await server.search_arxiv("x")
+        await search.search_arxiv("x")
         assert seen == {"start": 0, "sort_by": "relevance", "sort_order": "descending"}
 
     @pytest.mark.asyncio
@@ -278,13 +278,13 @@ class TestSearchParameterThreading:
 
         monkeypatch.setattr(crossref, "search_works", fake_search)
 
-        await server.search_crossref_by_title("attention", year=2017, max_results=20)
+        await search.search_crossref_by_title("attention", year=2017, max_results=20)
         assert seen == {"bibliographic": "attention", "year": 2017, "rows": 20}
 
     @pytest.mark.asyncio
     async def test_the_crossref_bound_is_the_provider_constant(self):
         # The cap belongs to crossref, not to a number transcribed here.
-        field = server.search_crossref_by_title.__annotations__["max_results"].__metadata__[0]
+        field = search.search_crossref_by_title.__annotations__["max_results"].__metadata__[0]
         assert field.metadata[1].le == crossref.MAX_SEARCH_ROWS
 
     @pytest.mark.asyncio
@@ -297,7 +297,7 @@ class TestSearchParameterThreading:
 
         monkeypatch.setattr(crossref, "search_works", fake_search)
 
-        await server.search_crossref_by_title("anything")
+        await search.search_crossref_by_title("anything")
         assert seen == [5]
 
 
@@ -318,7 +318,7 @@ class TestSearchErrorContract:
         monkeypatch.setattr(arxiv, "_throttled_get", fake_get)
 
         page = arxiv.MAX_SEARCH_WINDOW // arxiv.MAX_SEARCH_RESULTS + 1
-        result = await server.search_arxiv("x", max_results=arxiv.MAX_SEARCH_RESULTS, page=page)
+        result = await search.search_arxiv("x", max_results=arxiv.MAX_SEARCH_RESULTS, page=page)
 
         assert result["retryable"] is False
         assert result["beyond_window"] is True
@@ -335,7 +335,7 @@ class TestSearchErrorContract:
 
         monkeypatch.setattr(arxiv, "search_papers", fake_search)
 
-        result = await server.search_arxiv("ti:")
+        result = await search.search_arxiv("ti:")
         assert "Rewrite the query" in result["suggestion"]
         assert "temporarily unavailable" not in result["suggestion"]
         assert "results" not in result and "result_count" not in result
@@ -347,7 +347,7 @@ class TestSearchErrorContract:
 
         monkeypatch.setattr(arxiv, "search_papers", fake_search)
 
-        result = await server.search_arxiv("anything")
+        result = await search.search_arxiv("anything")
         assert "temporarily unavailable" in result["suggestion"]
 
     @pytest.mark.asyncio
@@ -357,7 +357,7 @@ class TestSearchErrorContract:
 
         monkeypatch.setattr(crossref, "search_works", fake_search)
 
-        result = await server.search_crossref_by_title("anything")
+        result = await search.search_crossref_by_title("anything")
         assert "search_arxiv" in result["suggestion"]
         assert "results" not in result and "result_count" not in result
 
@@ -384,7 +384,7 @@ class TestSearchHitFields:
 
         monkeypatch.setattr(arxiv, "search_papers", fake_search)
 
-        hit = (await server.search_arxiv("anything"))["results"][0]
+        hit = (await search.search_arxiv("anything"))["results"][0]
         assert hit["arxiv_id"] == "2301.00001v1"
         assert hit["published_year"] == 2023
 
@@ -411,7 +411,7 @@ class TestSearchHitFields:
 
         monkeypatch.setattr(arxiv, "search_papers", fake_search)
 
-        hit = (await server.search_arxiv("anything"))["results"][0]
+        hit = (await search.search_arxiv("anything"))["results"][0]
         assert hit["published_year"] is None
 
     @pytest.mark.asyncio
@@ -437,7 +437,7 @@ class TestSearchHitFields:
 
         monkeypatch.setattr(crossref, "search_works", fake_search)
 
-        hit = (await server.search_crossref_by_title("anything"))["results"][0]
+        hit = (await search.search_crossref_by_title("anything"))["results"][0]
         # Counted the same list the name came from: one usable row, not two.
         assert hit["first_author"] == "John Roe"
         assert hit["author_count"] == 1
@@ -455,8 +455,8 @@ class TestSearchHitFields:
         monkeypatch.setattr(arxiv, "search_papers", fake_arxiv)
         monkeypatch.setattr(crossref, "search_works", fake_crossref)
 
-        assert (await server.search_arxiv("x"))["total_results"] == 0
-        assert (await server.search_crossref_by_title("x"))["total_results"] == 0
+        assert (await search.search_arxiv("x"))["total_results"] == 0
+        assert (await search.search_crossref_by_title("x"))["total_results"] == 0
 
 
 # ---------------------------------------------------------------------------
@@ -475,7 +475,7 @@ class TestFindInPaper:
         # No markdown on disk for this identifier — the response must carry
         # both an `error` and a `suggestion`, matching the {error, suggestion}
         # contract the rest of the search tools honour.
-        result = await server.find_in_paper("2301.00001", "anything")
+        result = await search.find_in_paper("2301.00001", "anything")
         assert "error" in result
         assert "suggestion" in result
 
@@ -489,7 +489,7 @@ class TestFindInPaper:
             "# Title\n\n## Introduction\n\nWe study variational dropout here.\n",
         )
 
-        result = await server.find_in_paper("2301.00001", "variational dropout")
+        result = await search.find_in_paper("2301.00001", "variational dropout")
         assert result["result_count"] == 1
         assert result["truncated"] is False
         hit = result["results"][0]
@@ -502,13 +502,13 @@ class TestFindInPaper:
         # the kwarg wiring through the tool was unverified.
         _seed_markdown("arxiv", "2301.00002", "# T\n\n## Intro\n\nA subset of the Set of sets.\n")
 
-        loose = await server.find_in_paper("2301.00002", "set")
+        loose = await search.find_in_paper("2301.00002", "set")
         assert loose["result_count"] == 3  # subset, Set, sets
 
-        whole = await server.find_in_paper("2301.00002", "set", whole_words=True)
+        whole = await search.find_in_paper("2301.00002", "set", whole_words=True)
         assert [h["match"] for h in whole["results"]] == ["Set"]
 
-        cased = await server.find_in_paper("2301.00002", "Set", case_sensitive=True)
+        cased = await search.find_in_paper("2301.00002", "Set", case_sensitive=True)
         assert [h["match"] for h in cased["results"]] == ["Set"]
 
     @pytest.mark.asyncio
@@ -521,14 +521,14 @@ class TestFindInPaper:
         _seed_markdown("arxiv", "2301.00003v2", "# T\n\n## Intro\n\ndropout.\n")
 
         for spelling in ("2301.00003v2", "arXiv:2301.00003v2"):
-            result = await server.find_in_paper(spelling, "dropout")
+            result = await search.find_in_paper(spelling, "dropout")
             assert result["paper_identifier"] == "2301.00003v2"
 
     @pytest.mark.asyncio
     async def test_truncated_is_true_when_more_matches_exist(self):
         _seed_markdown("arxiv", "2301.00004", "# T\n\n## Intro\n\ndropout dropout dropout.\n")
 
-        capped = await server.find_in_paper("2301.00004", "dropout", max_results=2)
+        capped = await search.find_in_paper("2301.00004", "dropout", max_results=2)
         assert capped["result_count"] == 2
         assert capped["truncated"] is True
 
@@ -538,10 +538,10 @@ class TestFindInPaper:
             "arxiv", "2301.55556", "## References\n\nWork by Gutiérrez on the café method.\n"
         )
 
-        plain = await server.find_in_paper(identifier="2301.55556", query="Gutierrez")
+        plain = await search.find_in_paper(identifier="2301.55556", query="Gutierrez")
         assert plain["result_count"] == 0
 
-        folded = await server.find_in_paper(
+        folded = await search.find_in_paper(
             identifier="2301.55556", query="Gutierrez", normalize=True
         )
         assert folded["result_count"] == 1
@@ -579,7 +579,7 @@ class TestSearchOpenalex:
     async def test_returns_the_slim_triage_shape(self, monkeypatch):
         self._stub(monkeypatch, {"items": [self._work()], "total_results": 4242})
 
-        result = await server.search_openalex("attention")
+        result = await search.search_openalex("attention")
 
         assert result["total_results"] == 4242
         assert result["result_count"] == 1
@@ -605,7 +605,7 @@ class TestSearchOpenalex:
         many = [{"author": {"display_name": f"A{i}"}} for i in range(3000)]
         self._stub(monkeypatch, {"items": [self._work(authorships=many)], "total_results": 1})
 
-        hit = (await server.search_openalex("q"))["results"][0]
+        hit = (await search.search_openalex("q"))["results"][0]
 
         assert hit["author_count"] == 3000
         assert "authors" not in hit
@@ -616,7 +616,7 @@ class TestSearchOpenalex:
         branch on it without feature-detecting per tool."""
         self._stub(monkeypatch, {"items": [], "total_results": None})
 
-        result = await server.search_openalex("q")
+        result = await search.search_openalex("q")
 
         assert result["total_results"] == 0
         assert result["result_count"] == 0
@@ -625,7 +625,7 @@ class TestSearchOpenalex:
     async def test_an_error_gains_a_suggestion(self, monkeypatch):
         self._stub(monkeypatch, {"error": "OpenAlex unavailable", "retryable": True})
 
-        result = await server.search_openalex("q")
+        result = await search.search_openalex("q")
 
         assert result["retryable"] is True
         assert "suggestion" in result
@@ -640,7 +640,7 @@ class TestSearchOpenalex:
 
         monkeypatch.setattr(openalex, "search_works", fake_search)
 
-        await server.search_openalex("deep learning", year=2020, max_results=25)
+        await search.search_openalex("deep learning", year=2020, max_results=25)
 
         assert seen["query"] == "deep learning"
         assert seen["year"] == 2020
@@ -671,7 +671,7 @@ class TestSearchYearBounds:
         monkeypatch.setattr(crossref, "search_works", fake)
         monkeypatch.setattr(openalex, "search_works", fake)
 
-        await getattr(server, tool)("anything", year=year)
+        await getattr(search, tool)("anything", year=year)
         assert seen["year"] == year
 
 
@@ -703,7 +703,7 @@ class TestSearchAuthors:
     async def test_returns_the_slim_triage_shape(self, monkeypatch):
         self._stub(monkeypatch, {"items": [self._author()], "total_results": 91})
 
-        result = await server.search_authors("Ada Lovelace")
+        result = await search.search_authors("Ada Lovelace")
 
         assert result["total_results"] == 91
         assert result["result_count"] == 1
@@ -724,7 +724,7 @@ class TestSearchAuthors:
         """Keeping get_author's fields out is what keeps the two independent."""
         self._stub(monkeypatch, {"items": [self._author()], "total_results": 1})
 
-        hit = (await server.search_authors("q"))["results"][0]
+        hit = (await search.search_authors("q"))["results"][0]
 
         for absent in ("affiliations", "top_topics", "current_institutions", "i10_index"):
             assert absent not in hit
@@ -735,7 +735,7 @@ class TestSearchAuthors:
         spelling = "http://orcid.org/0000-0002-9322-3515"
         self._stub(monkeypatch, {"items": [self._author(orcid=spelling)], "total_results": 1})
 
-        hit = (await server.search_authors("q"))["results"][0]
+        hit = (await search.search_authors("q"))["results"][0]
 
         assert hit["orcid"] == spelling
 
@@ -749,7 +749,7 @@ class TestSearchAuthors:
             },
         )
 
-        hit = (await server.search_authors("q"))["results"][0]
+        hit = (await search.search_authors("q"))["results"][0]
 
         assert hit["last_known_institution"] == "Mila"
 
@@ -774,7 +774,7 @@ class TestSearchAuthors:
         field here is a value the tool must survive rather than raise on."""
         self._stub(monkeypatch, {"items": [author], "total_results": 1})
 
-        hit = (await server.search_authors("q"))["results"][0]
+        hit = (await search.search_authors("q"))["results"][0]
 
         assert hit["h_index"] is None
         assert hit["last_known_institution"] is None
@@ -792,7 +792,7 @@ class TestSearchAuthors:
     async def test_no_matches_is_an_empty_list(self, monkeypatch):
         self._stub(monkeypatch, {"items": [], "total_results": 0})
 
-        result = await server.search_authors("zzzqqqxxnotanauthor")
+        result = await search.search_authors("zzzqqqxxnotanauthor")
 
         assert result == {"total_results": 0, "result_count": 0, "results": []}
 
@@ -801,7 +801,7 @@ class TestSearchAuthors:
         """One meaning across the family, or agents cannot branch on it."""
         self._stub(monkeypatch, {"items": [self._author()], "total_results": None})
 
-        result = await server.search_authors("q")
+        result = await search.search_authors("q")
 
         assert result["total_results"] == 0
 
@@ -809,7 +809,7 @@ class TestSearchAuthors:
     async def test_an_error_is_enriched_and_keeps_the_provider_verdict(self, monkeypatch):
         self._stub(monkeypatch, {"error": "OpenAlex is unavailable", "retryable": True})
 
-        result = await server.search_authors("q")
+        result = await search.search_authors("q")
 
         assert result["retryable"] is True
         assert "suggestion" in result
@@ -826,7 +826,7 @@ class TestSearchAuthors:
 
         monkeypatch.setattr(openalex, "search_authors", fake_search)
 
-        await server.search_authors("Ada Lovelace", max_results=25)
+        await search.search_authors("Ada Lovelace", max_results=25)
 
         assert seen == {"query": "Ada Lovelace", "rows": 25}
 
@@ -840,14 +840,14 @@ class TestSearchAuthors:
 
         monkeypatch.setattr(openalex, "search_authors", fake_search)
 
-        await server.search_authors("q")
+        await search.search_authors("q")
 
         assert seen == [10]
 
     @pytest.mark.asyncio
     async def test_the_bound_is_the_provider_constant(self):
         # The cap belongs to openalex, not to a number transcribed here.
-        field = server.search_authors.__annotations__["max_results"].__metadata__[0]
+        field = search.search_authors.__annotations__["max_results"].__metadata__[0]
         assert field.metadata[1].le == openalex.MAX_SEARCH_RESULTS
 
 
@@ -877,7 +877,7 @@ class TestAutocompleteOpenalex:
     async def test_returns_the_slim_triage_shape(self, monkeypatch):
         self._stub(monkeypatch, {"items": [self._hit()], "total_results": 16534})
 
-        result = await server.autocomplete_openalex("univ of mich", entity_type="institutions")
+        result = await search.autocomplete_openalex("univ of mich", entity_type="institutions")
 
         assert result["total_results"] == 16534
         assert result["result_count"] == 1
@@ -903,8 +903,8 @@ class TestAutocompleteOpenalex:
 
         monkeypatch.setattr(openalex, "autocomplete", fake_autocomplete)
 
-        await server.autocomplete_openalex("ada")
-        await server.autocomplete_openalex("ada", entity_type="authors")
+        await search.autocomplete_openalex("ada")
+        await search.autocomplete_openalex("ada", entity_type="authors")
 
         assert seen == ["works", "authors"]
 
@@ -913,7 +913,7 @@ class TestAutocompleteOpenalex:
         """Every search tool owes a `more exist` signal, and agents branch on the type."""
         self._stub(monkeypatch, {"items": [], "total_results": None})
 
-        result = await server.autocomplete_openalex("nothing at all")
+        result = await search.autocomplete_openalex("nothing at all")
 
         assert result["total_results"] == 0
         assert result["result_count"] == 0
@@ -922,7 +922,7 @@ class TestAutocompleteOpenalex:
     async def test_an_error_carries_a_suggestion(self, monkeypatch):
         self._stub(monkeypatch, {"error": "OpenAlex timed out.", "retryable": True})
 
-        result = await server.autocomplete_openalex("univ")
+        result = await search.autocomplete_openalex("univ")
 
         assert result["retryable"] is True
         assert "suggestion" in result
@@ -933,7 +933,7 @@ class TestSearchOpenAlexFiltersTool:
     async def test_forwards_filters_sort_and_page(self, monkeypatch):
         calls = stub_async(monkeypatch, openalex, "search_works", {"total_results": 0, "items": []})
 
-        result = await server.search_openalex(
+        result = await search.search_openalex(
             query="",
             author_id="A5023888391",
             from_year=2022,
@@ -963,13 +963,13 @@ class TestSearchOpenAlexFiltersTool:
 
     @pytest.mark.asyncio
     async def test_rejects_empty_query_without_author_id(self):
-        result = await server.search_openalex(query="   ")
+        result = await search.search_openalex(query="   ")
         assert result["retryable"] is False
         assert "author_id" in result["error"]
 
     @pytest.mark.asyncio
     async def test_rejects_inverted_year_range(self):
-        result = await server.search_openalex(query="llm", from_year=2025, to_year=2020)
+        result = await search.search_openalex(query="llm", from_year=2025, to_year=2020)
         assert result["retryable"] is False
         assert "from_year" in result["error"]
 

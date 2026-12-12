@@ -52,20 +52,6 @@ NAMESPACE = "openalex"
 LABEL = "OpenAlex"
 
 # A 10x margin under OpenAlex's documented 100 req/sec: the credit budget binds long
-# before the rate does. The concurrency cap lets a reference-graph traversal run lookups
-# in parallel (OpenAlex documents no concurrency limit); the burst cap, as with every
-# other provider, gives a stacked caller feedback instead of silent queueing.
-_MAX_CONCURRENT = 4
-_MIN_REQUEST_GAP = 0.1
-_MAX_PENDING = 5
-
-# Measured, since OpenAlex publishes the tiers but not the per-endpoint cost: a `search=`
-# list costs 10 credits where a `filter=` list costs 1 and a singleton 0. Pacing search by
-# that ratio spends the budget no faster per second than the cheap path does.
-_SEARCH_CREDITS = 10
-_LIST_CREDITS = 1
-_SEARCH_REQUEST_GAP = _MIN_REQUEST_GAP * (_SEARCH_CREDITS / _LIST_CREDITS)
-
 # Coalesces concurrent calls for one DOI / author ID: the four unified paper tools
 # and the OpenAlex-only ones share a single fetch per paper.
 _single_flight = singleflight.SingleFlight()
@@ -102,9 +88,9 @@ def _get_client() -> httpx.AsyncClient:
 _throttle = Throttle(
     namespace=NAMESPACE,
     label=LABEL,
-    max_concurrent=_MAX_CONCURRENT,
-    min_gap_seconds=_MIN_REQUEST_GAP,
-    max_pending=_MAX_PENDING,
+    max_concurrent=4,
+    min_gap_seconds=0.1,
+    max_pending=5,
 )
 
 
@@ -117,7 +103,8 @@ async def _throttled_get(url: str, *, metered: bool = True, **kwargs: Any) -> ht
     return await _throttle.get(_get_client(), url, metered=metered, **kwargs)
 
 
-_search_gap = SubGap(_throttle, min_gap_seconds=_SEARCH_REQUEST_GAP)
+# `search=` lists cost 10 credits where `filter=` lists cost 1 and singletons 0.
+_search_gap = SubGap(_throttle, min_gap_seconds=1.0)
 
 
 async def _throttled_search_get(url: str, **kwargs: Any) -> httpx.Response:

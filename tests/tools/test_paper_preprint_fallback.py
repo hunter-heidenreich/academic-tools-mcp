@@ -15,7 +15,6 @@ from typing import Any
 
 import pytest
 
-from academic_tools_mcp import server
 from academic_tools_mcp.providers import arxiv, biorxiv, openalex
 from academic_tools_mcp.tools import paper
 from tests.helpers.provider_fakes import (
@@ -183,7 +182,7 @@ class TestFallsBackOnUpstreamTransient:
     async def test_metadata(self, monkeypatch: pytest.MonkeyPatch, spec: _PreprintSpec) -> None:
         asked = _serve(monkeypatch, spec, spec.transient_error, spec.work)
 
-        result = await server.get_paper_metadata(spec.identifier)
+        result = await paper.get_paper_metadata(spec.identifier)
 
         assert asked == [(spec.expected_doi, False)]
         assert result["_source"] == "openalex"
@@ -195,7 +194,7 @@ class TestFallsBackOnUpstreamTransient:
     async def test_authors(self, monkeypatch: pytest.MonkeyPatch, spec: _PreprintSpec) -> None:
         _serve(monkeypatch, spec, spec.transient_error, spec.work)
 
-        result = await server.get_paper_authors(spec.identifier)
+        result = await paper.get_paper_authors(spec.identifier)
 
         assert result["_source"] == "openalex"
         assert result["_canonical_id"] == spec.identifier
@@ -207,7 +206,7 @@ class TestFallsBackOnUpstreamTransient:
     async def test_abstract(self, monkeypatch: pytest.MonkeyPatch, spec: _PreprintSpec) -> None:
         _serve(monkeypatch, spec, spec.transient_error, spec.work)
 
-        result = await server.get_paper_abstract(spec.identifier)
+        result = await paper.get_paper_abstract(spec.identifier)
 
         assert result["_source"] == "openalex"
         assert result["_canonical_id"] == spec.identifier
@@ -218,7 +217,7 @@ class TestFallsBackOnUpstreamTransient:
     async def test_bibtex(self, monkeypatch: pytest.MonkeyPatch, spec: _PreprintSpec) -> None:
         _serve(monkeypatch, spec, spec.transient_error, spec.work)
 
-        result = await server.get_paper_bibtex(spec.identifier)
+        result = await paper.get_paper_bibtex(spec.identifier)
 
         assert result["_source"] == "openalex"
         assert result["_canonical_id"] == spec.identifier
@@ -229,7 +228,7 @@ class TestFallsBackOnUpstreamTransient:
     async def test_batch(self, monkeypatch: pytest.MonkeyPatch, spec: _PreprintSpec) -> None:
         asked = _serve(monkeypatch, spec, spec.transient_error, spec.work)
 
-        result = await server.get_papers_metadata([spec.identifier])
+        result = await paper.get_papers_metadata([spec.identifier])
 
         assert asked == [(spec.expected_doi, False)]
         entry = result["papers"][0]
@@ -245,7 +244,7 @@ class TestFallsBackOnUpstreamTransient:
     ) -> None:
         asked = _serve(monkeypatch, spec, spec.transient_error, spec.work)
 
-        result = await server.get_paper_metadata(spec.identifier, follow_published=True)
+        result = await paper.get_paper_metadata(spec.identifier, follow_published=True)
 
         assert asked == [(spec.expected_doi, False)], "only the fallback lookup; no journal chain"
         assert result["_source"] == "openalex"
@@ -259,7 +258,7 @@ class TestFallsBackOnUpstreamTransient:
     ) -> None:
         asked = _serve(monkeypatch, spec, spec.native_record, spec.work)
 
-        result = await server.get_paper_metadata(spec.identifier)
+        result = await paper.get_paper_metadata(spec.identifier)
 
         assert asked == []
         assert result["_source"] == spec.source
@@ -281,7 +280,7 @@ class TestArxivTransientErrorVariants:
     ) -> None:
         asked = _serve(monkeypatch, _ARXIV_SPEC, error, _ARXIV_WORK)
 
-        result = await server.get_paper_metadata(_ARXIV_ID)
+        result = await paper.get_paper_metadata(_ARXIV_ID)
 
         assert asked == [(_DATACITE_DOI, False)]
         assert result["_source"] == "openalex"
@@ -320,7 +319,7 @@ class TestDataCiteDoiConstruction:
     ) -> None:
         asked = _serve(monkeypatch, _ARXIV_SPEC, _EDGE_403_ERROR, _ARXIV_WORK)
 
-        result = await server.get_paper_metadata(identifier)
+        result = await paper.get_paper_metadata(identifier)
 
         assert asked == [(expected_doi, False)]
         assert result["_source"] == "openalex"
@@ -335,7 +334,7 @@ class TestForceRefreshPropagation:
     ) -> None:
         asked = _serve(monkeypatch, _ARXIV_SPEC, _EDGE_403_ERROR, _ARXIV_WORK)
 
-        result = await server.get_paper_metadata(_ARXIV_ID, force_refresh=True)
+        result = await paper.get_paper_metadata(_ARXIV_ID, force_refresh=True)
 
         assert asked == [(_DATACITE_DOI, True)]
         assert result["arxiv_unavailable"] is True
@@ -344,7 +343,7 @@ class TestForceRefreshPropagation:
     async def test_batch_propagates_force_refresh(self, monkeypatch: pytest.MonkeyPatch) -> None:
         asked = _serve(monkeypatch, _ARXIV_SPEC, _EDGE_403_ERROR, _ARXIV_WORK)
 
-        result = await server.get_papers_metadata([_ARXIV_ID], force_refresh=True)
+        result = await paper.get_papers_metadata([_ARXIV_ID], force_refresh=True)
 
         assert asked == [(_DATACITE_DOI, True)]
         assert result["papers"][0]["arxiv_unavailable"] is True
@@ -373,7 +372,7 @@ class TestDoesNotFallBack:
         error = error_by_kind[kind]
         asked = _serve(monkeypatch, spec, error, spec.work)
 
-        result = await server.get_paper_metadata(spec.identifier)
+        result = await paper.get_paper_metadata(spec.identifier)
 
         assert asked == []
         assert result["error"] == error["error"]
@@ -403,7 +402,7 @@ class TestDoesNotFallBack:
     ) -> None:
         asked = _serve(monkeypatch, _ARXIV_SPEC, error, _ARXIV_WORK)
 
-        result = await server.get_papers_metadata([_ARXIV_ID])
+        result = await paper.get_papers_metadata([_ARXIV_ID])
 
         assert asked == []
         entry = result["papers"][0]
@@ -422,7 +421,7 @@ class TestOpenAlexAlsoFails:
             monkeypatch, spec, spec.transient_error, {"error": "OpenAlex 503", "retryable": True}
         )
 
-        result = await server.get_paper_bibtex(spec.identifier)
+        result = await paper.get_paper_bibtex(spec.identifier)
 
         assert result["error"] == spec.transient_error["error"]
         assert result["retryable"] is True
@@ -437,7 +436,7 @@ class TestOpenAlexAlsoFails:
             monkeypatch, spec, spec.transient_error, {"error": "No work found", "not_found": True}
         )
 
-        result = await server.get_paper_abstract(spec.identifier)
+        result = await paper.get_paper_abstract(spec.identifier)
 
         assert result["error"] == spec.transient_error["error"]
         assert "openalex_fallback_retryable" not in result
@@ -468,7 +467,7 @@ class TestOpenAlexAlsoFails:
             {"error": "OpenAlex HTTP 503", "retryable": True},
         )
 
-        result = await server.get_papers_metadata([_ARXIV_ID])
+        result = await paper.get_papers_metadata([_ARXIV_ID])
 
         entry = result["papers"][0]
         assert entry["_input"] == _ARXIV_ID
@@ -487,7 +486,7 @@ class TestOpenAlexAlsoFails:
             {"error": "No work found", "not_found": True},
         )
 
-        result = await server.get_papers_metadata([_ARXIV_ID])
+        result = await paper.get_papers_metadata([_ARXIV_ID])
 
         entry = result["papers"][0]
         assert entry["_input"] == _ARXIV_ID

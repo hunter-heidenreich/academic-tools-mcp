@@ -630,7 +630,7 @@ class TestDownloadPdfMetadataBranches:
             return {"links": [{"title": "pdf", "href": "http://example.com/x.pdf"}]}
 
         monkeypatch.setattr(arxiv, "get_paper", fake_get_paper)
-        monkeypatch.setattr(arxiv, "_request_slot", _passthrough_slot)
+        monkeypatch.setattr(arxiv._throttle, "slot", _passthrough_slot)
         install_stream(monkeypatch, mock_stream_response())
 
         result = await arxiv.download_pdf("2301.00001", force_refresh=force)

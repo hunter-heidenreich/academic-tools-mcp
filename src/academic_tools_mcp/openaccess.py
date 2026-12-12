@@ -12,7 +12,6 @@ rejecting non-HTTP(S) schemes and loopback, RFC 1918 private, link-local /
 cloud-metadata, or reserved addresses before a request is sent.
 """
 
-from contextlib import AbstractAsyncContextManager
 from pathlib import Path
 from typing import Any
 
@@ -30,13 +29,6 @@ NAMESPACE = "oa_download"
 
 # Agent-facing provider name; it prefixes every error this module returns.
 LABEL = "OA download"
-
-# The slot is held for the whole stream, so this caps concurrent downloads, not requests.
-_MAX_CONCURRENT = 2
-
-# The gap alone is per host (per_host=True below): one journal's DOIs all hit one domain.
-_MIN_REQUEST_GAP = 1.0
-_MAX_PENDING = 5
 
 _single_flight = singleflight.SingleFlight()
 
@@ -65,16 +57,13 @@ def _get_client() -> httpx.AsyncClient:
 _throttle = Throttle(
     namespace=NAMESPACE,
     label=LABEL,
-    max_concurrent=_MAX_CONCURRENT,
-    min_gap_seconds=_MIN_REQUEST_GAP,
-    max_pending=_MAX_PENDING,
+    # Held for the whole stream, so this caps concurrent downloads, not requests.
+    max_concurrent=2,
+    # Per-host: one journal's DOIs all hit one domain.
+    min_gap_seconds=1.0,
+    max_pending=5,
     per_host=True,
 )
-
-
-def _request_slot(url: str) -> AbstractAsyncContextManager[None]:
-    """Rate-limit slot for one OA fetch (``Throttle.slot``); the test seam."""
-    return _throttle.slot(url)
 
 
 async def _resolve_and_download(
@@ -113,7 +102,7 @@ async def _resolve_and_download(
         dest,
         # Keyed pre-redirect: the slot predates the response, so a chase is paced
         # under the first host's netloc.
-        slot_factory=lambda: _request_slot(url),
+        slot_factory=lambda: _throttle.slot(url),
         namespace=NAMESPACE,
         provider_label=LABEL,
         timeout=_PDF_TIMEOUT_SECONDS,

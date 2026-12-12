@@ -10,9 +10,8 @@ from typing import Any
 
 import pytest
 
-from academic_tools_mcp import server
 from academic_tools_mcp.providers import openalex, paperswithcode
-from academic_tools_mcp.tools import paperswithcode as catalog
+from academic_tools_mcp.tools import paperswithcode as catalog, paperswithcode as pwc_tools
 from tests.helpers.provider_fakes import stub_async
 
 _RECORD: dict[str, Any] = {
@@ -87,7 +86,7 @@ class TestGetPaperCode:
     async def test_ranks_official_first_then_stars_and_truncates(self, monkeypatch):
         _patch_paper(monkeypatch, _RECORD)
 
-        result = await server.get_paper_code("arXiv:1706.03762v7", max_repositories=3)
+        result = await pwc_tools.get_paper_code("arXiv:1706.03762v7", max_repositories=3)
 
         assert [r["url"] for r in result["repositories"]] == ["u-official", "u-many", "u-few"]
         assert result["repositories_truncated"] is True
@@ -99,7 +98,7 @@ class TestGetPaperCode:
     async def test_upstream_total_beyond_the_list_still_reads_truncated(self, monkeypatch):
         _patch_paper(monkeypatch, {**_RECORD, "repository_count": 595})
 
-        result = await server.get_paper_code("1706.03762", max_repositories=50)
+        result = await pwc_tools.get_paper_code("1706.03762", max_repositories=50)
 
         assert len(result["repositories"]) == 4
         assert result["repositories_truncated"] is True
@@ -108,14 +107,14 @@ class TestGetPaperCode:
     async def test_a_missing_total_falls_back_to_the_list(self, monkeypatch):
         _patch_paper(monkeypatch, {**_RECORD, "repository_count": None})
 
-        result = await server.get_paper_code("1706.03762", max_repositories=50)
+        result = await pwc_tools.get_paper_code("1706.03762", max_repositories=50)
 
         assert result["repository_count"] == 4
         assert result["repositories_truncated"] is False
 
     @pytest.mark.asyncio
     async def test_a_doi_gets_the_arxiv_suggestion(self, monkeypatch):
-        result = await server.get_paper_code("10.1234/example")
+        result = await pwc_tools.get_paper_code("10.1234/example")
 
         assert result["not_found"] is True
         assert "get_paper_metadata" in result["suggestion"]
@@ -124,7 +123,7 @@ class TestGetPaperCode:
     async def test_an_uncatalogued_paper_points_at_search(self, monkeypatch):
         _patch_paper(monkeypatch, {"error": "none", "not_found": True})
 
-        result = await server.get_paper_code("2301.00001")
+        result = await pwc_tools.get_paper_code("2301.00001")
 
         assert "search_paperswithcode" in result["suggestion"]
 
@@ -132,7 +131,7 @@ class TestGetPaperCode:
     async def test_a_rate_limit_says_stop_calling(self, monkeypatch):
         _patch_paper(monkeypatch, {"error": "429", "retryable": True, "retry_after_seconds": 30})
 
-        result = await server.get_paper_code("1706.03762")
+        result = await pwc_tools.get_paper_code("1706.03762")
 
         assert "retry_after_seconds" in result["suggestion"]
 
@@ -142,7 +141,7 @@ class TestGetPaperCatalog:
     async def test_hf_authors_keeps_only_linked_accounts(self, monkeypatch):
         _patch_paper(monkeypatch, _RECORD)
 
-        result = await server.get_paper_catalog("1706.03762")
+        result = await pwc_tools.get_paper_catalog("1706.03762")
 
         assert result["hf_authors"] == [{"name": "Ashish Vaswani", "hf_username": "essentialite"}]
         assert "repositories" not in result
@@ -159,7 +158,7 @@ class TestPagedTools:
             {"total_results": 3, "next_page": 2, "evaluations": [_ROW]},
         )
 
-        result = await server.get_paper_evaluations("1706.03762", page=1, page_size=1)
+        result = await pwc_tools.get_paper_evaluations("1706.03762", page=1, page_size=1)
 
         assert eval_calls[0][0][0]["pwc_id"] == "755"
         assert result["has_more"] is True and result["total_results"] == 3
@@ -180,7 +179,7 @@ class TestPagedTools:
             },
         )
 
-        result = await server.get_benchmark_leaderboard("wmt14")
+        result = await pwc_tools.get_benchmark_leaderboard("wmt14")
 
         assert result["total_results"] == 0 and result["has_more"] is False
         assert "benchmark" not in result["evaluations"][0]
@@ -195,7 +194,7 @@ class TestPagedTools:
             {"next_page": 2, "results": [{"title": "Hit"}]},
         )
 
-        result = await server.search_paperswithcode("attention")
+        result = await pwc_tools.search_paperswithcode("attention")
 
         assert result == {
             "page": 1,
@@ -208,7 +207,7 @@ class TestPagedTools:
     async def test_task_not_found_suggests_the_catalog(self, monkeypatch):
         stub_async(monkeypatch, paperswithcode, "get_task", {"error": "none", "not_found": True})
 
-        result = await server.get_pwc_task("nope")
+        result = await pwc_tools.get_pwc_task("nope")
 
         assert "get_paper_catalog" in result["suggestion"]
 
@@ -225,7 +224,7 @@ class TestSuggestionsCoverEveryVerdict:
     async def test_a_transient_failure_without_a_retry_after_says_retry(self, monkeypatch):
         _patch_paper(monkeypatch, {"error": "503", "retryable": True})
 
-        result = await server.get_paper_code("1706.03762")
+        result = await pwc_tools.get_paper_code("1706.03762")
 
         assert "retry shortly" in result["suggestion"]
         assert "retry_after_seconds" not in result["suggestion"]
@@ -234,7 +233,7 @@ class TestSuggestionsCoverEveryVerdict:
     async def test_an_unclassified_refusal_blames_the_arguments(self, monkeypatch):
         _patch_paper(monkeypatch, {"error": "400 Bad Request"})
 
-        result = await server.get_paper_code("1706.03762")
+        result = await pwc_tools.get_paper_code("1706.03762")
 
         assert "rejected the request" in result["suggestion"]
 
@@ -247,7 +246,7 @@ class TestSuggestionsCoverEveryVerdict:
         """
         _patch_paper(monkeypatch, {"error": "none", "not_found": True})
 
-        for tool in (server.get_paper_code, server.get_paper_catalog):
+        for tool in (pwc_tools.get_paper_code, pwc_tools.get_paper_catalog):
             assert "suggestion" in await tool("1706.03762")
 
 
@@ -263,8 +262,8 @@ class TestCatalogForceRefreshThreading:
     async def test_paper_tools_thread_the_flag(self, monkeypatch, flag):
         calls = _patch_paper(monkeypatch, _RECORD)
 
-        await server.get_paper_code("1706.03762", force_refresh=flag)
-        await server.get_paper_catalog("1706.03762", force_refresh=flag)
+        await pwc_tools.get_paper_code("1706.03762", force_refresh=flag)
+        await pwc_tools.get_paper_catalog("1706.03762", force_refresh=flag)
 
         assert [kw["force_refresh"] for _, kw in calls] == [flag, flag]
 
@@ -279,7 +278,7 @@ class TestCatalogForceRefreshThreading:
             {"total_results": 1, "next_page": None, "evaluations": []},
         )
 
-        await server.get_paper_evaluations("1706.03762", force_refresh=flag)
+        await pwc_tools.get_paper_evaluations("1706.03762", force_refresh=flag)
 
         assert [kw["force_refresh"] for _, kw in paper_calls] == [flag]
         assert [kw["force_refresh"] for _, kw in eval_calls] == [flag]
@@ -299,7 +298,7 @@ class TestCatalogForceRefreshThreading:
             },
         )
 
-        await server.get_benchmark_leaderboard("wmt14", force_refresh=flag)
+        await pwc_tools.get_benchmark_leaderboard("wmt14", force_refresh=flag)
 
         assert [kw["force_refresh"] for _, kw in calls] == [flag]
 
@@ -327,9 +326,9 @@ class TestCatalogNonArxivResolution:
             {"total_results": 1, "next_page": None, "evaluations": [_ROW]},
         )
 
-        code = await server.get_paper_code("10.5555/3295222.3295349")
-        cat = await server.get_paper_catalog("10.5555/3295222.3295349")
-        evals = await server.get_paper_evaluations("10.5555/3295222.3295349")
+        code = await pwc_tools.get_paper_code("10.5555/3295222.3295349")
+        cat = await pwc_tools.get_paper_catalog("10.5555/3295222.3295349")
+        evals = await pwc_tools.get_paper_evaluations("10.5555/3295222.3295349")
 
         assert all(args[0] == "10.5555/3295222.3295349" for args, _ in oa_calls)
         assert [args[0] for args, _ in pwc_calls] == ["1706.03762", "1706.03762", "1706.03762"]
@@ -353,7 +352,7 @@ class TestCatalogNonArxivResolution:
         )
         pwc_calls = _patch_paper(monkeypatch, {**_RECORD, "arxiv_id": "math.GT/0309136"})
 
-        result = await server.get_paper_code("10.1090/jams/1")
+        result = await pwc_tools.get_paper_code("10.1090/jams/1")
 
         assert [args[0] for args, _ in pwc_calls] == ["math.GT/0309136"]
         assert result["arxiv_id"] == "math.gt/0309136"
@@ -384,8 +383,8 @@ class TestCatalogNonArxivResolution:
         )
         pwc_calls = _patch_paper(monkeypatch, _RECORD)
 
-        by_pmid = await server.get_paper_code("pmid:20079334")
-        by_work = await server.get_paper_catalog("W2963403868", force_refresh=True)
+        by_pmid = await pwc_tools.get_paper_code("pmid:20079334")
+        by_work = await pwc_tools.get_paper_catalog("W2963403868", force_refresh=True)
 
         assert by_pmid["arxiv_id"] == "1706.03762"
         assert by_work["arxiv_id"] == "1706.03762"
@@ -401,7 +400,7 @@ class TestCatalogNonArxivResolution:
             {"id": "https://openalex.org/W1", "doi": "https://doi.org/10.1038/nature12373"},
         )
 
-        result = await server.get_paper_code("10.1038/nature12373")
+        result = await pwc_tools.get_paper_code("10.1038/nature12373")
 
         assert result["not_found"] is True
         assert "get_paper_metadata" in result["suggestion"]
@@ -410,7 +409,7 @@ class TestCatalogNonArxivResolution:
     async def test_transient_openalex_error_forwards_retryable_with_suggestion(self, monkeypatch):
         stub_async(monkeypatch, openalex, "get_work", {"error": "503", "retryable": True})
 
-        result = await server.get_paper_code("10.5555/3295222.3295349")
+        result = await pwc_tools.get_paper_code("10.5555/3295222.3295349")
 
         assert result["retryable"] is True
         assert "get_paper_metadata" in result["suggestion"]
@@ -419,7 +418,7 @@ class TestCatalogNonArxivResolution:
     async def test_pmid_trade_error_returns_without_calling_pwc(self, monkeypatch):
         stub_async(monkeypatch, openalex, "resolve_pmid", {"error": "503", "retryable": True})
 
-        result = await server.get_paper_code("pmid:20079334")
+        result = await pwc_tools.get_paper_code("pmid:20079334")
 
         assert result["retryable"] is True
         assert "pubmed.ncbi.nlm.nih.gov" in result["suggestion"]

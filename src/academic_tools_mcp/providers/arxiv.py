@@ -62,14 +62,6 @@ _HTML_MARKER = "ltx_document"
 # Agent-facing provider name; every site that names us reads it.
 LABEL = "arXiv"
 
-# concurrency=1 is arXiv's documented "single connection" rule; _MAX_PENDING x
-# _MIN_REQUEST_GAP bounds how long a queued caller blocks before backpressure.
-# The gap is above the documented rate: sampled, a request close behind a rejection draws
-# another, and it is also the floor `Throttle.get` gives `get_with_retry`'s backoff.
-_MAX_CONCURRENT = 1
-_MIN_REQUEST_GAP = 5.0
-_MAX_PENDING = 5
-
 _single_flight = singleflight.SingleFlight()
 
 # Short: an arXiv id goes live mid-session, so a 404 at 9am should clear by 10am.
@@ -121,16 +113,14 @@ def _get_client() -> httpx.AsyncClient:
 _throttle = Throttle(
     namespace=NAMESPACE,
     label=LABEL,
-    max_concurrent=_MAX_CONCURRENT,
-    min_gap_seconds=_MIN_REQUEST_GAP,
-    max_pending=_MAX_PENDING,
+    # concurrency=1 is arXiv's documented "single connection" rule; max_pending * min_gap
+    # bounds how long a queued caller blocks before backpressure.
+    max_concurrent=1,
+    min_gap_seconds=5.0,
+    max_pending=5,
     # Above the shared default: an arXiv penalty-box outlasts one retry's backoff.
     retry_attempts=3,
 )
-
-
-# Module-level alias: it is a test seam.
-_request_slot = _throttle.slot
 
 
 async def _throttled_get(url: str, **kwargs: Any) -> httpx.Response:
@@ -627,7 +617,7 @@ async def download_pdf(arxiv_id: str, *, force_refresh: bool = False) -> dict[st
         canonical=canonical,
         resolve_url=_resolve_url,
         client_factory=_get_client,
-        slot_factory=_request_slot,
+        slot_factory=_throttle.slot,
         timeout=_PDF_TIMEOUT_SECONDS,
         neg_ttl=_NEG_TTL_SECONDS,
         not_found_message=f"No PDF found for arXiv ID: {arxiv_id}",

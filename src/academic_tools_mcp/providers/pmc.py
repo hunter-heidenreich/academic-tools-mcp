@@ -26,11 +26,6 @@ LABEL = "Europe PMC"
 _BASE_URL = "https://www.ebi.ac.uk/europepmc/webservices/rest"
 _JATS_TIMEOUT_SECONDS = 60.0
 
-# Polite pacing against Europe PMC's public REST API.
-_MAX_CONCURRENT = 2
-_MIN_REQUEST_GAP = 0.35
-_MAX_PENDING = 4
-
 # A paper absent from PMC Open Access stays absent; 24h avoids repeating misses.
 _NEG_TTL_SECONDS = 86400.0
 
@@ -39,9 +34,10 @@ _single_flight = singleflight.SingleFlight()
 _throttle = Throttle(
     namespace=NAMESPACE,
     label=LABEL,
-    max_concurrent=_MAX_CONCURRENT,
-    min_gap_seconds=_MIN_REQUEST_GAP,
-    max_pending=_MAX_PENDING,
+    # Polite pacing against Europe PMC's public REST API.
+    max_concurrent=2,
+    min_gap_seconds=0.35,
+    max_pending=4,
 )
 
 
@@ -53,17 +49,6 @@ def _get_client() -> httpx.AsyncClient:
 async def _throttled_get(url: str, **kwargs: Any) -> httpx.Response:
     """GET at Europe PMC's rate. Url-only: ``_get_client`` is the only place to configure it."""
     return await _throttle.get(_get_client(), url, **kwargs)
-
-
-def normalize_pmcid(raw: str) -> str | None:
-    """Extract a canonical ``PMC<digits>`` ID from a bare ID or PMC URL, else ``None``."""
-    normalized = openalex.normalize_pmcid(raw)
-    return normalized if openalex.is_pmcid(normalized) else None
-
-
-def extract_pmcid(work: dict[str, Any]) -> str | None:
-    """Extract a canonical PMCID from an OpenAlex work dict's ``ids.pmcid``, else ``None``."""
-    return openalex.work_pmcid(work)
 
 
 def _canonical_key(identifier: str) -> str:
@@ -96,7 +81,7 @@ async def get_jats(identifier: str, *, force_refresh: bool = False) -> dict[str,
                 return not_found(f"No PMC JATS full text for: {identifier}")
             return work
 
-        pmcid = extract_pmcid(work)
+        pmcid = openalex.work_pmcid(work)
         if pmcid is None:
             return not_found(f"No PMCID recorded in OpenAlex for: {identifier}")
 

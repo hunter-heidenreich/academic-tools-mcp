@@ -10,9 +10,9 @@ from typing import Any
 import httpx
 import pytest
 
-from academic_tools_mcp import server
 from academic_tools_mcp.net import http
 from academic_tools_mcp.providers import arxiv, biorxiv, openalex
+from academic_tools_mcp.tools import paper
 from tests.helpers.provider_fakes import (
     make_arxiv_paper,
     make_biorxiv_paper,
@@ -80,7 +80,7 @@ class TestFollowPublished:
         stub_async(monkeypatch, spec.provider, "get_paper", spec.entry)
         stub_async_fail(monkeypatch, openalex, "get_work", "must not call OpenAlex when False")
 
-        result = await server.get_paper_metadata(spec.identifier)
+        result = await paper.get_paper_metadata(spec.identifier)
         assert result["_source"] == spec.source
         assert "followed_published" not in result
 
@@ -90,7 +90,7 @@ class TestFollowPublished:
         stub_async(monkeypatch, spec.provider, "get_paper", spec.unpublished_entry)
         stub_async_fail(monkeypatch, openalex, "get_work", "must not call OpenAlex without DOI")
 
-        result = await server.get_paper_metadata(spec.identifier, follow_published=True)
+        result = await paper.get_paper_metadata(spec.identifier, follow_published=True)
         assert result["_source"] == spec.source
         assert "followed_published" not in result
 
@@ -114,7 +114,7 @@ class TestFollowPublished:
             ),
         )
 
-        result = await server.get_paper_metadata(spec.identifier, follow_published=True)
+        result = await paper.get_paper_metadata(spec.identifier, follow_published=True)
         assert [args[0] for args, _ in calls] == [spec.published_doi]
         assert result["_source"] == f"openalex_via_{spec.source}"
         assert result["_canonical_id"] == spec.published_doi.lower()
@@ -137,7 +137,7 @@ class TestFollowPublished:
         stub_async(monkeypatch, spec.provider, "get_paper", spec.entry)
         stub_async(monkeypatch, openalex, "get_work", work_error)
 
-        result = await server.get_paper_metadata(spec.identifier, follow_published=True)
+        result = await paper.get_paper_metadata(spec.identifier, follow_published=True)
         assert result["_source"] == spec.source
         assert result["followed_published"] is False
         assert result.get("published_lookup_retryable", False) is retryable
@@ -152,7 +152,7 @@ class TestFollowPublished:
         )
         calls = stub_async(monkeypatch, openalex, "get_work", {"title": "String Junctions"})
 
-        await server.get_paper_metadata("hep-th/9901001", follow_published=True)
+        await paper.get_paper_metadata("hep-th/9901001", follow_published=True)
         assert [args[0] for args, _ in calls] == ["10.1143/PTP.101.1155"]
 
 
@@ -187,9 +187,7 @@ class TestPublishedLookupRetryVerdict:
 
         for err in produced:
             stub_async(monkeypatch, openalex, "get_work", dict(err))
-            result = await server.get_paper_metadata(
-                _BIORXIV_SPEC.identifier, follow_published=True
-            )
+            result = await paper.get_paper_metadata(_BIORXIV_SPEC.identifier, follow_published=True)
             assert result["followed_published"] is False
             tagged = result.get("published_lookup_retryable") is True
             assert tagged == (err.get("retryable") is True), err

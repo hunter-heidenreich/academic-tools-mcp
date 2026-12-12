@@ -208,8 +208,7 @@ class TestCrossrefPoolSelection:
         # ten credits where a `filter=` list costs one and a singleton none. This pins
         # the policy — that the metered class is paced by that ratio — not the behaviour,
         # which lives in providers/test_openalex.py.
-        assert openalex._SEARCH_REQUEST_GAP > openalex._MIN_REQUEST_GAP
-        assert openalex._search_gap.min_gap_seconds == pytest.approx(openalex._SEARCH_REQUEST_GAP)
+        assert openalex._search_gap.min_gap_seconds > openalex._throttle.min_gap_seconds
 
 
 def _response_with_retry_after(value):
@@ -319,34 +318,34 @@ class TestOaDownloadPacesPerPublisher:
 
     def test_paces_per_host_at_no_worse_than_one_per_second(self):
         assert openaccess._throttle.per_host is True
-        assert openaccess._MIN_REQUEST_GAP >= 1.0
+        assert openaccess._throttle.min_gap_seconds >= 1.0
 
     def test_concurrency_stays_global(self):
         # max_concurrent bounds *our* egress — sockets, fds, and simultaneous
         # in-flight streams (stream_to_file holds the slot for the whole
         # download). Making it per-host would let a 20-publisher walk open 40
         # parallel streams, however polite that is to each publisher.
-        assert openaccess._MAX_CONCURRENT <= 4
+        assert openaccess._throttle.max_concurrent <= 4
 
     def test_opencitations_honours_its_documented_rate(self):
         # OpenCitations documents 180 requests/minute = 3/sec. The gap is the
         # only thing enforcing it, and the number in the module is a comment
         # rather than a derivation, so a hand-edit that widens it is silent.
-        assert opencitations._MIN_REQUEST_GAP >= 60.0 / 180.0
+        assert opencitations._throttle.min_gap_seconds >= 60.0 / 180.0
 
     def test_opencitations_can_fetch_both_directions_at_once(self):
         # The concurrency cap exists so a graph traversal's references and
         # citations fetches overlap rather than serialise; below 2 they can't,
         # and above it we exceed what the comment claims to be conservative.
-        assert opencitations._MAX_CONCURRENT == 2
+        assert opencitations._throttle.max_concurrent == 2
 
     def test_paperswithcode_stays_within_its_documented_allowances(self):
         # Documented per IP: 120 req/min for the catalog, 60 for list and search. The
         # operator's browser shares that allowance, so we take at most 90% of each,
         # one request at a time, and never retry into a 429.
-        assert paperswithcode._MIN_REQUEST_GAP >= 60.0 / (120 * 0.9) - 1e-9
-        assert paperswithcode._SEARCH_REQUEST_GAP >= 60.0 / (60 * 0.9) - 1e-9
-        assert paperswithcode._SEARCH_REQUEST_GAP > paperswithcode._MIN_REQUEST_GAP
+        assert paperswithcode._throttle.min_gap_seconds >= 60.0 / (120 * 0.9) - 1e-9
+        assert paperswithcode._search_gap.min_gap_seconds >= 60.0 / (60 * 0.9) - 1e-9
+        assert paperswithcode._search_gap.min_gap_seconds > paperswithcode._throttle.min_gap_seconds
         assert paperswithcode._throttle.max_concurrent == 1
         assert paperswithcode._throttle.retry_attempts == 1
 

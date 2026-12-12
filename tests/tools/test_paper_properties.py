@@ -25,7 +25,6 @@ from typing import Any
 import pytest
 from hypothesis import HealthCheck, given, settings, strategies as st
 
-from academic_tools_mcp import server
 from academic_tools_mcp.providers import arxiv, biorxiv, openalex
 from academic_tools_mcp.tools import formatting, paper
 from academic_tools_mcp.util import doinorm
@@ -114,7 +113,7 @@ def test_the_author_walk_closes_for_every_source(
         page = 1
         while True:
             result = asyncio.run(
-                server.get_paper_authors(identifier, page=page, page_size=page_size)
+                paper.get_paper_authors(identifier, page=page, page_size=page_size)
             )
             assert result["author_count"] == len(names)
             assert len(result["authors"]) <= page_size
@@ -137,7 +136,7 @@ def test_a_page_past_the_end_is_empty_not_a_slice_from_the_end(
     _serve(monkeypatch, names)
 
     for identifier in _IDENTIFIERS:
-        result = asyncio.run(server.get_paper_authors(identifier, page=page, page_size=page_size))
+        result = asyncio.run(paper.get_paper_authors(identifier, page=page, page_size=page_size))
         assert result["page"] == page
         assert result["page_size"] == page_size
         if (page - 1) * page_size >= len(names):
@@ -250,7 +249,7 @@ def test_any_openalex_author_profile_formats_without_raising(
         return {"id": "A1", "display_name": "N", **profile}
 
     monkeypatch.setattr(openalex, "get_author", fake_author)
-    out = asyncio.run(server.get_author("A1"))
+    out = asyncio.run(paper.get_author("A1"))
     assert len(out["top_topics"]) <= 5
     assert all(isinstance(n, str) for n in out["current_institutions"])
     for aff in out["affiliations"]:
@@ -283,7 +282,7 @@ def test_the_batch_answers_every_input_exactly_once_in_input_order(
     calls = [i for ident in idents for i in (ident, ident)]
     _serve(monkeypatch)
 
-    result = asyncio.run(server.get_papers_metadata(identifiers=calls))
+    result = asyncio.run(paper.get_papers_metadata(identifiers=calls))
 
     assert result["count"] == len(calls)
     assert [p["_input"] for p in result["papers"]] == calls
@@ -305,14 +304,14 @@ def test_every_spelling_of_one_doi_echoes_one_canonical_id(
 
     for spelling in spellings:
         for tool in (
-            server.get_paper_metadata,
-            server.get_paper_authors,
-            server.get_paper_abstract,
-            server.get_paper_bibtex,
+            paper.get_paper_metadata,
+            paper.get_paper_authors,
+            paper.get_paper_abstract,
+            paper.get_paper_bibtex,
         ):
             result = asyncio.run(tool(spelling))
             assert result["_canonical_id"] == canonical, f"{tool.__name__}({spelling!r})"
 
-    batch = asyncio.run(server.get_papers_metadata(identifiers=spellings))
+    batch = asyncio.run(paper.get_papers_metadata(identifiers=spellings))
     assert [p["_input"] for p in batch["papers"]] == spellings
     assert {p["_canonical_id"] for p in batch["papers"]} == {canonical}

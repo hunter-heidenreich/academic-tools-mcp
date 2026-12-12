@@ -472,8 +472,8 @@ class TestBuildHeaders:
         # OpenCitations issues the token for usage statistics and says it is not
         # compulsory, so there is no widened tier to take with one.
         monkeypatch.setenv("OPENCITATIONS_ACCESS_TOKEN", "tok-123")
-        assert opencitations._MIN_REQUEST_GAP >= 60.0 / 180.0
-        assert opencitations._MAX_CONCURRENT == 2
+        assert opencitations._throttle.min_gap_seconds >= 60.0 / 180.0
+        assert opencitations._throttle.max_concurrent == 2
 
 
 # ---------------------------------------------------------------------------

@@ -51,11 +51,6 @@ _DOI_INDEX_URL = "https://aclanthology.org/anthology.bib.gz"
 # Generous: PDFs, collection files and the dump share one client.
 _TIMEOUT_SECONDS = 60.0
 
-# Two static hosts, neither with a documented limit, hence no gap.
-_MAX_CONCURRENT = 4
-_MIN_REQUEST_GAP = 0.0
-_MAX_PENDING = 5
-
 # Long: a camera-ready file is static, so a 404 won't resolve in minutes.
 _NEG_ENTITY = "downloads"
 _NEG_TTL_SECONDS = 24 * 60 * 60
@@ -75,19 +70,16 @@ _single_flight = singleflight.SingleFlight()
 _throttle = Throttle(
     namespace=NAMESPACE,
     label=LABEL,
-    max_concurrent=_MAX_CONCURRENT,
-    min_gap_seconds=_MIN_REQUEST_GAP,
-    max_pending=_MAX_PENDING,
+    # Two static hosts, neither with a documented limit, hence no gap.
+    max_concurrent=4,
+    min_gap_seconds=0.0,
+    max_pending=5,
 )
 
 
 def _get_client() -> httpx.AsyncClient:
     """The pooled AsyncClient. Configured here or nowhere — see ``clients.get_client``."""
     return clients.get_client(NAMESPACE, headers=useragent.headers(), timeout=_TIMEOUT_SECONDS)
-
-
-# Module-level alias: it is a test seam.
-_request_slot = _throttle.slot
 
 
 async def _throttled_get(url: str, **kwargs: Any) -> httpx.Response:
@@ -570,7 +562,7 @@ async def download_pdf(identifier: str, *, force_refresh: bool = False) -> dict[
         canonical=aid,
         resolve_url=url,
         client_factory=_get_client,
-        slot_factory=_request_slot,
+        slot_factory=_throttle.slot,
         timeout=_TIMEOUT_SECONDS,
         neg_ttl=_NEG_TTL_SECONDS,
         not_found_message=f"PDF not found on ACL Anthology for: {aid}",
