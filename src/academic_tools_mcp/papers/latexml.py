@@ -139,6 +139,12 @@ def _inline(node: _Node | str) -> str:
     if node.tag in ("br", "img"):
         return " "
     text = "".join(_inline(child) for child in node.children)
+    if node.tag == "a":
+        href = node.attrs.get("href", "").strip()
+        if href.startswith(("http://", "https://")):
+            label = collapse(text)
+            return href if not label or label == href else f"[{label}]({href})"
+        return text
     # A footnote's text reads inline beside the sentence it annotates.
     if "ltx_note_outer" in node.classes:
         return f" [{collapse(text)}] "

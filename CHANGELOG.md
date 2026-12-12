@@ -36,6 +36,18 @@ grouped by milestone rather than per commit.
   layout-preserved text for a page slice (max 10 pages, with `pdftotext -layout` fallback),
   and `render_paper_page` returns a PNG image for visual table/figure verification.
 
+### Changed
+
+- **Paper pipeline & metadata polish:**
+  - `convert_paper` accepts `prefer_pdf=True` to bypass broken/incomplete arXiv HTML
+    or JATS markup and convert the cached PDF directly.
+  - `get_paper_authors` surfaces `raw_affiliations` (OpenAlex `raw_affiliation_strings`
+    and Crossref printed affiliations) alongside disambiguated `institutions`.
+  - arXiv LaTeXML HTML conversion (`papers/latexml.py`) now preserves external
+    `http(s)://` `<a href>` link targets as Markdown `[text](url)`.
+  - OpenAlex `get_work` automatically toggles `/v1` on definitive 404 for legacy
+    `10.26434/chemrxiv.*` DOIs.
+
 ## [2026.12.12] — 2026-12-12
 
 ### Added

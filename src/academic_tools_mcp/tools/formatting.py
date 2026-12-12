@@ -312,6 +312,7 @@ def format_crossref_authors(work: dict[str, Any], start: int, end: int) -> dict[
             "position": a.get("sequence"),
             "is_corresponding": None,
             "institutions": inst_names,
+            "raw_affiliations": inst_names,
         }, inst_names
 
     return authors_page(dict_list(work.get("author")), start, end, build=build)
@@ -329,6 +330,7 @@ def format_openalex_authors(work: dict[str, Any], start: int, end: int) -> dict[
             "position": a.get("author_position"),
             "is_corresponding": a.get("is_corresponding"),
             "institutions": inst_names,
+            "raw_affiliations": str_list(a.get("raw_affiliation_strings")),
         }, inst_names
 
     return authors_page(dict_list(work.get("authorships")), start, end, build=build)
