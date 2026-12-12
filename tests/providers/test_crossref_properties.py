@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 from urllib.parse import unquote, urlsplit
 
-from hypothesis import HealthCheck, given, settings, strategies as st
+from hypothesis import given, strategies as st
 
 from academic_tools_mcp.providers import crossref
 from academic_tools_mcp.util import doinorm
@@ -33,7 +33,6 @@ _search_bodies = st.one_of(
 _bare_dois = bare_dois()
 
 
-@settings(max_examples=100, suppress_health_check=[HealthCheck.function_scoped_fixture])
 @given(body=_search_bodies)
 def test_search_works_never_raises_and_always_returns_one_of_two_shapes(monkeypatch, body):
     """The tool layer indexes straight into these hits, so anything escaping
@@ -53,7 +52,6 @@ def test_search_works_never_raises_and_always_returns_one_of_two_shapes(monkeypa
         assert "total_results" in result
 
 
-@settings(max_examples=100, suppress_health_check=[HealthCheck.function_scoped_fixture])
 @given(doi=_bare_dois)
 def test_the_requested_path_round_trips_to_the_bare_doi(monkeypatch, doi):
     """A surviving reserved character doesn't fail loudly — httpx fetches a

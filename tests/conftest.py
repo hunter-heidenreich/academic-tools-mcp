@@ -26,6 +26,13 @@ from types import ModuleType
 from typing import Any
 
 import pytest
+from hypothesis import HealthCheck, settings
+
+settings.register_profile(
+    "ci_default",
+    suppress_health_check=[HealthCheck.function_scoped_fixture],
+)
+settings.load_profile("ci_default")
 
 # Every setting read by `config.get` / `flag` / `number` anywhere in `src/`,
 # kept honest by `test_conftest_guards.TestConfigEnvScrubbed`.

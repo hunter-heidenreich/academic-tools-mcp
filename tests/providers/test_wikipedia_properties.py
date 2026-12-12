@@ -16,14 +16,12 @@ import asyncio
 from typing import Any
 from urllib.parse import unquote
 
-from hypothesis import HealthCheck, given, settings, strategies as st
+from hypothesis import given, strategies as st
 
 from academic_tools_mcp.providers import wikipedia
 from academic_tools_mcp.store import cache
 from tests.helpers.json_transport import stub_json_responses, stub_no_network
 from tests.helpers.strategies import json_values
-
-_SETTINGS = settings(max_examples=100, suppress_health_check=[HealthCheck.function_scoped_fixture])
 
 # Free-form article titles, including the characters a path segment reserves
 # (`/`, `#`, `?`) — which is exactly what `quote(..., safe="")` exists to
@@ -86,7 +84,6 @@ def test_only_the_leading_character_is_case_folded(title: str) -> None:
 # ---------------------------------------------------------------------------
 
 
-@_SETTINGS
 @given(title=_titles)
 def test_the_requested_path_round_trips_to_the_canonical_title(monkeypatch, title: str) -> None:
     """A surviving reserved character doesn't fail loudly — httpx fetches a
@@ -117,7 +114,6 @@ def test_the_requested_path_round_trips_to_the_canonical_title(monkeypatch, titl
     assert unquote(tail) == wikipedia.canonical_title(title)
 
 
-@_SETTINGS
 @given(title=_titles, spacing=st.sampled_from([" ", "_", "  ", " _ ", "\t"]))
 def test_every_spelling_of_one_title_is_one_fetch(monkeypatch, title: str, spacing: str) -> None:
     """One article, one cache entry. Divergent keying here doesn't fail — it
@@ -153,7 +149,6 @@ _path_shortening_titles = st.builds(
 )
 
 
-@_SETTINGS
 @given(title=_path_shortening_titles)
 def test_a_path_shortening_title_never_reaches_the_network(monkeypatch, title: str) -> None:
     """`quote` cannot escape a `.`/`..` segment — both characters are
@@ -172,7 +167,6 @@ def test_a_path_shortening_title_never_reaches_the_network(monkeypatch, title: s
 # ---------------------------------------------------------------------------
 
 
-@_SETTINGS
 @given(body=_json_values)
 def test_any_body_yields_one_of_two_shapes_and_never_raises(monkeypatch, body: Any) -> None:
     """`get_wikipedia_summary` passes the provider's dict straight to the
@@ -219,7 +213,6 @@ def test_any_body_yields_one_of_two_shapes_and_never_raises(monkeypatch, body: A
     assert result["extract"] == "" or result["type"] == "standard"
 
 
-@_SETTINGS
 @given(body=_json_values)
 def test_only_a_well_formed_body_is_ever_positive_cached(monkeypatch, body: Any) -> None:
     """The expensive half: a wrong-shape 200 cached for the 30-day positive TTL
@@ -235,7 +228,6 @@ def test_only_a_well_formed_body_is_ever_positive_cached(monkeypatch, body: Any)
         assert cached == result
 
 
-@_SETTINGS
 @given(body=_json_values)
 def test_search_never_reports_a_wrong_shape_as_no_matches(monkeypatch, body: Any) -> None:
     """Every hit is a title/url/snippet triple of strings, and a body that isn't a

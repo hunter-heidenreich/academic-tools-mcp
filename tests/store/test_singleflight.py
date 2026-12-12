@@ -24,7 +24,7 @@ coalescing can be observed.
 import asyncio
 
 import pytest
-from hypothesis import HealthCheck, given, settings, strategies as st
+from hypothesis import given, settings, strategies as st
 
 from academic_tools_mcp.store import singleflight
 from academic_tools_mcp.store.singleflight import SingleFlight
@@ -232,7 +232,7 @@ async def test_tuple_keys_are_independent_namespaces():
     assert work_calls == 1
 
 
-@settings(deadline=None, suppress_health_check=[HealthCheck.function_scoped_fixture])
+@settings(deadline=None)
 @given(
     keys=st.lists(st.sampled_from(["a", "b", "c", ("t", 1)]), min_size=1, max_size=12),
 )

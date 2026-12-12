@@ -19,7 +19,7 @@ build them from the same routing; importing them here is the same move that
 file makes with ``from tests.util.test_doinorm_properties import dois``.
 """
 
-from hypothesis import HealthCheck, given, settings, strategies as st
+from hypothesis import given, settings, strategies as st
 
 from academic_tools_mcp import corpus, imports, routing
 from academic_tools_mcp.store import cache, stems
@@ -90,7 +90,7 @@ def test_the_router_and_the_stem_inversion_share_one_grammar(identifier: str) ->
 # ---------------------------------------------------------------------------
 
 
-@settings(suppress_health_check=[HealthCheck.function_scoped_fixture], max_examples=60)
+@settings(max_examples=60)
 @given(arxiv_spellings)
 def test_a_swept_paper_lands_where_the_router_looks(tmp_path_factory, monkeypatch, spelling):
     """Every spelling's legacy ``manual`` file becomes readable under ``arxiv``.
@@ -119,7 +119,7 @@ def test_a_swept_paper_lands_where_the_router_looks(tmp_path_factory, monkeypatc
     assert not legacy.exists() or legacy.stat().st_ino == swept.stat().st_ino
 
 
-@settings(suppress_health_check=[HealthCheck.function_scoped_fixture], max_examples=60)
+@settings(max_examples=60)
 @given(arxiv_spellings)
 def test_the_sweep_is_idempotent(tmp_path_factory, monkeypatch, spelling):
     """A second run has nothing left to move, whatever the spelling."""

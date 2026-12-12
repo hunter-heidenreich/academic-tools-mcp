@@ -13,7 +13,7 @@ from __future__ import annotations
 
 import asyncio
 
-from hypothesis import HealthCheck, given, settings, strategies as st
+from hypothesis import given, settings, strategies as st
 
 from academic_tools_mcp import openaccess, routing
 from academic_tools_mcp.providers import openalex
@@ -78,7 +78,7 @@ def test_a_wrong_shaped_work_yields_no_url_and_never_raises(best, primary, oa):
     assert openalex.best_pdf_url(work) is None
 
 
-@settings(suppress_health_check=[HealthCheck.function_scoped_fixture], max_examples=25)
+@settings(max_examples=25)
 @given(
     body=st.binary(min_size=1, max_size=64).filter(lambda b: not b.startswith(b"%PDF-")),
     content_type=st.sampled_from(["application/pdf", "application/octet-stream", ""]),

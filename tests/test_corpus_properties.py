@@ -19,7 +19,7 @@ been violated by code that passed a hand-written suite:
 
 import re
 
-from hypothesis import HealthCheck, assume, given, settings, strategies as st
+from hypothesis import assume, given, settings, strategies as st
 
 from academic_tools_mcp import corpus, routing
 from academic_tools_mcp.store import cache, stems
@@ -176,7 +176,7 @@ _TRICKY = st.text(alphabet=st.sampled_from("İﬁﬂǄΣΟΔΥΣΣΕΥΣéñ́̈
 
 
 @given(_TRICKY, _TRICKY, st.booleans())
-@settings(suppress_health_check=[HealthCheck.function_scoped_fixture], max_examples=200)
+@settings(max_examples=200)
 def test_snippet_offset_lands_on_the_match_not_beside_it(
     prefix: str, suffix: str, normalize: bool
 ) -> None:
@@ -224,7 +224,7 @@ def _seed_once() -> None:
 
 
 @given(st.text(max_size=60), st.integers(min_value=-3, max_value=80))
-@settings(suppress_health_check=[HealthCheck.function_scoped_fixture], max_examples=150)
+@settings(max_examples=150)
 def test_search_returns_a_well_formed_list_for_any_query(query: str, top_k: int) -> None:
     """Whatever an agent types, `search` answers with hits that obey the contract.
 
@@ -362,7 +362,7 @@ _WORDS = st.sampled_from(["alpha", "beta", "gamma", "delta", "zzz", "the", "and"
 
 
 @given(st.lists(_WORDS, min_size=1, max_size=120))
-@settings(suppress_health_check=[HealthCheck.function_scoped_fixture], max_examples=300)
+@settings(max_examples=300)
 def test_the_window_finds_the_densest_cluster(words: list[str]) -> None:
     """The offset reported is the one with the most distinct terms around it.
 

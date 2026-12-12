@@ -29,18 +29,18 @@ import asyncio
 from typing import Any
 
 import pytest
-from hypothesis import HealthCheck, given, settings, strategies as st
+from hypothesis import given, settings, strategies as st
 
 from academic_tools_mcp import corpus, routing
 from academic_tools_mcp.providers import arxiv, crossref, openalex, wikipedia
 from academic_tools_mcp.store import stems
 from academic_tools_mcp.tools import search, wikipedia as wiki_tools
+from tests.helpers.provider_fakes import stub_async
 from tests.helpers.strategies import json_values
 from tests.test_corpus_properties import identifiers
 
-_SETTINGS = settings(max_examples=100, suppress_health_check=[HealthCheck.function_scoped_fixture])
 # For the properties that drive several tool calls per example.
-_FEW = settings(max_examples=25, suppress_health_check=[HealthCheck.function_scoped_fixture])
+_FEW = settings(max_examples=25)
 
 _json_values = json_values()
 
@@ -75,17 +75,16 @@ _arxiv_max = st.integers(min_value=1, max_value=arxiv.MAX_SEARCH_RESULTS)
 
 
 def _serve_crossref(monkeypatch: pytest.MonkeyPatch, items: list[Any], total: Any = 7) -> None:
-    async def fake(bibliographic: str, year: int | None = None, rows: int = 5) -> dict[str, Any]:
-        return {"items": [i for i in items if isinstance(i, dict)], "total_results": total}
-
-    monkeypatch.setattr(crossref, "search_works", fake)
+    stub_async(
+        monkeypatch,
+        crossref,
+        "search_works",
+        {"items": [i for i in items if isinstance(i, dict)], "total_results": total},
+    )
 
 
 def _serve_arxiv(monkeypatch: pytest.MonkeyPatch, entries: list[Any], total: Any = 7) -> None:
-    async def fake(query: str, max_results: int = 10, **kwargs: Any) -> dict[str, Any]:
-        return {"total_results": total, "entries": entries}
-
-    monkeypatch.setattr(arxiv, "search_papers", fake)
+    stub_async(monkeypatch, arxiv, "search_papers", {"total_results": total, "entries": entries})
 
 
 # The domain the MCP boundary admits for the OpenAlex search.
@@ -112,12 +111,12 @@ _openalex_items = st.fixed_dictionaries(
 
 
 def _serve_openalex(monkeypatch: pytest.MonkeyPatch, items: list[Any], total: Any = 7) -> None:
-    async def fake(
-        query: str, *, year: int | None = None, rows: int = 10, **_extra: Any
-    ) -> dict[str, Any]:
-        return {"items": [i for i in items if isinstance(i, dict)], "total_results": total}
-
-    monkeypatch.setattr(openalex, "search_works", fake)
+    stub_async(
+        monkeypatch,
+        openalex,
+        "search_works",
+        {"items": [i for i in items if isinstance(i, dict)], "total_results": total},
+    )
 
 
 # An OpenAlex author as the search returns one, on the same all-nulls terms.
@@ -138,17 +137,16 @@ _openalex_authors = st.fixed_dictionaries(
 def _serve_openalex_authors(
     monkeypatch: pytest.MonkeyPatch, items: list[Any], total: Any = 7
 ) -> None:
-    async def fake(query: str, *, rows: int = 10) -> dict[str, Any]:
-        return {"items": [i for i in items if isinstance(i, dict)], "total_results": total}
-
-    monkeypatch.setattr(openalex, "search_authors", fake)
+    stub_async(
+        monkeypatch,
+        openalex,
+        "search_authors",
+        {"items": [i for i in items if isinstance(i, dict)], "total_results": total},
+    )
 
 
 def _serve_error(monkeypatch: pytest.MonkeyPatch, payload: dict[str, Any]) -> None:
-    async def fake(query: str, max_results: int = 10, **kwargs: Any) -> dict[str, Any]:
-        return dict(payload)
-
-    monkeypatch.setattr(arxiv, "search_papers", fake)
+    stub_async(monkeypatch, arxiv, "search_papers", dict(payload))
 
 
 # ---------------------------------------------------------------------------
@@ -156,7 +154,6 @@ def _serve_error(monkeypatch: pytest.MonkeyPatch, payload: dict[str, Any]) -> No
 # ---------------------------------------------------------------------------
 
 
-@_SETTINGS
 @given(items=st.lists(_openalex_items, max_size=5), rows=_openalex_max)
 def test_any_openalex_payload_triages_without_raising(
     monkeypatch: pytest.MonkeyPatch, items: list[Any], rows: int
@@ -195,7 +192,6 @@ def test_any_openalex_payload_triages_without_raising(
         assert isinstance(hit["author_count"], int)
 
 
-@_SETTINGS
 @given(items=st.lists(_openalex_authors, max_size=5), rows=_openalex_max)
 def test_any_openalex_author_payload_triages_without_raising(
     monkeypatch: pytest.MonkeyPatch, items: list[Any], rows: int
@@ -227,7 +223,6 @@ def test_any_openalex_author_payload_triages_without_raising(
         )
 
 
-@_SETTINGS
 @given(items=st.lists(_crossref_items, max_size=5), rows=_crossref_rows)
 def test_any_crossref_payload_triages_without_raising(
     monkeypatch: pytest.MonkeyPatch, items: list[Any], rows: int
@@ -250,7 +245,6 @@ def test_any_crossref_payload_triages_without_raising(
         assert hit["year"] is None or isinstance(hit["year"], int)
 
 
-@_SETTINGS
 @given(authors=_author_lists)
 def test_author_count_counts_the_rows_first_author_was_chosen_from(authors: Any) -> None:
     """The count and the name must describe one list, not two.
@@ -269,7 +263,6 @@ def test_author_count_counts_the_rows_first_author_was_chosen_from(authors: Any)
     assert name is None or rows
 
 
-@_SETTINGS
 @given(published=st.text(max_size=12) | _json_values)
 def test_any_published_value_yields_a_year_or_none_never_a_raise(published: Any) -> None:
     """`int()` must never see a slice only `isdigit()` vouched for.
@@ -283,7 +276,6 @@ def test_any_published_value_yields_a_year_or_none_never_a_raise(published: Any)
     assert year is None or (isinstance(year, int) and 0 <= year <= 9999)
 
 
-@_SETTINGS
 @given(entries=st.lists(_json_values, max_size=5), total=_json_values, max_results=_arxiv_max)
 def test_any_arxiv_entry_list_triages_without_raising(
     monkeypatch: pytest.MonkeyPatch, entries: list[Any], total: Any, max_results: int
@@ -305,7 +297,6 @@ def test_any_arxiv_entry_list_triages_without_raising(
         assert isinstance(hit["arxiv_id"], str)
 
 
-@_SETTINGS
 @given(payload=st.dictionaries(st.text(max_size=6), _json_values, max_size=3))
 def test_every_search_error_carries_a_suggestion_that_matches_its_verdict(
     monkeypatch: pytest.MonkeyPatch, payload: dict[str, Any]
@@ -435,7 +426,6 @@ _reasons = st.sets(
 )
 
 
-@_SETTINGS
 @given(reasons=_reasons)
 def test_the_note_never_asserts_a_cause_that_is_not_present(reasons: set[str]) -> None:
     """One explanation per reason, and the residual asserts none.

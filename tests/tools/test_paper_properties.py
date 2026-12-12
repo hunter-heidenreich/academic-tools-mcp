@@ -23,7 +23,7 @@ import asyncio
 from typing import Any
 
 import pytest
-from hypothesis import HealthCheck, given, settings, strategies as st
+from hypothesis import given, settings, strategies as st
 
 from academic_tools_mcp.providers import arxiv, biorxiv, openalex
 from academic_tools_mcp.tools import formatting, paper
@@ -33,10 +33,9 @@ from tests.providers.test_arxiv_properties import bare_arxiv_ids
 from tests.providers.test_biorxiv_properties import biorxiv_dois
 from tests.util.test_doinorm_properties import generic_dois
 
-_SETTINGS = settings(max_examples=100, suppress_health_check=[HealthCheck.function_scoped_fixture])
 # For the properties that drive several tool calls per example; the domain is
 # small enough that fewer examples still cover it.
-_FEW = settings(max_examples=25, suppress_health_check=[HealthCheck.function_scoped_fixture])
+_FEW = settings(max_examples=25)
 
 _json_values = json_values()
 
@@ -144,7 +143,6 @@ def test_a_page_past_the_end_is_empty_not_a_slice_from_the_end(
             assert result["has_more"] is False, identifier
 
 
-@_SETTINGS
 @given(names=_author_names, page=_pages, page_size=_page_sizes)
 def test_the_institution_rollup_describes_only_its_own_page(
     names: list[str], page: int, page_size: int
@@ -200,7 +198,6 @@ _openalex_works = st.fixed_dictionaries(
 )
 
 
-@_SETTINGS
 @given(work=_openalex_works, page_size=_page_sizes)
 def test_any_openalex_work_pages_without_raising(work: dict[str, Any], page_size: int) -> None:
     """`get_work` guarantees only that the work is a dict carrying an `id`.
@@ -218,7 +215,6 @@ def test_any_openalex_work_pages_without_raising(work: dict[str, Any], page_size
     assert out["page_institution_count"] == len(out["page_institutions"])
 
 
-@_SETTINGS
 @given(work=_openalex_works)
 def test_any_openalex_work_formats_as_metadata_without_raising(work: dict[str, Any]) -> None:
     """The same guarantee for the metadata slice, which walks two levels into
@@ -228,7 +224,6 @@ def test_any_openalex_work_formats_as_metadata_without_raising(work: dict[str, A
     assert out["_canonical_id"] == "10.1/x"
 
 
-@_SETTINGS
 @given(
     profile=st.fixed_dictionaries(
         {

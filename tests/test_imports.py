@@ -137,39 +137,16 @@ class TestImportMarkdown:
         result = imports.import_markdown(str(sample_md), ident)
         assert result["cached"] is True
 
-    def test_sections_available_immediately(self, sample_md):
-        """After import, section cache should be populated in the right namespace."""
-        ident = "10.1038/test-md-sections"
-        result = imports.import_markdown(str(sample_md), ident)
-
-        canonical = routing.resolve_target(ident)["canonical"]
-        cached = cache.get(result["namespace"], "sections", stems.sections_key(canonical))
-        assert cached is not None
-        assert len(cached["sections"]) == 2
-
-    def test_cached_sections_carry_markdown_checksum(self, sample_md):
-        """import_markdown must store a markdown_checksum like convert_pdf,
-        so a later convert_paper trusts the cache instead of re-parsing."""
-        ident = "10.1038/test-md-checksum"
+    def test_cached_sections_match_conversion_contract(self, sample_md):
+        """After import, cached sections carry every key convert_pdf writes (including
+        markdown_checksum and sections_detected) so convert_paper trusts the cache."""
+        ident = "10.1038/test-md-keys"
         result = imports.import_markdown(str(sample_md), ident)
 
         namespace = result["namespace"]
         canonical = routing.resolve_target(ident)["canonical"]
         cached = cache.get(namespace, "sections", stems.sections_key(canonical))
         assert cached is not None
-        md_path = stems.markdown_path(namespace, canonical)
-        assert cached["markdown_checksum"] == markdown_checksum(md_path)
-
-    def test_cached_sections_carry_every_key_a_conversion_writes(self, sample_md):
-        """An imported entry must be indistinguishable in shape from a converted
-        one. It carried only sections + markdown_checksum, and because
-        ``reparse_sections_locked`` accepts an entry whose checksum matches,
-        the missing ``sections_detected`` was never recomputed."""
-        ident = "10.1038/test-md-keys"
-        result = imports.import_markdown(str(sample_md), ident)
-
-        canonical = routing.resolve_target(ident)["canonical"]
-        cached = cache.get(result["namespace"], "sections", stems.sections_key(canonical))
         assert set(cached) == {
             "sections",
             "sections_detected",
@@ -177,10 +154,12 @@ class TestImportMarkdown:
             "conversion_mode",
             "canonical_id",
         }
+        assert len(cached["sections"]) == 2
+        assert cached["markdown_checksum"] == markdown_checksum(
+            stems.markdown_path(namespace, canonical)
+        )
         assert cached["canonical_id"] == canonical
-        # "imported" rather than None: this markdown never ran through a
-        # converter, which is a different fact from "converted before the field
-        # existed".
+        # "imported" rather than None: this markdown never ran through a converter.
         assert cached["conversion_mode"] == "imported"
         assert cached["sections_detected"] is True
 

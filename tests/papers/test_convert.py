@@ -359,14 +359,27 @@ class TestConvertPdfTempDirCleanup:
         return d
 
     @pytest.mark.asyncio
-    async def test_cleanup_on_spawn_failure(
-        self, isolated_cache, real_pdf, extract_dir, monkeypatch
+    @pytest.mark.parametrize(
+        ("spawn_factory", "cid", "expected_error"),
+        [
+            (failing_spawn(FileNotFoundError("bash: not found")), "tmp-spawn-fail", ""),
+            (
+                spawning(fake_proc(returncode=1, stdout=b"converter blew up")),
+                "tmp-nonzero",
+                "exit 1",
+            ),
+            (spawning(fake_proc()), "tmp-no-md", "no markdown output"),
+        ],
+        ids=["spawn-failure", "nonzero-exit", "no-markdown"],
+    )
+    async def test_cleanup_on_failure_exit_paths(
+        self, isolated_cache, real_pdf, extract_dir, monkeypatch, spawn_factory, cid, expected_error
     ):
-        monkeypatch.setattr(
-            asyncio, "create_subprocess_exec", failing_spawn(FileNotFoundError("bash: not found"))
-        )
-        result = await convert_pdf(real_pdf, "test", "tmp-spawn-fail")
+        monkeypatch.setattr(asyncio, "create_subprocess_exec", spawn_factory)
+        result = await convert_pdf(real_pdf, "test", cid)
         assert "error" in result
+        if expected_error:
+            assert expected_error in result["error"]
         assert not extract_dir.exists()
 
     @pytest.mark.asyncio
@@ -380,28 +393,6 @@ class TestConvertPdfTempDirCleanup:
         )
         result = await convert_pdf(real_pdf, "test", "tmp-timeout")
         assert result.get("timed_out") is True
-        assert not extract_dir.exists()
-
-    @pytest.mark.asyncio
-    async def test_cleanup_on_nonzero_exit(
-        self, isolated_cache, real_pdf, extract_dir, monkeypatch
-    ):
-        monkeypatch.setattr(
-            asyncio,
-            "create_subprocess_exec",
-            spawning(fake_proc(returncode=1, stdout=b"converter blew up")),
-        )
-        result = await convert_pdf(real_pdf, "test", "tmp-nonzero")
-        assert "exit 1" in result["error"]
-        assert not extract_dir.exists()
-
-    @pytest.mark.asyncio
-    async def test_cleanup_on_no_markdown(self, isolated_cache, real_pdf, extract_dir, monkeypatch):
-        # Converter "succeeds" (exit 0) but emits no .md file (only the
-        # leftover the fixture seeded), so the glob finds nothing.
-        monkeypatch.setattr(asyncio, "create_subprocess_exec", spawning(fake_proc()))
-        result = await convert_pdf(real_pdf, "test", "tmp-no-md")
-        assert "no markdown output" in result["error"]
         assert not extract_dir.exists()
 
     @pytest.mark.asyncio

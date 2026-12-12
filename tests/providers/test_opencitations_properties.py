@@ -17,7 +17,7 @@ import asyncio
 from typing import Any
 from urllib.parse import unquote, urlsplit
 
-from hypothesis import HealthCheck, given, settings, strategies as st
+from hypothesis import given, strategies as st
 
 from academic_tools_mcp.providers import opencitations
 from academic_tools_mcp.store import cache
@@ -26,7 +26,6 @@ from tests.helpers.json_transport import stub_json_responses, stub_no_network
 from tests.helpers.strategies import RESOLVER_PREFIXES, bare_dois, json_values
 from tests.util.test_doinorm_properties import generic_dois
 
-_SETTINGS = settings(max_examples=100, suppress_health_check=[HealthCheck.function_scoped_fixture])
 _bare_dois = bare_dois()
 _RESOLVER_PREFIXES = list(RESOLVER_PREFIXES)
 _json_values = json_values()
@@ -43,7 +42,6 @@ def _fetch(kind: str):
 # ---------------------------------------------------------------------------
 
 
-@_SETTINGS
 @given(doi=_bare_dois, direction=st.sampled_from(_DIRECTIONS))
 def test_the_requested_path_round_trips_to_the_bare_doi(monkeypatch, doi, direction) -> None:
     """A surviving reserved character doesn't fail loudly — httpx fetches a
@@ -70,7 +68,6 @@ def test_the_requested_path_round_trips_to_the_bare_doi(monkeypatch, doi, direct
     assert unquote(tail) == doinorm.normalize(doi)
 
 
-@_SETTINGS
 @given(
     doi=generic_dois,
     prefix=st.sampled_from(_RESOLVER_PREFIXES),
@@ -105,7 +102,6 @@ def test_every_spelling_of_one_doi_is_one_fetch(monkeypatch, doi, prefix, direct
 # ---------------------------------------------------------------------------
 
 
-@_SETTINGS
 @given(body=_json_values, direction=st.sampled_from(_DIRECTIONS))
 def test_any_body_yields_one_of_two_shapes_and_never_raises(monkeypatch, body, direction) -> None:
     """tools/graph.py slices straight into `result[kind]`, so anything escaping
@@ -131,7 +127,6 @@ def test_any_body_yields_one_of_two_shapes_and_never_raises(monkeypatch, body, d
     assert result["count"] == len(entries)
 
 
-@_SETTINGS
 @given(body=_json_values, direction=st.sampled_from(_DIRECTIONS))
 def test_only_a_well_formed_body_is_ever_positive_cached(monkeypatch, body, direction) -> None:
     """The expensive half: a wrong-shape 200 cached for the 7-day positive TTL
@@ -148,7 +143,6 @@ def test_only_a_well_formed_body_is_ever_positive_cached(monkeypatch, body, dire
         assert cached == result
 
 
-@_SETTINGS
 @given(doi=st.text(max_size=30), direction=st.sampled_from(_DIRECTIONS))
 def test_a_path_shortening_identifier_never_reaches_the_network(
     monkeypatch, doi, direction
