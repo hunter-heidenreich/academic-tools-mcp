@@ -319,24 +319,6 @@ def _collection(**overrides):
 
 class TestGetPaperParseErrors:
     @pytest.mark.asyncio
-    async def test_malformed_json_returns_retryable_error_and_is_not_negative_cached(
-        self, monkeypatch
-    ):
-        calls = stub_json_responses(
-            monkeypatch, _BAD_JSON, _BAD_JSON, _BAD_JSON, _BAD_JSON, provider=biorxiv
-        )
-
-        result = await biorxiv.get_paper("10.1101/2024.01.01.573838")
-
-        assert result.get("retryable") is True
-        canonical = biorxiv.canonical_key("10.1101/2024.01.01.573838")
-        assert cache.get_negative(biorxiv.NAMESPACE, "papers", canonical) is None
-
-        first = len(calls)
-        await biorxiv.get_paper("10.1101/2024.01.01.573838")
-        assert len(calls) > first, "transient parse failure must not be cached; retry re-fetches"
-
-    @pytest.mark.asyncio
     async def test_bad_version_returns_no_crash(self, monkeypatch):
         # A non-numeric version in a multi-version collection must not raise
         # ValueError during latest-version selection (the single-entry case
@@ -403,17 +385,21 @@ class TestMalformedPayloadShape:
 
     @pytest.mark.parametrize(
         "payload",
-        [None, 5, "a string", [1, 2, 3], True, {"collection": [1, 2, "three"]}],
+        [_BAD_JSON, None, 5, "a string", [1, 2, 3], True, {"collection": [1, 2, "three"]}],
     )
     @pytest.mark.asyncio
     async def test_bad_shape_is_retryable_and_uncached(self, monkeypatch, payload):
         good = _collection(title="Real Paper")
-        stub_json_responses(monkeypatch, payload, payload, good, provider=biorxiv)
+        # Malformed JSON aborts on the first server; wrong-shape JSON tries both servers.
+        first_responses = [payload] if payload is _BAD_JSON else [payload, payload]
+        stub_json_responses(monkeypatch, *first_responses, good, provider=biorxiv)
 
         first = await biorxiv.get_paper("10.1101/2024.01.01.573838")
         second = await biorxiv.get_paper("10.1101/2024.01.01.573838")
 
-        assert "error" in first, f"{payload!r} escaped the error contract"
+        assert "error" in first and first.get("retryable") is True, (
+            f"{payload!r} escaped the error contract"
+        )
         assert second.get("title") == "Real Paper", "a bad shape poisoned the cache"
 
     @pytest.mark.asyncio

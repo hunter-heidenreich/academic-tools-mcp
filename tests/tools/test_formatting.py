@@ -395,3 +395,34 @@ class TestFormatOpenalexWorkTriage:
     def test_malformed_authorship_entries_degrade_cleanly(self, bad_authorships) -> None:
         out = formatting.format_openalex_work_triage({"authorships": bad_authorships})
         assert out["first_author"] is None
+
+
+class TestRawAffiliations:
+    def test_openalex_and_crossref_authors_include_raw_affiliations(self):
+        oa_work = {
+            "authorships": [
+                {
+                    "author": {"id": "https://openalex.org/A1", "display_name": "Jane Doe"},
+                    "author_position": "first",
+                    "is_corresponding": True,
+                    "institutions": [{"display_name": "Prometheus Biosciences"}],
+                    "raw_affiliation_strings": ["Promontory Labs, San Francisco"],
+                }
+            ]
+        }
+        oa = formatting.format_openalex_authors(oa_work, 0, 10)
+        assert oa["authors"][0]["institutions"] == ["Prometheus Biosciences"]
+        assert oa["authors"][0]["raw_affiliations"] == ["Promontory Labs, San Francisco"]
+
+        cr_work = {
+            "author": [
+                {
+                    "given": "Jane",
+                    "family": "Doe",
+                    "sequence": "first",
+                    "affiliation": [{"name": "Promontory Labs, San Francisco"}],
+                }
+            ]
+        }
+        cr = formatting.format_crossref_authors(cr_work, 0, 10)
+        assert cr["authors"][0]["raw_affiliations"] == ["Promontory Labs, San Francisco"]

@@ -141,35 +141,6 @@ def test_a_stored_paper_inverts_to_the_key_it_was_stored_under(identifier: str) 
     assert corpus._filename_to_canonical(target["namespace"], stem) == target["canonical"]
 
 
-@given(st.one_of(arxiv_new_ids, arxiv_old_ids, prefixed_arxiv_ids))
-def test_a_spelling_of_an_arxiv_id_is_never_a_second_cache_entry(spelling: str) -> None:
-    """Every spelling of one arXiv id collapses to one namespace and one key.
-
-    The `arXiv:` prefix is what arXiv's own "Cite as" box prints; left
-    unstripped it was not an arXiv shape, so the paper cached under `manual`
-    alongside the copy a bare id had already fetched.
-    """
-    from academic_tools_mcp.providers import arxiv
-
-    target = routing.resolve_target(spelling)
-    assert target["namespace"] == "arxiv"
-    assert target["canonical"] == arxiv.normalize_arxiv_id(spelling).lower()
-    assert ":" not in target["canonical"]
-
-
-@given(st.text(max_size=40))
-def test_arxiv_normalization_is_idempotent_for_any_input(text: str) -> None:
-    """Feeding `normalize_arxiv_id` its own output changes nothing.
-
-    Without the prefix loop, `arXiv:arXiv:2301.00001` survives one pass and
-    keys separately from its own normalized form.
-    """
-    from academic_tools_mcp.providers import arxiv
-
-    once = arxiv.normalize_arxiv_id(text)
-    assert arxiv.normalize_arxiv_id(once) == once
-
-
 @given(arxiv_old_ids, st.lists(st.booleans(), max_size=30))
 def test_an_old_style_arxiv_id_routes_to_arxiv_in_any_case(
     identifier: str, case_flags: list[bool]

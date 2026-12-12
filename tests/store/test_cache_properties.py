@@ -27,22 +27,9 @@ import unicodedata
 from hypothesis import HealthCheck, given, settings, strategies as st
 
 from academic_tools_mcp.store import cache
+from tests.helpers.strategies import json_values as _json_values
 
-# Cache payloads are decoded provider JSON: dicts at the top level (put()'s
-# signature), with arbitrary JSON below. NaN/Infinity are excluded — json.dumps
-# emits them but they are not JSON, so a foreign reader would choke on a file
-# we wrote.
-json_values = st.recursive(
-    st.none()
-    | st.booleans()
-    | st.integers()
-    | st.floats(allow_nan=False, allow_infinity=False)
-    | st.text(),
-    lambda children: (
-        st.lists(children, max_size=4) | st.dictionaries(st.text(), children, max_size=4)
-    ),
-    max_leaves=12,
-)
+json_values = _json_values()
 # Biased towards the keys providers really emit, because that is where a lossy
 # read would show: plain `st.text()` essentially never draws an underscore-
 # prefixed key, so an over-eager "strip our bookkeeping" change would slip past

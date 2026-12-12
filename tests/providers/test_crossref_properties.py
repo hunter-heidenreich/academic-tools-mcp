@@ -10,24 +10,14 @@ from hypothesis import HealthCheck, given, settings, strategies as st
 from academic_tools_mcp.providers import crossref
 from academic_tools_mcp.util import doinorm
 from tests.helpers.json_transport import stub_json_responses
+from tests.helpers.strategies import bare_dois, json_values
 
 
 def _work_response(doi: str = "10.1234/x") -> dict:
     return {"message": {"DOI": doi, "title": ["A Great Work"], "type": "journal-article"}}
 
 
-# Nested, so a wrong shape can hide under `message` or inside `items`.
-_json_values = st.recursive(
-    st.none()
-    | st.booleans()
-    | st.integers()
-    | st.floats(allow_nan=False, allow_infinity=False)
-    | st.text(max_size=8),
-    lambda children: (
-        st.lists(children, max_size=4) | st.dictionaries(st.text(max_size=8), children, max_size=4)
-    ),
-    max_leaves=12,
-)
+_json_values = json_values()
 
 _search_bodies = st.one_of(
     _json_values,
@@ -40,19 +30,7 @@ _search_bodies = st.one_of(
     ),
 )
 
-# `#` and `?` are included, unlike `util/test_doinorm_properties.dois`: they are exactly
-# what `quote(..., safe="/")` exists to neutralise.
-_doi_suffix_chars = st.characters(
-    min_codepoint=33,
-    max_codepoint=0x2FFF,
-    blacklist_categories=("Cs", "Cc", "Zs", "Zl", "Zp"),
-).filter(lambda c: not c.isspace())
-
-_bare_dois = st.builds(
-    lambda registrant, suffix: f"10.{registrant}/{suffix}",
-    st.integers(min_value=1000, max_value=99999999).map(str),
-    st.text(alphabet=_doi_suffix_chars, min_size=1, max_size=40),
-)
+_bare_dois = bare_dois()
 
 
 @settings(max_examples=100, suppress_health_check=[HealthCheck.function_scoped_fixture])

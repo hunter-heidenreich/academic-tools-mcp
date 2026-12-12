@@ -287,3 +287,18 @@ def test_arbitrary_text_never_raises(text):
 )
 def test_arbitrary_tag_soup_never_raises(parts):
     assert isinstance(latexml.to_markdown(_page("".join(parts))), str)
+
+
+class TestLatexmlExternalLinks:
+    def test_preserves_external_links_and_keeps_internal_anchors_plain(self):
+        html = """<article class="ltx_document">
+        <h1 class="ltx_title ltx_title_document">Demo</h1>
+        <p>Code is <a href="https://github.com/org/repo">here</a>,
+        bare <a href="https://example.org/x">https://example.org/x</a>,
+        and see <a href="#S2">Section 2</a>.</p>
+        </article>"""
+        md = latexml.to_markdown(html)
+        assert "[here](https://github.com/org/repo)" in md
+        assert "https://example.org/x" in md
+        assert "[https://example.org/x]" not in md
+        assert "Section 2" in md and "#S2" not in md

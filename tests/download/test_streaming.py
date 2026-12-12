@@ -589,34 +589,22 @@ class TestRequirePdfGuard:
         return StubClient()
 
     @pytest.mark.asyncio
-    async def test_rejects_html_content_type(self, tmp_path):
+    @pytest.mark.parametrize(
+        ("chunks", "content_type", "expect_error_substr"),
+        [
+            ([b"<html>paywall</html>"], "text/html; charset=utf-8", ""),
+            ([b"not a pdf at all"], "application/octet-stream", "%PDF-"),
+            ([b"%PDF-1.5 body"], "application/octet-stream", None),
+            ([b"%PDF-1.5 body"], "", None),
+        ],
+        ids=["html-ct", "bad-magic", "octet-stream-ok", "missing-ct-ok"],
+    )
+    async def test_require_pdf_validation(
+        self, tmp_path, chunks, content_type, expect_error_substr
+    ):
         dest = tmp_path / "out.pdf"
         client = self._stub_stream_client(
-            _mock_stream_response(
-                chunks=[b"<html>paywall</html>"], content_type="text/html; charset=utf-8"
-            )
-        )
-        result = await streaming.stream_to_file(
-            client,
-            "http://x/landing",
-            dest,
-            slot_factory=_passthrough_slot,
-            namespace="openaccess",
-            provider_label="OA download",
-            require_pdf=True,
-            timeout=_TIMEOUT,
-        )
-        assert "error" in result and result["retryable"] is False
-        assert not dest.exists()
-
-    @pytest.mark.asyncio
-    async def test_rejects_missing_magic_bytes(self, tmp_path):
-        dest = tmp_path / "out.pdf"
-        # Content-Type lies (says octet-stream) but body isn't a PDF.
-        client = self._stub_stream_client(
-            _mock_stream_response(
-                chunks=[b"not a pdf at all"], content_type="application/octet-stream"
-            )
+            _mock_stream_response(chunks=chunks, content_type=content_type)
         )
         result = await streaming.stream_to_file(
             client,
@@ -628,46 +616,11 @@ class TestRequirePdfGuard:
             require_pdf=True,
             timeout=_TIMEOUT,
         )
-        assert "error" in result and result["retryable"] is False
-        assert "%PDF-" in result["error"]
-        assert not dest.exists()
-
-    @pytest.mark.asyncio
-    async def test_accepts_octet_stream_with_valid_magic(self, tmp_path):
-        dest = tmp_path / "out.pdf"
-        client = self._stub_stream_client(
-            _mock_stream_response(
-                chunks=[b"%PDF-1.5 body"], content_type="application/octet-stream"
-            )
-        )
-        result = await streaming.stream_to_file(
-            client,
-            "http://x/x",
-            dest,
-            slot_factory=_passthrough_slot,
-            namespace="openaccess",
-            provider_label="OA download",
-            require_pdf=True,
-            timeout=_TIMEOUT,
-        )
-        assert "error" not in result
-        assert dest.read_bytes() == b"%PDF-1.5 body"
-
-    @pytest.mark.asyncio
-    async def test_accepts_missing_content_type_with_valid_magic(self, tmp_path):
-        dest = tmp_path / "out.pdf"
-        client = self._stub_stream_client(
-            _mock_stream_response(chunks=[b"%PDF-1.5 body"], content_type="")
-        )
-        result = await streaming.stream_to_file(
-            client,
-            "http://x/x",
-            dest,
-            slot_factory=_passthrough_slot,
-            namespace="openaccess",
-            provider_label="OA download",
-            require_pdf=True,
-            timeout=_TIMEOUT,
-        )
-        assert "error" not in result
-        assert dest.read_bytes() == b"%PDF-1.5 body"
+        if expect_error_substr is not None:
+            assert "error" in result and result["retryable"] is False
+            if expect_error_substr:
+                assert expect_error_substr in result["error"]
+            assert not dest.exists()
+        else:
+            assert "error" not in result
+            assert dest.read_bytes() == b"".join(chunks)

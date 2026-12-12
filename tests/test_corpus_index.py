@@ -24,6 +24,18 @@ def _raise_oserror(*args, **kwargs):
     raise OSError("nope")
 
 
+def _fail_reads(monkeypatch, filename: str, *, when=lambda: True):
+    """Make ``Path.read_text`` raise ``OSError`` for *filename* while ``when()`` holds."""
+    original_read = Path.read_text
+
+    def selective_read(self, *args, **kwargs):
+        if when() and self.name == filename:
+            raise OSError(f"unreadable: {filename}")
+        return original_read(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "read_text", selective_read)
+
+
 class _FakeScandir(list):
     """A scandir stand-in: iterable, and usable as the context manager it is."""
 
@@ -234,19 +246,12 @@ class TestIndexFailuresAreNotSilent:
         cleared or a chmod (which leaves mtime alone) would never be noticed.
         """
         path = seed_markdown("arxiv", "locked", "# L\n\nattention here.\n")
-        original_read = Path.read_text
-        broken = True
-
-        def selective_read(self, *args, **kwargs):
-            if broken and self.name == "locked.md":
-                raise OSError("locked")
-            return original_read(self, *args, **kwargs)
-
-        monkeypatch.setattr(Path, "read_text", selective_read)
+        broken = [True]
+        _fail_reads(monkeypatch, "locked.md", when=lambda: broken[0])
         assert corpus.search("attention") == []
         assert [r["reason"] for r in corpus.unindexable()] == ["unreadable"]
 
-        broken = False  # the lock cleared; the file itself never changed
+        broken[0] = False  # the lock cleared; the file itself never changed
         assert path.stat().st_mtime_ns == path.stat().st_mtime_ns
 
         hits = corpus.search("attention")
@@ -256,14 +261,7 @@ class TestIndexFailuresAreNotSilent:
     def test_a_real_io_failure_reports_the_unreadable_reason(self, corpus_cache, monkeypatch):
         # The engine's own `unreadable` path, not a monkeypatched `unindexable`.
         seed_markdown("arxiv", "ghost", "# G\n\nattention.\n")
-        original_read = Path.read_text
-
-        def selective_read(self, *args, **kwargs):
-            if self.name == "ghost.md":
-                raise OSError("vanished")
-            return original_read(self, *args, **kwargs)
-
-        monkeypatch.setattr(Path, "read_text", selective_read)
+        _fail_reads(monkeypatch, "ghost.md")
         corpus.search("attention")
 
         assert corpus.unindexable() == [
@@ -285,14 +283,7 @@ class TestIndexFailuresAreNotSilent:
         seed_markdown("arxiv", "p", "# P\n\nattention model.\n")
         assert len(corpus.search("attention")) == 1
 
-        original_read = Path.read_text
-
-        def selective_read(self, *args, **kwargs):
-            if self.name == "p.md":
-                raise OSError("vanished")
-            return original_read(self, *args, **kwargs)
-
-        monkeypatch.setattr(Path, "read_text", selective_read)
+        _fail_reads(monkeypatch, "p.md")
         # Touch it so the (mtime, size) signal marks it changed.
         (corpus_cache / "arxiv" / "markdown" / "p.md").write_text("# P\n\nattention model!\n")
 

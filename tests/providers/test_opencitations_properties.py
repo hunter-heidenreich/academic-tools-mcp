@@ -23,45 +23,13 @@ from academic_tools_mcp.providers import opencitations
 from academic_tools_mcp.store import cache
 from academic_tools_mcp.util import doinorm
 from tests.helpers.json_transport import stub_json_responses, stub_no_network
+from tests.helpers.strategies import RESOLVER_PREFIXES, bare_dois, json_values
 from tests.util.test_doinorm_properties import generic_dois
 
 _SETTINGS = settings(max_examples=100, suppress_health_check=[HealthCheck.function_scoped_fixture])
-
-# `#` and `?` are included, unlike `util/test_doinorm_properties.dois`: they are exactly
-# what `quote(..., safe="/")` exists to neutralise.
-_path_hostile_chars = st.characters(
-    min_codepoint=33,
-    max_codepoint=0x2FFF,
-    blacklist_categories=("Cs", "Cc", "Zs", "Zl", "Zp"),
-).filter(lambda c: not c.isspace())
-
-_bare_dois = st.builds(
-    lambda registrant, suffix: f"10.{registrant}/{suffix}",
-    st.integers(min_value=1000, max_value=99999999).map(str),
-    st.text(alphabet=_path_hostile_chars, min_size=1, max_size=40),
-)
-
-# Every `doi.org` resolver spelling a pasted citation carries, in the casings a
-# URL is allowed to be written in.
-_RESOLVER_PREFIXES = [
-    "https://doi.org/",
-    "http://doi.org/",
-    "https://dx.doi.org/",
-    "http://dx.doi.org/",
-    "HTTPS://DOI.ORG/",
-    "Https://Dx.Doi.Org/",
-    "doi:",
-    "DOI: ",
-]
-
-# Arbitrary JSON, for the bodies no upstream contract promises not to send.
-_json_values = st.recursive(
-    st.none() | st.booleans() | st.integers() | st.floats(allow_nan=False) | st.text(max_size=8),
-    lambda children: (
-        st.lists(children, max_size=3) | st.dictionaries(st.text(max_size=6), children, max_size=3)
-    ),
-    max_leaves=8,
-)
+_bare_dois = bare_dois()
+_RESOLVER_PREFIXES = list(RESOLVER_PREFIXES)
+_json_values = json_values()
 
 _DIRECTIONS = [("references", "cited"), ("citations", "citing")]
 
