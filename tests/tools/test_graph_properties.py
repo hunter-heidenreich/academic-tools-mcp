@@ -24,8 +24,7 @@ from hypothesis import given, settings, strategies as st
 from academic_tools_mcp import app
 from academic_tools_mcp.tools import graph
 from academic_tools_mcp.util import doinorm
-from tests.helpers.strategies import json_values
-from tests.util.test_doinorm_properties import dois
+from tests.helpers.strategies import dois, json_values
 
 _SETTINGS = settings(max_examples=100)
 

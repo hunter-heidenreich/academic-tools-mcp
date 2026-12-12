@@ -58,32 +58,34 @@ def _unpack_status_headers(
     return status, payload, headers
 
 
-def _to_json_response(item: Any) -> httpx.Response:
+def _to_response(item: Any, *, prefer_text: bool = False) -> httpx.Response:
     if isinstance(item, Exception):
         raise item
     if isinstance(item, httpx.Response):
         return item
-    status, payload, headers = _unpack_status_headers(item, {"content-type": "application/json"})
-    body = b"{ truncated" if payload is BAD_JSON else json.dumps(payload).encode()
-    return httpx.Response(status, headers=headers, content=body)
-
-
-def _to_text_response(item: Any) -> httpx.Response:
-    if isinstance(item, Exception):
-        raise item
-    if isinstance(item, httpx.Response):
-        return item
-    status, payload, headers = _unpack_status_headers(item, {})
-    if payload is None:
+    default_headers = {} if prefer_text else {"content-type": "application/json"}
+    status, payload, headers = _unpack_status_headers(item, default_headers)
+    if payload is BAD_JSON:
+        content = b"{ truncated"
+        headers.setdefault("content-type", "application/json")
+    elif prefer_text and payload is None:
         content = b""
-    elif isinstance(payload, bytes):
+    elif prefer_text and isinstance(payload, bytes):
         content = payload
-    elif isinstance(payload, str):
+    elif prefer_text and isinstance(payload, str):
         content = payload.encode()
     else:
         content = json.dumps(payload).encode()
         headers.setdefault("content-type", "application/json")
     return httpx.Response(status, headers=headers, content=content)
+
+
+def _to_json_response(item: Any) -> httpx.Response:
+    return _to_response(item)
+
+
+def _to_text_response(item: Any) -> httpx.Response:
+    return _to_response(item, prefer_text=True)
 
 
 def stub_transport(
@@ -185,36 +187,18 @@ def stub_routes(
 
     def handler(request: httpx.Request) -> httpx.Response:
         url = str(request.url)
-        matched: Any = None
-        found = False
         if url in routes:
             matched = routes[url]
-            found = True
         else:
             for pattern, target in routes.items():
                 if pattern in url:
                     matched = target
-                    found = True
                     break
-        if not found:
-            raise AssertionError(f"unexpected request: {url}")
+            else:
+                raise AssertionError(f"unexpected request: {url}")
         if callable(matched):
             matched = matched(request)
-        if isinstance(matched, (httpx.Response, Exception)):
-            if isinstance(matched, Exception):
-                raise matched
-            return matched
-        if isinstance(matched, (str, bytes)):
-            return _to_text_response(matched)
-        if isinstance(matched, Resp) and isinstance(matched.payload, (str, bytes)):
-            return _to_text_response(matched)
-        if (
-            isinstance(matched, tuple)
-            and len(matched) >= 2
-            and isinstance(matched[1], (str, bytes))
-        ):
-            return _to_text_response(matched)
-        return _to_json_response(matched)
+        return _to_response(matched, prefer_text=True)
 
     return stub_transport(monkeypatch, handler, provider=provider)
 

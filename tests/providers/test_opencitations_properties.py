@@ -23,8 +23,7 @@ from academic_tools_mcp.providers import opencitations
 from academic_tools_mcp.store import cache
 from academic_tools_mcp.util import doinorm
 from tests.helpers.json_transport import stub_json_responses, stub_no_network
-from tests.helpers.strategies import RESOLVER_PREFIXES, bare_dois, json_values
-from tests.util.test_doinorm_properties import generic_dois
+from tests.helpers.strategies import RESOLVER_PREFIXES, bare_dois, generic_dois, json_values
 
 _bare_dois = bare_dois()
 _RESOLVER_PREFIXES = list(RESOLVER_PREFIXES)

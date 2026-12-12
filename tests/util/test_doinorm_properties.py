@@ -10,28 +10,7 @@ from hypothesis import given, strategies as st
 
 from academic_tools_mcp import routing
 from academic_tools_mcp.util import doinorm
-
-# Registrant codes are `10.` followed by four or more digits; the suffix is
-# near-freeform but may not contain whitespace. `?`/`#` are excluded because
-# the bare and URL spellings *deliberately* diverge on them — a bare DOI keeps
-# them, a URL cuts at them. That documented asymmetry is pinned by example in
-# `test_doinorm.py`; folding it in here would only weaken this strategy.
-# The `.filter` is not redundant with the categories: `str.strip()` and `\S`
-# both go by `str.isspace()`, which is True for U+2028 (category Zl) and U+2029
-# (Zp) as well as Zs. A suffix carrying one is stripped away by `normalize` and
-# is not a DOI — a hole the category list alone leaves open.
-_SUFFIX_ALPHABET = st.characters(
-    min_codepoint=33,
-    max_codepoint=0x2FFF,
-    blacklist_characters="?#",
-    blacklist_categories=("Cs", "Cc", "Zs", "Zl", "Zp"),
-).filter(lambda c: not c.isspace())
-
-dois = st.builds(
-    lambda registrant, suffix: f"10.{registrant}/{suffix}",
-    st.integers(min_value=1000, max_value=99999999).map(str),
-    st.text(alphabet=_SUFFIX_ALPHABET, min_size=1, max_size=40),
-)
+from tests.helpers.strategies import dois, generic_dois
 
 
 @given(dois)
@@ -72,13 +51,6 @@ def test_doi_shape_survives_every_spelling(doi: str) -> None:
     assert doinorm.looks_like_doi(doi)
     assert doinorm.looks_like_doi(f"https://doi.org/{doi}")
     assert doinorm.looks_like_doi(f"doi: {doi}")
-
-
-# `dois` may generate any registrant, including the ones a provider owns:
-# `10.1101/x` is a bioRxiv DOI and routes there, not to OpenAlex. Excluded from
-# the dispatch property, whose subject is the *shape* test, not the roster.
-_PROVIDER_REGISTRANTS = ("10.1101/", "10.18653/")
-generic_dois = dois.filter(lambda d: not d.startswith(_PROVIDER_REGISTRANTS))
 
 
 @given(generic_dois)

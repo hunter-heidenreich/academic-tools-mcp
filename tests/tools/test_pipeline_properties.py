@@ -36,9 +36,8 @@ from tests.helpers.conversion_fakes import (
     seed_index as _seed_index,
     seed_markdown as _seed_markdown,
 )
-from tests.helpers.strategies import json_values
+from tests.helpers.strategies import generic_dois, json_values
 from tests.test_corpus_properties import identifiers
-from tests.util.test_doinorm_properties import generic_dois
 
 _FEW = settings(max_examples=25)
 

@@ -22,7 +22,7 @@ from academic_tools_mcp import corpus, routing
 from academic_tools_mcp.providers import biorxiv
 from academic_tools_mcp.store import stems
 from academic_tools_mcp.util import doinorm
-from tests.util.test_doinorm_properties import dois
+from tests.helpers.strategies import dois
 
 # bioRxiv's own suffix grammar: a submission date and a number, plus the legacy
 # bare-number form. Freeform `dois` suffixes are deliberately *not* used here —

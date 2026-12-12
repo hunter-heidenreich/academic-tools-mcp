@@ -35,18 +35,40 @@ RESOLVER_PREFIXES = (
     "DOI: ",
 )
 
+
+def _suffix_chars(*, blacklist_characters: str = "") -> st.SearchStrategy[str]:
+    return st.characters(
+        min_codepoint=33,
+        max_codepoint=0x2FFF,
+        blacklist_characters=blacklist_characters,
+        blacklist_categories=("Cs", "Cc", "Zs", "Zl", "Zp"),
+    ).filter(lambda c: not c.isspace())
+
+
+def _doi_strategy(*, blacklist_characters: str = "") -> st.SearchStrategy[str]:
+    return st.builds(
+        lambda registrant, suffix: f"10.{registrant}/{suffix}",
+        st.integers(min_value=1000, max_value=99999999).map(str),
+        st.text(
+            alphabet=_suffix_chars(blacklist_characters=blacklist_characters),
+            min_size=1,
+            max_size=40,
+        ),
+    )
+
+
 # Includes `#` and `?` — exactly what `quote(..., safe="/")` exists to neutralize.
-PATH_HOSTILE_CHARS = st.characters(
-    min_codepoint=33,
-    max_codepoint=0x2FFF,
-    blacklist_categories=("Cs", "Cc", "Zs", "Zl", "Zp"),
-).filter(lambda c: not c.isspace())
+PATH_HOSTILE_CHARS = _suffix_chars()
 
 
 def bare_dois() -> st.SearchStrategy[str]:
     """Syntactically valid DOIs whose suffixes may contain URL-hostile characters."""
-    return st.builds(
-        lambda registrant, suffix: f"10.{registrant}/{suffix}",
-        st.integers(min_value=1000, max_value=99999999).map(str),
-        st.text(alphabet=PATH_HOSTILE_CHARS, min_size=1, max_size=40),
-    )
+    return _doi_strategy()
+
+
+# `?`/`#` excluded: bare and URL spellings deliberately diverge on them.
+dois = _doi_strategy(blacklist_characters="?#")
+
+# Excludes provider-owned registrants (bioRxiv 10.1101/, ACL 10.18653/) for generic DOI tests.
+_PROVIDER_REGISTRANTS = ("10.1101/", "10.18653/")
+generic_dois = dois.filter(lambda d: not d.startswith(_PROVIDER_REGISTRANTS))
