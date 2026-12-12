@@ -73,14 +73,7 @@ class TestReferencesAutoSource:
     async def test_explicit_source_skips_survey(self, monkeypatch):
         # When the agent commits to a source, only that one runs.
         # Important — paginating page=2..N must not re-survey.
-        cr_called = False
-
-        async def fake_cr(doi, **kwargs):
-            nonlocal cr_called
-            cr_called = True
-            return {"reference": []}
-
-        monkeypatch.setattr(crossref, "get_work", fake_cr)
+        cr_calls = stub_async(monkeypatch, crossref, "get_work", {"reference": []})
         stub_async(
             monkeypatch,
             opencitations,
@@ -93,7 +86,7 @@ class TestReferencesAutoSource:
         )
         assert result["_source"] == "opencitations"
         assert result["page"] == 2
-        assert cr_called is False, "explicit source must not trigger the survey of the other source"
+        assert cr_calls == [], "explicit source must not trigger the survey of the other source"
 
     @pytest.mark.asyncio
     async def test_an_explicit_source_surfaces_its_error_with_a_suggestion(self, monkeypatch):

@@ -31,6 +31,8 @@ from tests.helpers.download_fakes import (
     passthrough_slot as _passthrough_slot,
     streaming_client as _streaming_client,
 )
+from tests.helpers.json_transport import stub_transport
+from tests.helpers.provider_fakes import stub_async, stub_async_fail
 
 _DOI = "10.1162/tacl_a_00001"
 
@@ -42,15 +44,20 @@ def _oa_dest() -> Path:
     return Path(routing.resolve_target(_DOI)["pdf_path"])
 
 
-def _stub_get_work(monkeypatch, work: dict) -> None:
-    async def fake_get_work(dois, **_kw):
-        return work
-
-    monkeypatch.setattr(openalex, "get_work", fake_get_work)
+def _stub_get_work(monkeypatch, work: dict):
+    return stub_async(monkeypatch, openalex, "get_work", work)
 
 
 def _boom(*_a, **_k):  # pragma: no cover - must not be called
     raise AssertionError("unexpected call")
+
+
+def _exploding_client(exc: Exception):
+    class _ExplodingClient:
+        def stream(self, *_args, **_kwargs):
+            raise exc
+
+    return _ExplodingClient()
 
 
 # --- best_pdf_url ----------------------------------------------------------
@@ -349,20 +356,10 @@ class TestOaDownload:
         timeout, a connection error, a 5xx and a 429 all arrived with no
         ``retryable`` key and were classified permanent. The predicate is now
         an allowlist (``retryable is False``)."""
-        resolves = 0
-
-        async def counting_get_work(doi, **kwargs):
-            nonlocal resolves
-            resolves += 1
-            return {"best_oa_location": {"pdf_url": "http://x/p.pdf"}}
-
-        monkeypatch.setattr(openalex, "get_work", counting_get_work)
-
-        class ExplodingClient:
-            def stream(self, *_args, **_kwargs):
-                raise httpx.ReadTimeout("boom")
-
-        monkeypatch.setattr(clients, "get_client", lambda *a, **kw: ExplodingClient())
+        calls = _stub_get_work(monkeypatch, {"best_oa_location": {"pdf_url": "http://x/p.pdf"}})
+        monkeypatch.setattr(
+            clients, "get_client", lambda *a, **kw: _exploding_client(httpx.ReadTimeout("boom"))
+        )
 
         first = await openaccess.download_pdf(_DOI)
         assert "error" in first
@@ -372,7 +369,7 @@ class TestOaDownload:
         # verdict that the paper has no open-access copy.
         second = await openaccess.download_pdf(_DOI)
         assert "error" in second
-        assert resolves == 2, "a transient failure was negative-cached"
+        assert len(calls) == 2, "a transient failure was negative-cached"
 
     @pytest.mark.asyncio
     async def test_zero_byte_cached_file_is_a_miss(self, monkeypatch):
@@ -459,12 +456,9 @@ class TestOaDownload:
         dest.write_bytes(b"%PDF-1.4 OLD cached bytes")
 
         _stub_get_work(monkeypatch, {"best_oa_location": {"pdf_url": "http://x/p.pdf"}})
-
-        class ExplodingClient:
-            def stream(self, *_args, **_kwargs):
-                raise httpx.ConnectError("boom")
-
-        monkeypatch.setattr(clients, "get_client", lambda *a, **kw: ExplodingClient())
+        monkeypatch.setattr(
+            clients, "get_client", lambda *a, **kw: _exploding_client(httpx.ConnectError("boom"))
+        )
 
         result = await openaccess.download_pdf(_DOI, force_refresh=True)
         assert result["retryable"] is True
@@ -796,19 +790,15 @@ class TestRedirectChase:
                 )
             return httpx.Response(302, headers={"location": "ftp://ftp.example.org/paper.pdf"})
 
-        client = httpx.AsyncClient(transport=httpx.MockTransport(handler), follow_redirects=True)
         _stub_get_work(monkeypatch, {"best_oa_location": {"pdf_url": self._START}})
-        monkeypatch.setattr(clients, "get_client", lambda *a, **kw: client)
-        try:
-            first = await openaccess.download_pdf(_DOI)
-        finally:
-            await client.aclose()
+        stub_transport(monkeypatch, handler, follow_redirects=True)
+        first = await openaccess.download_pdf(_DOI)
 
         assert "invalid URL" in first["error"]
         assert first["retryable"] is False
         assert "import_paper" in first["suggestion"]
 
-        monkeypatch.setattr(openalex, "get_work", _boom)
+        stub_async_fail(monkeypatch, openalex, "get_work")
         monkeypatch.setattr(clients, "get_client", _boom)
         assert await openaccess.download_pdf(_DOI) == first
 
@@ -831,21 +821,15 @@ class TestRedirectChase:
         """A redirect hop to a private, loopback, link-local, or non-HTTP target
         must be blocked before the transport ever sends the redirected request,
         and classified as a definitive (`retryable: False`) failure."""
-        contacted: list[str] = []
-
-        def handler(request: httpx.Request) -> httpx.Response:
-            contacted.append(str(request.url))
-            return httpx.Response(302, headers={"location": unsafe_target})
-
-        client = httpx.AsyncClient(transport=httpx.MockTransport(handler), follow_redirects=True)
         _stub_get_work(monkeypatch, {"best_oa_location": {"pdf_url": self._START}})
-        monkeypatch.setattr(clients, "get_client", lambda *a, **kw: client)
-        try:
-            result = await openaccess.download_pdf(_DOI)
-        finally:
-            await client.aclose()
+        requests = stub_transport(
+            monkeypatch,
+            lambda _req: httpx.Response(302, headers={"location": unsafe_target}),
+            follow_redirects=True,
+        )
+        result = await openaccess.download_pdf(_DOI)
 
-        assert contacted == [self._START]
+        assert [str(r.url) for r in requests] == [self._START]
         assert "invalid URL" in result["error"]
         assert result["retryable"] is False
         assert "import_paper" in result["suggestion"]
