@@ -7,7 +7,6 @@ most one page; nothing paginates on the caller's behalf.
 
 import json
 import math
-import re
 from collections.abc import Callable
 from typing import Any
 from urllib.parse import quote
@@ -94,12 +93,9 @@ async def _throttled_search_get(url: str, **kwargs: Any) -> httpx.Response:
 # ---------------------------------------------------------------------------
 
 
-_SLUG_SEPARATOR_RE = re.compile(r"[^a-z0-9]+")
-
-
 def canonical_slug(value: str) -> str:
     """Fold a task or benchmark name, slug, or numeric ID to upstream's lowercase hyphenated slug."""
-    return _SLUG_SEPARATOR_RE.sub("-", textnorm.fold(value).lower()).strip("-")
+    return textnorm.fold_alnum(value, sep="-")
 
 
 # ---------------------------------------------------------------------------

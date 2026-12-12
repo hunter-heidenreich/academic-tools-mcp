@@ -8,6 +8,7 @@ from typing import Any
 from urllib.parse import urlsplit
 
 from ..util import textnorm
+from . import proceedings
 
 BASE_URL = "https://proceedings.mlr.press"
 PAPER_URL = "https://proceedings.mlr.press/{}.html"
@@ -21,13 +22,8 @@ _URL_PATH_RE = re.compile(
 _PMLR_HOSTS = frozenset({"proceedings.mlr.press", "www.proceedings.mlr.press"})
 _VOL_RE = re.compile(r"^v?(\d+)$", re.IGNORECASE)
 
-_META_RE = re.compile(
-    r'<meta\s+name="(citation_[^"]+)"\s+content="([^"]*)"',
-    re.IGNORECASE,
-)
 _ABSTRACT_RE = re.compile(r'<div[^>]*id="abstract"[^>]*>(.*?)</div>', re.IGNORECASE | re.DOTALL)
 _BIBTEX_RE = re.compile(r'<code[^>]*id="bibtex"[^>]*>(.*?)</code>', re.IGNORECASE | re.DOTALL)
-_TAG_RE = re.compile(r"<[^>]+>")
 
 _PAPER_DIV_RE = re.compile(r'<div\s+class="paper">(.*?)</div>', re.IGNORECASE | re.DOTALL)
 _TITLE_P_RE = re.compile(r'<p\s+class="title">(.*?)</p>', re.IGNORECASE | re.DOTALL)
@@ -42,7 +38,6 @@ _VOLUME_LI_RE = re.compile(
     re.IGNORECASE | re.DOTALL,
 )
 _YEAR_RE = re.compile(r"\b((?:19|20)\d{2})\b")
-_NON_ALNUM_RE = re.compile(r"[^a-z0-9]+")
 
 # Common ML conference acronyms mapped to substrings in PMLR's volume titles.
 VENUE_ALIASES: dict[str, str] = {
@@ -59,13 +54,7 @@ VENUE_ALIASES: dict[str, str] = {
 }
 
 
-def _clean_html(raw: str) -> str:
-    return " ".join(html.unescape(_TAG_RE.sub(" ", raw)).split())
-
-
-def norm_match_text(text: str) -> str:
-    """Fold diacritics, lowercase, and collapse non-alphanumerics for fuzzy local search."""
-    return _NON_ALNUM_RE.sub(" ", textnorm.fold(text).lower()).strip()
+norm_match_text = textnorm.fold_alnum
 
 
 def normalize_volume(volume: str) -> str | None:
@@ -114,30 +103,22 @@ def default_pdf_url(canonical: str) -> str:
 
 def parse_paper_page(page_html: str, canonical: str) -> dict[str, Any] | None:
     """Parse a PMLR paper HTML page into a structured record, or ``None`` if not a paper page."""
-    metas: dict[str, list[str]] = {}
-    for match in _META_RE.finditer(page_html):
-        key = match.group(1).lower()
-        val = html.unescape(match.group(2)).strip()
-        if val:
-            metas.setdefault(key, []).append(val)
-
-    title = metas.get("citation_title", [None])[0]
+    metas = proceedings.parse_citation_metas(page_html)
+    title = proceedings.first_meta(metas, "citation_title")
     if not title:
         return None
 
     authors = metas.get("citation_author", [])
-    pub_date = metas.get("citation_publication_date", [None])[0]
+    pub_date = proceedings.first_meta(metas, "citation_publication_date")
     year: int | None = None
     if pub_date and (ym := _YEAR_RE.search(pub_date)):
         year = int(ym.group(1))
 
-    first_page = metas.get("citation_firstpage", [None])[0]
-    last_page = metas.get("citation_lastpage", [None])[0]
-    pages = f"{first_page}-{last_page}" if first_page and last_page else first_page
+    pages = proceedings.page_range(metas)
 
     abstract: str | None = None
     if ab_match := _ABSTRACT_RE.search(page_html):
-        cleaned = _clean_html(ab_match.group(1))
+        cleaned = textnorm.strip_markup(ab_match.group(1))
         abstract = cleaned or None
 
     bibtex: str | None = None
@@ -146,10 +127,9 @@ def parse_paper_page(page_html: str, canonical: str) -> dict[str, Any] | None:
         bibtex = raw_bib or None
 
     vol = canonical.split("/", 1)[0]
-    pdf_url = metas.get("citation_pdf_url", [None])[0] or default_pdf_url(canonical)
-    venue = (
-        metas.get("citation_conference_title", [None])[0]
-        or metas.get("citation_inbook_title", [None])[0]
+    pdf_url = proceedings.first_meta(metas, "citation_pdf_url") or default_pdf_url(canonical)
+    venue = proceedings.first_meta(metas, "citation_conference_title") or proceedings.first_meta(
+        metas, "citation_inbook_title"
     )
 
     return {
@@ -162,8 +142,11 @@ def parse_paper_page(page_html: str, canonical: str) -> dict[str, Any] | None:
         "year": year,
         "publication_date": pub_date,
         "pages": pages,
-        "issn": metas.get("citation_issn", [None])[0],
-        "url": metas.get("citation_abstract_html_url", [None])[0] or PAPER_URL.format(canonical),
+        "issn": proceedings.first_meta(metas, "citation_issn"),
+        "url": (
+            proceedings.first_meta(metas, "citation_abstract_html_url")
+            or PAPER_URL.format(canonical)
+        ),
         "pdf_url": pdf_url,
         "bibtex": bibtex,
     }
@@ -179,10 +162,10 @@ def parse_volume_papers(page_html: str) -> list[dict[str, Any]]:
         if not id_match or not title_match:
             continue
         pmlr_id = id_match.group(1).lower()
-        title = _clean_html(title_match.group(1))
+        title = textnorm.strip_markup(title_match.group(1))
         authors: list[str] = []
         if auth_match := _AUTHORS_SPAN_RE.search(block):
-            raw_authors = _clean_html(auth_match.group(1))
+            raw_authors = textnorm.strip_markup(auth_match.group(1))
             authors = [a.strip() for a in raw_authors.split(",") if a.strip()]
         pdf_match = _PDF_HREF_RE.search(block)
         entries.append(
@@ -206,7 +189,7 @@ def parse_volume_catalog(page_html: str) -> list[dict[str, Any]]:
         if vol in seen:
             continue
         seen.add(vol)
-        desc = _clean_html(match.group(2))
+        desc = textnorm.strip_markup(match.group(2))
         year = int(ym.group(1)) if (ym := _YEAR_RE.search(desc)) else None
         volumes.append({"volume": vol, "title": desc, "year": year})
     return volumes

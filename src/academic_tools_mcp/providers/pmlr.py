@@ -12,11 +12,11 @@ from typing import Any
 
 import httpx
 
-from ..download import streaming
 from ..net import clients, http
 from ..net.throttle import Throttle
-from ..store import cache, singleflight, stems
+from ..store import singleflight, stems
 from ..util import useragent
+from . import fetch, proceedings
 from .pmlr_parse import (
     BASE_URL,
     PAPER_URL,
@@ -25,7 +25,6 @@ from .pmlr_parse import (
     default_pdf_url,
     extract_pmlr_id,
     is_pmlr_id,
-    norm_match_text,
     normalize_volume,
     parse_paper_page,
     parse_volume_catalog,
@@ -59,7 +58,6 @@ MAX_SEARCH_RESULTS = 25
 _PAPER_TTL_SECONDS = 30 * 86400.0
 _VOLUME_TTL_SECONDS = 30 * 86400.0
 _CATALOG_TTL_SECONDS = 7 * 86400.0
-_DOWNLOAD_NEG_ENTITY = "downloads"
 _DOWNLOAD_NEG_TTL_SECONDS = 86400.0
 _PDF_TIMEOUT_SECONDS = 60.0
 
@@ -97,33 +95,17 @@ async def get_paper(identifier: str, *, force_refresh: bool = False) -> dict[str
         return http.not_found(f"{LABEL}: invalid identifier: {identifier!r}")
 
     url = PAPER_URL.format(canonical)
-
-    async def _fetch() -> dict[str, Any]:
-        if not http.addresses_a_record(url):
-            return http.not_found(f"{LABEL}: invalid identifier: {identifier!r}")
-        try:
-            response = await _throttled_get(url)
-            if response.status_code == 404:
-                err = http.not_found(f"{LABEL}: paper not found: {canonical}")
-                cache.put_negative(NAMESPACE, "papers", canonical, err)
-                return err
-            response.raise_for_status()
-            parsed = parse_paper_page(response.text, canonical)
-        except http.HTTPX_ERRORS as exc:
-            return http.error_dict(LABEL, exc)
-
-        if parsed is None:
-            return http.parse_error_dict(LABEL)
-        cache.put(NAMESPACE, "papers", canonical, parsed)
-        return parsed
-
-    return await cache.cached_lookup(
+    return await fetch.cached_text_get(
         single_flight=_single_flight,
         namespace=NAMESPACE,
+        label=LABEL,
         entity="papers",
         canonical=canonical,
         positive_ttl=_PAPER_TTL_SECONDS,
-        fetch=_fetch,
+        url_guard=lambda: http.addresses_a_record(url),
+        fetch_response=lambda: _throttled_get(url),
+        parse=lambda text: parse_paper_page(text, canonical),
+        not_found_error=f"{LABEL}: paper not found: {canonical}",
         force_refresh=force_refresh,
         sf_key=("paper", canonical),
     )
@@ -131,27 +113,16 @@ async def get_paper(identifier: str, *, force_refresh: bool = False) -> dict[str
 
 async def list_volumes(*, force_refresh: bool = False) -> dict[str, Any]:
     """Fetch and cache the PMLR volume catalog from ``proceedings.mlr.press/``."""
-
-    async def _fetch() -> dict[str, Any]:
-        try:
-            response = await _throttled_get(f"{BASE_URL}/")
-            response.raise_for_status()
-            volumes = parse_volume_catalog(response.text)
-        except http.HTTPX_ERRORS as exc:
-            return http.error_dict(LABEL, exc)
-        if not volumes:
-            return http.parse_error_dict(LABEL)
-        record = {"volumes": volumes}
-        cache.put(NAMESPACE, "catalog", "volumes", record)
-        return record
-
-    return await cache.cached_lookup(
+    return await fetch.cached_text_get(
         single_flight=_single_flight,
         namespace=NAMESPACE,
+        label=LABEL,
         entity="catalog",
         canonical="volumes",
         positive_ttl=_CATALOG_TTL_SECONDS,
-        fetch=_fetch,
+        fetch_response=lambda: _throttled_get(f"{BASE_URL}/"),
+        parse=lambda text: {"volumes": vols} if (vols := parse_volume_catalog(text)) else None,
+        not_found_error=f"{LABEL}: volume catalog not found",
         force_refresh=force_refresh,
         sf_key=("catalog", "volumes"),
     )
@@ -160,31 +131,18 @@ async def list_volumes(*, force_refresh: bool = False) -> dict[str, Any]:
 async def _get_volume_papers(volume: str, *, force_refresh: bool = False) -> dict[str, Any]:
     """Fetch and cache all paper entries for a single PMLR volume (e.g. ``'v235'``)."""
     url = f"{BASE_URL}/{volume}/"
-
-    async def _fetch() -> dict[str, Any]:
-        try:
-            response = await _throttled_get(url)
-            if response.status_code == 404:
-                err = http.not_found(f"{LABEL}: volume not found: {volume}")
-                cache.put_negative(NAMESPACE, "volumes", volume, err)
-                return err
-            response.raise_for_status()
-            papers_list = parse_volume_papers(response.text)
-        except http.HTTPX_ERRORS as exc:
-            return http.error_dict(LABEL, exc)
-        if not papers_list:
-            return http.parse_error_dict(LABEL)
-        record = {"volume": volume, "papers": papers_list}
-        cache.put(NAMESPACE, "volumes", volume, record)
-        return record
-
-    return await cache.cached_lookup(
+    return await fetch.cached_text_get(
         single_flight=_single_flight,
         namespace=NAMESPACE,
+        label=LABEL,
         entity="volumes",
         canonical=volume,
         positive_ttl=_VOLUME_TTL_SECONDS,
-        fetch=_fetch,
+        fetch_response=lambda: _throttled_get(url),
+        parse=lambda text: (
+            {"volume": volume, "papers": items} if (items := parse_volume_papers(text)) else None
+        ),
+        not_found_error=f"{LABEL}: volume not found: {volume}",
         force_refresh=force_refresh,
         sf_key=("volume", volume),
     )
@@ -251,14 +209,7 @@ async def search_papers(
     if "error" in vol_data:
         return vol_data
 
-    tokens = norm_match_text(query).split()
-    all_papers = vol_data.get("papers", [])
-    matches: list[dict[str, Any]] = []
-    for entry in all_papers:
-        haystack = norm_match_text(f"{entry.get('title', '')} {' '.join(entry.get('authors', []))}")
-        if all(tok in haystack for tok in tokens):
-            matches.append(entry)
-
+    matches = proceedings.filter_papers_by_query(vol_data.get("papers", []), query)
     return {
         "volume": target_vol,
         "total_results": len(matches),
@@ -271,28 +222,16 @@ async def download_pdf(identifier: str, *, force_refresh: bool = False) -> dict[
     canonical = extract_pmlr_id(identifier)
     if canonical is None:
         return http.not_found(f"Not a {LABEL} ID: {identifier}")
-
-    async def _resolve_url() -> str:
-        cached_paper = cache.get(NAMESPACE, "papers", canonical, count=False)
-        if isinstance(cached_paper, dict):
-            url = cached_paper.get("pdf_url")
-            if isinstance(url, str) and url:
-                return url
-        return default_pdf_url(canonical)
-
-    return await streaming.cached_pdf_download(
+    return await proceedings.download_proceedings_pdf(
         single_flight=_single_flight,
         namespace=NAMESPACE,
-        provider_label=LABEL,
-        entity=_DOWNLOAD_NEG_ENTITY,
+        label=LABEL,
         canonical=canonical,
-        resolve_url=_resolve_url,
+        id_field="pmlr_id",
+        default_url=default_pdf_url(canonical),
         client_factory=_get_client,
         slot_factory=_throttle.slot,
         timeout=_PDF_TIMEOUT_SECONDS,
         neg_ttl=_DOWNLOAD_NEG_TTL_SECONDS,
-        not_found_message=f"PDF not found on {LABEL} for: {canonical}",
         force_refresh=force_refresh,
-        extra_fields={"pmlr_id": canonical},
-        sf_key=("pdf", canonical),
     )

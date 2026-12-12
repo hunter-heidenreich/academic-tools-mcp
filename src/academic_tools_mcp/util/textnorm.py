@@ -32,8 +32,7 @@ def flip_author_name(raw: str) -> str:
     name = " ".join(raw.split())
     if "," in name:
         last, first = (part.strip() for part in name.split(",", 1))
-        if first and last:
-            return f"{first} {last}"
+        return f"{first} {last}".strip() if first else last
     return name
 
 

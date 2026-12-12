@@ -11,11 +11,11 @@ from typing import Any
 
 import httpx
 
-from ..download import streaming
 from ..net import clients, http
 from ..net.throttle import Throttle
 from ..store import cache, singleflight, stems
 from ..util import useragent
+from . import fetch, proceedings
 from .neurips_parse import (
     ABSTRACT_URL_TEMPLATES,
     BASE_URL,
@@ -25,7 +25,6 @@ from .neurips_parse import (
     canonical_key,
     extract_neurips_id,
     is_neurips_id,
-    norm_match_text,
     parse_paper_page,
     parse_year_index,
 )
@@ -54,7 +53,6 @@ MIN_YEAR = 1987
 
 _PAPER_TTL_SECONDS = 30 * 86400.0
 _YEAR_TTL_SECONDS = 30 * 86400.0
-_DOWNLOAD_NEG_ENTITY = "downloads"
 _DOWNLOAD_NEG_TTL_SECONDS = 86400.0
 _PDF_TIMEOUT_SECONDS = 60.0
 
@@ -157,31 +155,18 @@ async def _get_year_papers(year: int, *, force_refresh: bool = False) -> dict[st
     """Fetch and cache all paper listings for one NeurIPS conference year."""
     url = YEAR_INDEX_URL.format(year=year)
     key = str(year)
-
-    async def _fetch() -> dict[str, Any]:
-        try:
-            response = await _throttled_get(url)
-            if response.status_code == 404:
-                err = http.not_found(f"{LABEL}: proceedings year not found: {year}")
-                cache.put_negative(NAMESPACE, "years", key, err)
-                return err
-            response.raise_for_status()
-            papers_list = parse_year_index(response.text)
-        except http.HTTPX_ERRORS as exc:
-            return http.error_dict(LABEL, exc)
-        if not papers_list:
-            return http.parse_error_dict(LABEL)
-        record = {"year": year, "papers": papers_list}
-        cache.put(NAMESPACE, "years", key, record)
-        return record
-
-    return await cache.cached_lookup(
+    return await fetch.cached_text_get(
         single_flight=_single_flight,
         namespace=NAMESPACE,
+        label=LABEL,
         entity="years",
         canonical=key,
         positive_ttl=_YEAR_TTL_SECONDS,
-        fetch=_fetch,
+        fetch_response=lambda: _throttled_get(url),
+        parse=lambda text: (
+            {"year": year, "papers": items} if (items := parse_year_index(text)) else None
+        ),
+        not_found_error=f"{LABEL}: proceedings year not found: {year}",
         force_refresh=force_refresh,
         sf_key=("year", key),
     )
@@ -200,13 +185,7 @@ async def search_papers(
     if "error" in year_data:
         return year_data
 
-    tokens = norm_match_text(query).split()
-    matches: list[dict[str, Any]] = []
-    for entry in year_data.get("papers", []):
-        haystack = norm_match_text(f"{entry.get('title', '')} {' '.join(entry.get('authors', []))}")
-        if all(tok in haystack for tok in tokens):
-            matches.append(entry)
-
+    matches = proceedings.filter_papers_by_query(year_data.get("papers", []), query)
     return {
         "year": year,
         "total_results": len(matches),
@@ -221,28 +200,16 @@ async def download_pdf(identifier: str, *, force_refresh: bool = False) -> dict[
         return http.not_found(f"Not a {LABEL} ID: {identifier}")
 
     year_str, paper_hash = canonical.split("/", 1)
-
-    async def _resolve_url() -> str:
-        cached_paper = cache.get(NAMESPACE, "papers", canonical, count=False)
-        if isinstance(cached_paper, dict):
-            url = cached_paper.get("pdf_url")
-            if isinstance(url, str) and url:
-                return url
-        return DEFAULT_PDF_URL.format(year=year_str, hash=paper_hash)
-
-    return await streaming.cached_pdf_download(
+    return await proceedings.download_proceedings_pdf(
         single_flight=_single_flight,
         namespace=NAMESPACE,
-        provider_label=LABEL,
-        entity=_DOWNLOAD_NEG_ENTITY,
+        label=LABEL,
         canonical=canonical,
-        resolve_url=_resolve_url,
+        id_field="neurips_id",
+        default_url=DEFAULT_PDF_URL.format(year=year_str, hash=paper_hash),
         client_factory=_get_client,
         slot_factory=_throttle.slot,
         timeout=_PDF_TIMEOUT_SECONDS,
         neg_ttl=_DOWNLOAD_NEG_TTL_SECONDS,
-        not_found_message=f"PDF not found on {LABEL} for: {canonical}",
         force_refresh=force_refresh,
-        extra_fields={"neurips_id": canonical},
-        sf_key=("pdf", canonical),
     )

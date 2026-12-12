@@ -36,6 +36,75 @@ async def json_get(
         return None, error_fn(e) if error_fn is not None else http.error_dict(label, e)
 
 
+def _put_negative(
+    namespace: str, entity: str, canonical: str, err: dict[str, Any], neg_ttl: float | None
+) -> None:
+    if neg_ttl is None:
+        cache.put_negative(namespace, entity, canonical, err)
+    else:
+        cache.put_negative(namespace, entity, canonical, err, ttl_seconds=neg_ttl)
+
+
+async def _cached_response_get(
+    *,
+    single_flight: singleflight.SingleFlight,
+    namespace: str,
+    label: str,
+    entity: str,
+    canonical: str,
+    positive_ttl: float,
+    fetch_response: Callable[[], Awaitable[httpx.Response]],
+    decode: Callable[[httpx.Response], Any],
+    parse: Callable[[Any], dict[str, Any] | None],
+    not_found_error: str,
+    decode_errors: tuple[type[Exception], ...] = (),
+    url_guard: Callable[[], bool] | None = None,
+    on_404: Callable[[], Awaitable[str]] | None = None,
+    error_fn: Callable[[Exception], dict[str, Any]] | None = None,
+    on_stored: Callable[[dict[str, Any]], Any] | None = None,
+    neg_ttl: float | None = None,
+    force_refresh: bool = False,
+    sf_key: Hashable | None = None,
+) -> dict[str, Any]:
+    async def _fetch() -> dict[str, Any]:
+        if url_guard is not None and not url_guard():
+            return http.not_found(not_found_error)
+
+        try:
+            response = await fetch_response()
+            if response.status_code == 404:
+                msg = await on_404() if on_404 is not None else not_found_error
+                err = http.not_found(msg)
+                _put_negative(namespace, entity, canonical, err, neg_ttl)
+                return err
+            response.raise_for_status()
+            data = decode(response)
+        except decode_errors:
+            return http.parse_error_dict(label)
+        except http.HTTPX_ERRORS as e:
+            return error_fn(e) if error_fn is not None else http.error_dict(label, e)
+
+        record = parse(data)
+        if record is None:
+            return http.parse_error_dict(label)
+
+        cache.put(namespace, entity, canonical, record)
+        if on_stored is not None:
+            on_stored(record)
+        return record
+
+    return await cache.cached_lookup(
+        single_flight=single_flight,
+        namespace=namespace,
+        entity=entity,
+        canonical=canonical,
+        positive_ttl=positive_ttl,
+        fetch=_fetch,
+        force_refresh=force_refresh,
+        sf_key=sf_key,
+    )
+
+
 async def cached_json_get(
     *,
     single_flight: singleflight.SingleFlight,
@@ -61,44 +130,58 @@ async def cached_json_get(
     ``raise_for_status`` + ``.json()`` → ``parse`` shape guard → ``cache.put``
     → optional ``on_stored``. Parse/transport errors stay retryable and uncached.
     """
-
-    async def _fetch() -> dict[str, Any]:
-        if url_guard is not None and not url_guard():
-            return http.not_found(not_found_error)
-
-        try:
-            response = await fetch_response()
-            if response.status_code == 404:
-                msg = await on_404() if on_404 is not None else not_found_error
-                err = http.not_found(msg)
-                if neg_ttl is None:
-                    cache.put_negative(namespace, entity, canonical, err)
-                else:
-                    cache.put_negative(namespace, entity, canonical, err, ttl_seconds=neg_ttl)
-                return err
-            response.raise_for_status()
-            data = response.json()
-        except http.JSON_PARSE_ERRORS:
-            return http.parse_error_dict(label)
-        except http.HTTPX_ERRORS as e:
-            return error_fn(e) if error_fn is not None else http.error_dict(label, e)
-
-        record = parse(data)
-        if record is None:
-            return http.parse_error_dict(label)
-
-        cache.put(namespace, entity, canonical, record)
-        if on_stored is not None:
-            on_stored(record)
-        return record
-
-    return await cache.cached_lookup(
+    return await _cached_response_get(
         single_flight=single_flight,
         namespace=namespace,
+        label=label,
         entity=entity,
         canonical=canonical,
         positive_ttl=positive_ttl,
-        fetch=_fetch,
+        fetch_response=fetch_response,
+        decode=lambda r: r.json(),
+        decode_errors=http.JSON_PARSE_ERRORS,
+        parse=parse,
+        not_found_error=not_found_error,
+        url_guard=url_guard,
+        on_404=on_404,
+        error_fn=error_fn,
+        on_stored=on_stored,
+        neg_ttl=neg_ttl,
+        force_refresh=force_refresh,
+        sf_key=sf_key,
+    )
+
+
+async def cached_text_get(
+    *,
+    single_flight: singleflight.SingleFlight,
+    namespace: str,
+    label: str,
+    entity: str,
+    canonical: str,
+    positive_ttl: float,
+    fetch_response: Callable[[], Awaitable[httpx.Response]],
+    parse: Callable[[str], dict[str, Any] | None],
+    not_found_error: str,
+    url_guard: Callable[[], bool] | None = None,
+    neg_ttl: float | None = None,
+    force_refresh: bool = False,
+    sf_key: Hashable | None = None,
+) -> dict[str, Any]:
+    """Run the shared single-flight cached text/HTML GET protocol."""
+    return await _cached_response_get(
+        single_flight=single_flight,
+        namespace=namespace,
+        label=label,
+        entity=entity,
+        canonical=canonical,
+        positive_ttl=positive_ttl,
+        fetch_response=fetch_response,
+        decode=lambda r: r.text,
+        parse=parse,
+        not_found_error=not_found_error,
+        url_guard=url_guard,
+        neg_ttl=neg_ttl,
         force_refresh=force_refresh,
         sf_key=sf_key,
     )
@@ -234,10 +317,7 @@ def account_batch_misses(
             continue
         err = http.not_found(not_found_message(canonical))
         if trustworthy:
-            if neg_ttl is None:
-                cache.put_negative(namespace, entity, canonical, err)
-            else:
-                cache.put_negative(namespace, entity, canonical, err, ttl_seconds=neg_ttl)
+            _put_negative(namespace, entity, canonical, err, neg_ttl)
         else:
             err = {"error": err["error"], "retryable": True}
         out[canonical] = err
