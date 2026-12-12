@@ -14,13 +14,7 @@ from . import artifact
 
 
 def is_definitive_failure(result: dict[str, Any]) -> bool:
-    """Whether a failure is paper-intrinsic, and so worth negative-caching.
-
-    An allowlist: an ``error`` dict explicitly marked ``retryable: False``,
-    ``max_bytes`` aborts excepted. "Not marked retryable" would negative-cache
-    every unclassified 4xx, and a paywalled 403 is not known to be permanent; a
-    cap bump fixes ``max_bytes``, which says nothing about the paper.
-    """
+    """Whether ``result`` is a permanent failure worth negative-caching (``retryable: False``, excluding ``max_bytes``)."""
     return "error" in result and result.get("retryable") is False and "max_bytes" not in result
 
 
@@ -39,25 +33,14 @@ async def cached_download(
 ) -> dict[str, Any]:
     """Run the shared cached-download protocol around a provider's ``fetch``.
 
-    The file-on-disk sibling of :func:`cache.cached_lookup`: force_refresh →
-    check → single-flight → in-slot re-check → ``fetch``, in one place so the
-    four ``download_pdf`` implementations can't drift.
+    Checks the on-disk PDF via ``artifact.cached_hit`` and the negative cache,
+    coalescing concurrent calls through ``single_flight`` and returning deep copies.
+    Pass a distinct ``sf_key`` when ``fetch`` awaits another getter sharing the same
+    ``SingleFlight`` to avoid deadlocking on its own slot.
 
-    ``fetch`` resolves the URL and streams it, returning a plain result dict.
-    Provider quirks (arXiv/bioRxiv awaiting their own ``get_paper``, OpenAlex
-    resolution for the OA path) live in that closure, and it never touches
-    ``cache`` — this function decides what is worth negative-caching.
-
-    ``neg_ttl`` is required because only the negative half is a cache record:
-    the PDF *is* the positive entry, with ``artifact.is_usable_pdf`` as its freshness
-    rule. Pass ``sf_key`` when ``fetch`` awaits another getter sharing this
-    ``SingleFlight``, or it will await its own slot and deadlock.
-
-    ``force_refresh`` re-fetches and drops the negative entry but never the
-    PDF, so a failed refresh leaves the caller the copy they had.
-    ``extra_fields`` decorates every *successful* payload, cached and fresh
-    alike, so the two branches can't disagree; errors stay undecorated. Each
-    caller gets an independent deep copy, safe to mutate.
+    ``force_refresh`` invalidates the negative entry and re-fetches without removing
+    the existing PDF, so a failed refresh preserves the prior copy. ``extra_fields``
+    are merged into successful payloads only.
     """
 
     def _decorate(result: dict[str, Any]) -> dict[str, Any]:

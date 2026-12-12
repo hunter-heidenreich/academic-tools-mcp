@@ -66,13 +66,7 @@ _FAST_CONVERTERS: dict[str, str] = {
 
 
 def _busy_error(pdf_size_mb: float) -> dict[str, Any]:
-    """Build the response for a caller that hit the global conversion gate.
-
-    Names what is running and for how long, so an agent can back off or move on.
-    Reads ``_current_conversion`` unlocked, once: nothing here awaits, so the snapshot
-    cannot change underfoot; the defaults answer "unknown/unknown, 0s" rather than
-    crashing if it is ever read cleared.
-    """
+    """Build the structured ``busy`` response when the global conversion lock is held."""
     snapshot = _current_conversion or {}
     started_at = snapshot.get("started_at")
     elapsed = (time.monotonic() - started_at) if started_at is not None else 0.0
@@ -112,13 +106,7 @@ def _resolve_fast_convert_timeout() -> float | None:
 
 
 class ConverterTemplateError(ValueError):
-    """A PDF_CONVERTER / PDF_FAST_CONVERTER template could not be filled in.
-
-    Every way ``str.format`` can fail on operator text becomes this one named
-    error — an open set, so don't re-narrow the ``except`` to the few you can
-    name. Invariant: both builders stay inside their caller's ``try``, which is
-    what holds the ``{error, retryable: False}`` contract.
-    """
+    """Raised when a ``PDF_CONVERTER`` or ``PDF_FAST_CONVERTER`` template cannot be formatted."""
 
 
 def _format_template(template: str, env_var: str, **values: str) -> str:
@@ -210,9 +198,8 @@ async def _run_converter(
 ) -> tuple[bytes, bytes] | dict[str, Any]:
     """Run a converter under ``bash -c``; return ``(stdout, stderr)`` or an error dict.
 
-    The one subprocess driver, so cancellation and timeout discipline cannot diverge
-    between modes. ``start_new_session=True`` so a kill reaches the whole tree, not
-    just the wrapping ``bash``. Cancellation kills the tree and re-raises.
+    Uses ``start_new_session=True`` so timeout/cancellation kills the whole process
+    group rather than just the wrapping ``bash``. Cancellation kills and re-raises.
     """
     try:
         proc = await asyncio.create_subprocess_exec(
@@ -260,11 +247,7 @@ async def _run_converter(
 
 
 def _shallowest_first(extract_dir: Path, pattern: str) -> list[Path]:
-    """Glob converter output shallowest-first, then by path.
-
-    MinerU emits several ``.md`` files per run and glob order is
-    filesystem-dependent, so both candidate passes share this one ordering.
-    """
+    """Glob converter output shallowest-first, then lexicographically, for deterministic order."""
     return sorted(
         extract_dir.glob(pattern),
         key=lambda q: (len(q.relative_to(extract_dir).parts), str(q)),
@@ -272,12 +255,7 @@ def _shallowest_first(extract_dir: Path, pattern: str) -> list[Path]:
 
 
 def _make_extraction_dir(canonical: str) -> Path:
-    """Create a fresh, private temp dir for converter output.
-
-    ``mkdtemp`` rather than a predictable ``/tmp/pdf-convert-<canonical>``, which
-    invites a symlink attack and collides across instances. The caller removes it in
-    a ``finally``.
-    """
+    """Create a private temp dir via ``mkdtemp`` (avoids predictable-path symlink collisions)."""
     return Path(tempfile.mkdtemp(prefix=f"pdf-convert-{safe_stem(canonical)}-"))
 
 
@@ -307,16 +285,7 @@ def _finalize_markdown(
     mode: str,
     pdf_size_mb: float | None = None,
 ) -> dict[str, Any]:
-    """Post-process converter output, then store it via the shared writer.
-
-    The shared tail of both modes. Post-processing lives here, not in
-    :func:`store_markdown_and_index`, because an imported markdown file is the operator's
-    own text and rewriting its image links would be data loss.
-
-    ``pdf_size_mb`` is carried only so a write the cache refuses still satisfies
-    :func:`convert_pdf`'s error invariant; the markup and import paths have no PDF
-    to size and pass nothing.
-    """
+    """Strip trailing whitespace and dead image paths from converter output, then store and index."""
     markdown = "\n".join(line.rstrip() for line in raw_markdown.split("\n"))
 
     # Image paths point into the extraction dir, deleted on return; the caption is kept.
@@ -339,12 +308,7 @@ async def _cached_response_locked(
 async def _cached_response_or_none(
     namespace: str, canonical: str, md_path: Path
 ) -> dict[str, Any] | None:
-    """The cached conversion response, or ``None`` to convert.
-
-    Shared by every converter: cached markdown never re-runs one, and a missing or
-    stale sections entry only costs a re-parse. ``None`` also covers the file
-    vanishing under the lock.
-    """
+    """Return the cached conversion response (re-parsing if stale), or ``None`` to convert."""
     if not md_path.exists():
         return None
     async with sections_lock(namespace, canonical):
@@ -425,16 +389,9 @@ async def _convert_fast(
     md_path: Path,
     pdf_size_mb: float,
 ) -> dict[str, Any]:
-    """Lightweight text extraction, run *outside* the global conversion lock.
-
-    Cheap and not GPU-bound, so it never queues behind a heavy conversion and
-    can never return ``busy``. Its only serialisation is the per-paper sections
-    lock, which keeps two callers on one paper from both spawning.
-    """
+    """Lightweight text extraction outside the global lock (serialized per paper via ``sections_lock``)."""
     async with sections_lock(namespace, canonical):
-        # A racing caller may have written the markdown since the outer check. The
-        # shared re-parser, not a third entry assembled here, is what keeps
-        # ``conversion_mode`` honest; None means the file is gone — extract.
+        # A racing caller may have written the markdown since the outer check.
         if (cached := await _cached_response_locked(namespace, canonical, md_path)) is not None:
             return cached
 
@@ -443,8 +400,6 @@ async def _convert_fast(
         try:
             cmd = _build_fast_converter_command(pdf_path)
         except ConverterTemplateError as e:
-            # Invariant: the builder stays inside this try — a malformed
-            # PDF_FAST_CONVERTER is {error, retryable: False}, never a raise.
             return {"error": str(e), **failed}
 
         result = await _run_converter(
@@ -504,7 +459,6 @@ async def _convert_full(
             "canonical": canonical,
             "started_at": time.monotonic(),
         }
-        # Bound before the try: the finally reads it even if the first statement raises.
         extract_dir: Path | None = None
         try:
             failed = _failed_meta("full", pdf_size_mb)
@@ -513,7 +467,6 @@ async def _convert_full(
                 extract_dir = _make_extraction_dir(canonical)
                 converter_cmd = _build_converter_command(pdf_path, extract_dir)
             except (OSError, ConverterTemplateError) as e:
-                # A bad template or an unwritable temp dir — not a converter that failed.
                 return {"error": _setup_error(e), **failed}
 
             result = await _run_converter(
@@ -551,7 +504,6 @@ async def _convert_full(
 
             return await asyncio.to_thread(_read_and_finalize)
         finally:
-            # Every exit path, so a failed conversion can't leak a /tmp dir.
             if extract_dir is not None:
                 shutil.rmtree(extract_dir, ignore_errors=True)
             _current_conversion = None
@@ -596,15 +548,12 @@ async def convert_pdf(
     elif (cached := await _cached_response_or_none(namespace, canonical, md_path)) is not None:
         return cached
 
-    # One stat, no exists(): a concurrent unlink fits through that window and the answer
-    # is the same either way. The error stays unnamed — no cache path crosses the MCP
-    # boundary, and _strip_internal_paths only drops path-valued *keys*.
+    # Stat directly (no exists() race); omit path so internal cache paths stay private.
     try:
         pdf_size_bytes = pdf_path.stat().st_size
     except OSError:
         return {"error": "PDF not found in the cache.", "retryable": False}
 
-    # Reported on every error from here down, so callers can gauge feasibility.
     pdf_size_mb = pdf_size_bytes / (1024 * 1024)
 
     if mode == "fast":

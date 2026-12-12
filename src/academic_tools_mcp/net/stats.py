@@ -39,15 +39,7 @@ class Quota:
     refused: bool = False
 
     def blocked_for(self, now: float) -> float | None:
-        """Seconds until refill when refused *and* spent, else None. No deadline never blocks.
-
-        Both conjuncts earn their place: without ``refused``, an advertised-empty budget
-        locks out a provider that is still answering; without ``remaining``, a 429 from a
-        momentary rate burst locks it out until the budget refills, hours later.
-
-        Says *whether* a budget is spent, never *whom that stops* — that is
-        ``throttle.Throttle.admit(metered=)``.
-        """
+        """Seconds until refill when refused and spent (``remaining <= 0``), else None."""
         if not self.refused or self.deadline is None:
             return None
         if self.remaining is not None and self.remaining > 0:
@@ -118,10 +110,7 @@ _THROTTLE_MODULE = f"{_PACKAGE_PREFIX}net.throttle"
 
 
 def _is_pacer(value: object) -> bool:
-    """Whether ``value`` is a ``Throttle`` or a ``SubGap``, without importing either.
-
-    Through ``sys.modules``, so sampling a provider still cannot load one.
-    """
+    """Whether ``value`` is a ``Throttle`` or ``SubGap`` (via ``sys.modules``, no import)."""
     module = sys.modules.get(_THROTTLE_MODULE)
     if module is None:
         return False
@@ -129,16 +118,7 @@ def _is_pacer(value: object) -> bool:
 
 
 def pacers() -> Iterator["Throttle | SubGap"]:
-    """Yield every ``Throttle`` and ``SubGap`` held by an already-imported package module.
-
-    The single seam for both: the in-flight sample reads it and so does the per-test
-    reset, so a provider that grows a gate needs no fixture edit — though one reachable
-    solely from a local variable is invisible here.
-
-    Scanned, never imported: sampling a provider must not load it. Any attribute
-    qualifies, not just ``_throttle``; deduped by identity, since one instance may be
-    re-exported.
-    """
+    """Yield unique ``Throttle`` and ``SubGap`` instances from already-imported package modules."""
     seen: set[int] = set()
     for name, module in list(sys.modules.items()):
         if not name.startswith(_PACKAGE_PREFIX) or module is None:
@@ -151,25 +131,7 @@ def pacers() -> Iterator["Throttle | SubGap"]:
 
 
 def snapshot() -> dict[str, Any]:
-    """Return the counters plus a live in-flight sample.
-
-    ``{"providers": {<namespace>: {<counter>: int}}, "env_file": str | None}``.
-
-    ``env_file`` is the ``.env`` that won at import, or None — an operator's
-    only view of which file their settings came from. ``cache_hits`` and
-    ``negative_hits`` count lookups served from disk, ``cache_misses`` those
-    booked at the fetch on the way upstream, so no lookup moves two of them;
-    ``http_calls``, ``http_retries``, ``backpressure_refusals``,
-    ``quota_refusals``, ``quota_window_ignored``, ``client_config_ignored`` and
-    ``cache_write_failures`` are cumulative since process start or the last
-    ``reset()``; ``in_flight`` is sampled live and summed over every gate in the
-    namespace, sub-gaps included — so it reports what ``max_pending`` gates on, which
-    can exceed the sockets actually open. Rows are copies, so mutating the result
-    cannot corrupt the counters.
-
-    ``quota`` appears only where a provider advertises one, as
-    ``{limit, remaining, resets_in_seconds}``.
-    """
+    """Return copied per-provider counters, live ``in_flight`` totals, quotas, and ``env_file``."""
     out: dict[str, Any] = {provider: dict(metrics) for provider, metrics in list(_counters.items())}
 
     for gate in pacers():

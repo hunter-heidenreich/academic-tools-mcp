@@ -1,13 +1,4 @@
-"""Per-provider persistent ``httpx.AsyncClient`` pool.
-
-One long-lived client per provider amortizes the TCP+TLS handshake rather than
-paying one per request; ``app._lifespan`` calls ``aclose_all`` on shutdown.
-
-Pooling is orthogonal to throttling — servers count requests, not connections —
-so this neither raises nor lowers 429 risk, and arXiv's documented "single
-connection" rule is better honoured by a persistent client than by per-call
-sockets.
-"""
+"""Per-provider persistent ``httpx.AsyncClient`` pool; closed by ``app._lifespan``."""
 
 import asyncio
 import contextlib
@@ -43,13 +34,8 @@ def get_client(
 ) -> httpx.AsyncClient:
     """Return the shared AsyncClient for ``name``, creating it on first use.
 
-    Every argument is baked in at construction; a later call with the same
-    ``name`` returns the existing client and **silently ignores its kwargs**, so
-    a provider configures its client in exactly one place.
-    Per-call overrides still work through ``client.get(url, timeout=...)``.
-
-    Silently, but not invisibly: a second call asking for a *different* configuration
-    counts ``client_config_ignored``, whose only other symptom is a wrong timeout.
+    Construction kwargs are baked in on first creation; later calls with different
+    kwargs return the existing client and increment ``client_config_ignored``.
     """
     config: dict[str, Any] = {
         "timeout": timeout,
@@ -74,15 +60,11 @@ _ACLOSE_TIMEOUT_SECONDS = 5.0
 
 
 async def aclose_all() -> None:
-    """Close every pooled client. Idempotent.
+    """Close every pooled client (idempotent).
 
-    Drains the registry first: a ``get_client`` racing shutdown then builds a
-    fresh client (which leaks until exit) rather than getting a half-closed one.
-
-    Invariant: the bound is hard — ``_ACLOSE_TIMEOUT_SECONDS`` covers the whole
-    set and ``asyncio.wait`` returns at expiry whether or not a close honours
-    cancellation. Any exception from a close is swallowed; ``CancelledError``
-    propagates, so a cancelled shutdown never reports success.
+    Drains ``_POOL`` first so racing callers build a fresh client instead of getting
+    a closing one. Bounded by ``_ACLOSE_TIMEOUT_SECONDS`` across all closes; close
+    errors are suppressed while ``CancelledError`` propagates.
     """
     clients = list(_POOL.values())
     _POOL.clear()

@@ -96,7 +96,7 @@ class TestUpdates:
         assert crossref_parse.updates(_RETRACTED)[1]["doi"] == "10.1016/s0140-6736(10)60175-4"
 
     def test_the_raw_date_parts_ride_along(self):
-        """The year walk is `app.crossref_date`'s, a layer above this module."""
+        """The raw date-parts dict is preserved alongside ``work_date``."""
         assert crossref_parse.updates(_RETRACTED)[0]["updated"] == {"date-parts": [[2004, 3, 6]]}
 
     def test_a_work_with_no_notices_is_empty(self):

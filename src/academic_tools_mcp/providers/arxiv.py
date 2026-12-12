@@ -59,18 +59,13 @@ _HTML_URL_TEMPLATE = "https://arxiv.org/html/{}"
 # LaTeXML's root class: what separates a rendering from any other 200 page.
 _HTML_MARKER = "ltx_document"
 
-# Agent-facing provider name; every site that names us reads it.
 LABEL = "arXiv"
 
 _single_flight = singleflight.SingleFlight()
 
 # Short: an arXiv id goes live mid-session, so a 404 at 9am should clear by 10am.
 _NEG_TTL_SECONDS = 3600.0
-
-# Definitive PDF-download failures negative-cache here, on that same short TTL.
 _NEG_ENTITY = "downloads"
-
-# A PDF is megabytes where a metadata call is kilobytes.
 _PDF_TIMEOUT_SECONDS = 60.0
 
 # Exported so ``search_arxiv``'s validation bound isn't a second spelling of it.
@@ -129,11 +124,7 @@ async def _throttled_get(url: str, **kwargs: Any) -> httpx.Response:
 
 
 def _rejection_root(response: httpx.Response) -> ET.Element | None:
-    """The parsed feed of a 400 that carries arXiv's ``api/errors`` entry, else ``None``.
-
-    ``None`` sends the caller to ``raise_for_status``: a 400 with any other body
-    stays an unclassified ``error_dict``, not a rejection or a parse error.
-    """
+    """Return the parsed feed for a 400 carrying arXiv's ``api/errors`` entry, else ``None``."""
     return _error_entry_root(response) if response.status_code == 400 else None
 
 
@@ -319,11 +310,7 @@ async def _fetch_batch_chunk(
     *,
     force_refresh: bool = False,
 ) -> dict[str, dict[str, Any]]:
-    """Fetch one ``id_list=a,b,c`` chunk, coalesced by single-flight.
-
-    Returns ``{canonical: paper_or_error}`` for every id in ``chunk``; the
-    single-flight key sorts it, so argument order can't defeat coalescing.
-    """
+    """Fetch one ``id_list=a,b,c`` chunk, coalesced by single-flight."""
     return await fetch.coalesce_batch_chunk(
         single_flight=_single_flight,
         namespace=NAMESPACE,
@@ -431,15 +418,8 @@ async def get_papers_batch(
 ) -> dict[str, dict[str, Any]]:
     """Fetch many arXiv papers in batched ``id_list`` calls.
 
-    Returns ``{canonical_id: paper_or_error_dict}`` for every input id, keyed in
-    first-appearance order. Cached entries (positive or negative) are served
-    without a network call; the *misses* are grouped into ``id_list`` calls of up
-    to ``_BATCH_CHUNK_SIZE``, and each resolved paper is written under the key
-    ``get_paper`` reads, so a later singleton is a free hit. ``force_refresh=True``
-    drops cached entries first.
-
-    As ``openalex.get_works_batch``: a transient failure contaminates its whole
-    chunk, and entries are not deep-copied.
+    Returns ``{canonical_id: paper_or_error_dict}`` in first-appearance order and
+    populates the singleton cache. Entries are not deep-copied.
     """
     canonicals_in_order = list(dict.fromkeys(canonical_arxiv_id(i) for i in arxiv_ids))
     out, misses = cache.partition_batch(
@@ -520,13 +500,7 @@ async def get_versions(arxiv_id: str, *, force_refresh: bool = False) -> dict[st
 
 
 async def get_html(arxiv_id: str, *, force_refresh: bool = False) -> dict[str, Any]:
-    """arXiv's LaTeXML HTML rendering of a paper, as ``{"markup": text}``.
-
-    arXiv answers 404 when a paper has none — non-LaTeX source or a failed
-    conversion — which is negative-cached on the short arXiv TTL, since a rendering
-    can appear after announcement. There is no positive cache: the markdown made
-    from it is the cache.
-    """
+    """Fetch arXiv's LaTeXML HTML rendering as ``{"markup": text}``, negative-caching 404s."""
     canonical = canonical_arxiv_id(arxiv_id)
 
     async def _fetch(
@@ -570,17 +544,10 @@ def pdf_path(arxiv_id: str) -> Path:
 
 
 async def download_pdf(arxiv_id: str, *, force_refresh: bool = False) -> dict[str, Any]:
-    """Download and cache this paper's PDF; returns its path and size, or an error.
+    """Download and cache an arXiv paper's PDF, returning path and size or an error.
 
-    ``force_refresh=True`` re-downloads and atomically replaces the cached
-    file, keeping the old one if the re-download fails. Streaming, the byte cap
-    and the atomic rename are ``streaming.stream_to_file``'s.
-
-    The URL comes from the metadata record's pdf link. When that lookup fails
-    *transiently*, the PDF is streamed from ``arxiv.org/pdf/<id>`` instead: the
-    export API throttles independently of the PDF host, so a 429 there says
-    nothing about whether the PDF is being served. A definitive miss (or an
-    unclassified error) is returned as-is, with no request to the PDF host.
+    Falls back to ``arxiv.org/pdf/<id>`` when the export API fails transiently, since
+    the export API and PDF host throttle independently; definitive misses return as-is.
     """
     canonical = canonical_arxiv_id(arxiv_id)
 

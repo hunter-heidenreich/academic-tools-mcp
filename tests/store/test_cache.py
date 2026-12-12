@@ -26,7 +26,7 @@ class TestNamespaceVocabulary:
     surface, not an implementation detail: changing one orphans every artifact
     already filed under it, silently and without an error. It is independent of
     the module that declares it -- ``providers/acl.py`` still declares
-    ``acl_anthology``, and ``download/openaccess.py`` still declares
+    ``acl_anthology``, and ``openaccess.py`` still declares
     ``oa_download``.
 
     Spelled out rather than derived, because the whole point is to disagree

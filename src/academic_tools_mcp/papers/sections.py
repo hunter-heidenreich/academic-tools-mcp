@@ -1,15 +1,7 @@
-"""Markdown structure: sections, sub-headings, and in-document search.
+"""Pure markdown structure: sections, sub-headings, and in-document search.
 
-Pure — text in, dicts out. No filesystem, cache or asyncio, so corpus search and
-the section reader depend on it without pulling in the converter.
-
-**One heading scan.** Every function here bar ``first_section_heading``, plus
-``corpus.search``, routes through :func:`_scan`; that one short-circuits on the
-first heading instead of parsing the document. A second implementation is
-agent-visible: drop the empty-section filter and a search hit names a section the
-reader's index lacks; return a title instead of an index and the agent's chain
-into ``get_paper_section`` dies on "Ambiguous section title" whenever a paper
-repeats a heading.
+Every function here except ``first_section_heading`` routes through :func:`_scan`
+so section indices, empty-section filtering, and search offsets always agree.
 """
 
 import re
@@ -51,13 +43,7 @@ class Section(NamedTuple):
 
 
 def _scan(markdown: str) -> tuple[list[str], list[Section], bool]:
-    """The one heading scan: ``(lines, spans, any_real_section_heading)``.
-
-    Sections whose body is blank are dropped, so the indices returned here are
-    the indices ``get_section_content`` accepts. The lines and the detection
-    flag ride along: every caller needs the lines to slice a body, and re-splitting
-    is a second pass.
-    """
+    """Scan H1/H2 sections and H3 sub-headings, dropping blank bodies: ``(lines, spans, detected)``."""
     lines = markdown.split("\n")
     spans: list[Section] = []
     title = "Preamble"
@@ -139,10 +125,7 @@ def parse_sections(markdown: str) -> list[dict[str, Any]]:
 
 
 def parse_sections_and_detect(markdown: str) -> tuple[list[dict[str, Any]], bool]:
-    """:func:`parse_sections` and :func:`has_detected_sections` in one scan.
-
-    What every writer of a sections-cache entry wants; the entry carries both.
-    """
+    """Return ``(sections, sections_detected)`` in one scan."""
     lines, spans, detected = _scan(markdown)
     return _section_dicts(lines, spans), detected
 
@@ -153,7 +136,6 @@ def _section_dicts(lines: list[str], spans: list[Section]) -> list[dict[str, Any
         {
             "index": index,
             "title": sp.title,
-            # A list, not the stored tuple: the index is serialised to JSON.
             "h3s": list(sp.h3s),
             # The stripped body, so the index and the reader agree.
             "approx_tokens": max(1, len(sp.body(lines)) // _CHARS_PER_TOKEN),
@@ -243,12 +225,7 @@ def find_in_markdown(
 def _resolve_titles(
     query: str, titles: list[str], spans: list[Section]
 ) -> list[tuple[int, Section]]:
-    """Exact title matches, else substring ones, over already-normalised titles.
-
-    Exact before substring, because a title an agent copied out of the section index
-    verbatim must resolve: "Introduction" beside "Introduction and Related Work" is
-    the common shape, and substring alone dead-ends it on "Ambiguous section title".
-    """
+    """Return exact title matches if any, else substring matches, over normalized titles."""
     exact = [
         (i, sp) for i, (sp, title) in enumerate(zip(spans, titles, strict=True)) if title == query
     ]
@@ -260,15 +237,7 @@ def _resolve_titles(
 
 
 def _match_section_title(section: str, spans: list[Section]) -> list[tuple[int, Section]]:
-    """Sections matching ``section``, case- and diacritic-insensitively.
-
-    Two passes, each trying exact then substring: lowercased, then diacritic-folded.
-    The folded pass runs only when the lowercased one finds nothing, so folding can
-    widen a miss into a hit ("Resume" → "Résumé") but never turns a resolving
-    query into an ambiguity error — which is also why the exact tier compares
-    lowercased-but-unfolded: fold it and a paper carrying both spellings stops
-    resolving either.
-    """
+    """Match ``section`` case-insensitively, falling back to diacritic-folded only on miss."""
     titles = [sp.title.lower() for sp in spans]
     matches = _resolve_titles(section.lower(), titles, spans)
     if matches:

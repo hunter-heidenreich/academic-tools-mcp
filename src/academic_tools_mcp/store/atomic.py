@@ -29,13 +29,10 @@ class _StagedFile:
 
 @contextlib.contextmanager
 def staged_write(dst: Path) -> Iterator[_StagedFile]:
-    """Open a sibling binary ``.tmp`` file for ``dst``; unlink on exit unless committed.
+    """Open a sibling binary ``.tmp`` file for ``dst``; call ``stage.commit()`` to replace.
 
-    Ensures ``dst.parent`` exists and creates the temp file in the same directory
-    so ``os.replace`` never crosses filesystems (EXDEV). Call ``stage.commit()``
-    once writing is complete to close the handle and rename onto ``dst``; any
-    early return or exception (including ``KeyboardInterrupt``) closes and unlinks
-    the temp file automatically.
+    Creates ``dst.parent`` so ``os.replace`` stays on the same filesystem; unlinks
+    the temp file on any exit without commit.
     """
     dst.parent.mkdir(parents=True, exist_ok=True)
     tmp_path: Path | None = None

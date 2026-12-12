@@ -17,16 +17,7 @@ from . import cache
 
 
 def safe_stem(canonical: str) -> str:
-    """Map a canonical id to a filesystem/shell-safe path component.
-
-    Percent-encodes rather than collapses: collapsing is lossy, so ``"a b"`` and
-    ``"a_b"`` would share one file and overwrite each other. ``/`` -> ``_`` is the one
-    deliberate exception, so ordinary DOI filenames don't churn.
-
-    Rewriting ``quote``'s ``%2F`` is exact, not a heuristic: a literal ``%`` is
-    written ``%25``, so no other input produces that escape, and ``quote`` emits
-    uppercase hex.
-    """
+    """Map a canonical id to a filesystem/shell-safe stem (percent-encoded, ``/`` -> ``_``)."""
     return quote(canonical, safe="").replace("%2F", "_")
 
 
@@ -43,12 +34,7 @@ _MIGRATABLE_SUFFIXES = frozenset({".pdf", ".md"})
 
 
 def list_dir(path: Path) -> list[Path]:
-    """Directory entries, sorted and materialised; ``[]`` for anything unwalkable.
-
-    Materialised because a sweep files entries into the directory it is walking;
-    never raises because the sweeps run inside the startup lifespan, where an
-    unreadable cache directory would otherwise stop the server.
-    """
+    """Return sorted materialized directory entries, or ``[]`` on ``OSError``."""
     try:
         return sorted(path.iterdir())
     except OSError:
@@ -56,22 +42,11 @@ def list_dir(path: Path) -> list[Path]:
 
 
 def migrate_legacy_stems() -> int:
-    """Rename cached PDFs/markdown written under the old filename rules.
+    """Migrate cached PDFs/markdown written under pre-``safe_stem`` filename rules.
 
-    Most of a cache is already correct — an ordinary arXiv id or DOI stem already
-    lands inside ``_MIGRATED_STEM_RE``'s alphabet — so the cheap stem checks gate the
-    stat, not the reverse. Returns the number of files moved; best-effort, so a file
-    it can't move is left for the next run, and a run that finishes a move an earlier
-    one left half-done counts that file.
-
-    Link-then-unlink rather than ``rename``: two servers starting against one
-    ``CACHE_DIR`` is ordinary, and ``rename`` overwrites silently, so two legacy
-    stems mapping to one safe stem would lose a file. A filesystem without hard
-    links therefore keeps its legacy filenames — one re-download, never data loss.
-
-    The sections index is deliberately not migrated: its cache keys are hashed, so
-    there is nothing to rename, and a missing index is re-derived from the markdown
-    on the next read.
+    Uses ``os.link`` + unlink instead of ``os.replace`` so concurrent servers or
+    colliding legacy stems never overwrite an existing file (filesystems without
+    hard links simply leave legacy names intact). Returns the number of files moved.
     """
     moved = 0
     for namespace_dir in list_dir(cache.CACHE_ROOT):
@@ -121,20 +96,10 @@ def markdown_path(namespace: str, canonical: str) -> Path:
 
 
 def pdf_path(namespace: str, canonical: str) -> Path:
-    """Return the cache path for a downloaded PDF.
-
-    Every provider's own ``pdf_path`` canonicalizes its identifier and delegates
-    here, so the naming rule has one home rather than one per provider.
-    """
+    """Return the cache path for a downloaded PDF."""
     return cache.cache_dir(namespace, "pdfs") / (safe_stem(canonical) + ".pdf")
 
 
 def checksum_text(markdown: str) -> str:
-    """The digest a writer stamps into the sections index.
-
-    Must equal the digest of what ``atomic.write_text`` puts on disk for the
-    same string — that writer pins ``newline=""``. The read path re-runs this
-    over the file it just read and re-parses on a mismatch, which is what makes
-    a losing writer's entry self-heal instead of lying.
-    """
+    """SHA-256 hex digest of ``markdown`` as UTF-8 bytes (matches ``atomic.write_text``)."""
     return hashlib.sha256(markdown.encode("utf-8")).hexdigest()

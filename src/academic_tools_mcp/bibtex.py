@@ -64,7 +64,6 @@ _TITLE_WORD_RE = re.compile(r"[A-Za-z0-9]+(?:['\u2019-][A-Za-z0-9]+)*")
 _ELISION_RE = re.compile(r"^[A-Za-z]['\u2019]")
 
 # No NFKD decomposition, so fold() leaves them — transliterate to keep keys ASCII.
-# Callers are case-insensitive; `_fold_translit` lowercases first.
 _TRANSLIT = str.maketrans(
     {"ø": "o", "ł": "l", "đ": "d", "ı": "i", "ð": "d", "þ": "th", "ß": "ss", "æ": "ae", "œ": "oe"}
 )
@@ -81,7 +80,6 @@ def _fold_translit(s: str) -> str:
     return fold(s.lower().translate(_TRANSLIT))
 
 
-# Everything a citation key may not contain; runs on every key word component.
 _NON_KEY_RE = re.compile(r"[^a-z0-9]")
 
 
@@ -91,11 +89,7 @@ def _key_token(s: str) -> str:
 
 
 def _surname_start(parts: list[str]) -> int:
-    """Index where the surname begins, particle run included.
-
-    Single home, so the key and the ``author`` field can't disagree about one
-    name. Callers handle ``len(parts) <= 1``, so ``parts[-1]`` is safe.
-    """
+    """Index where the surname begins (particle run included); callers handle ``len(parts) <= 1``."""
     cased = parts[-1][:1].isupper()
     start = len(parts) - 1
     for i in range(len(parts) - 2, -1, -1):
@@ -163,13 +157,11 @@ def _build_key(first_author: str, year: str, title: str) -> str:
 
 def _format_one_name(display_name: str) -> str:
     """Format one display name as 'Last, First'; brace-wrap an organisation."""
-    # Escape before the split: it rewrites punctuation, never word boundaries.
     name = _escape_bibtex(display_name.strip())
     if _ORG_RE.search(name):
         return f"{{{name}}}"
     parts = name.split()
     if len(parts) <= 1:
-        # Empty when escaping consumed the whole name (a display name of "{").
         return name
     last_start = _surname_start(parts)
     first = " ".join(parts[:last_start])
@@ -231,11 +223,7 @@ _URL_TABLE = str.maketrans({ch: f"%{ord(ch):02X}" for ch in "%#\\{}^_&$~ "})
 
 
 def _escape_bibtex(s: str) -> str:
-    """Neutralize LaTeX specials for a literal field value.
-
-    Braces dropped, not kept for case-protection; whitespace collapsed, since an
-    Atom-wrapped title would break the one-field-per-line layout.
-    """
+    """Collapse whitespace and escape LaTeX specials (dropping braces) for a literal field."""
     return " ".join(s.split()).translate(_BIBTEX_TABLE)
 
 
@@ -245,12 +233,7 @@ def _escape_doi(s: str) -> str:
 
 
 def _arxiv_eprint_from_doi(doi: str) -> str:
-    """Bare, unversioned arXiv id out of an arXiv DOI; ``""`` if it isn't one.
-
-    Through the provider's grammar, so the router and ``eprint`` agree on which
-    papers are arXiv's. ``strip_version``, not ``base_arxiv_id``, so an
-    old-style archive class keeps its case (``math.GT/0309136``).
-    """
+    """Bare, unversioned arXiv ID out of an arXiv DOI (preserving old-style case), or ``""``."""
     return arxiv.strip_version(arxiv.normalize_arxiv_id(doi)) if arxiv.is_arxiv_id(doi) else ""
 
 
@@ -369,8 +352,6 @@ def generate_bibtex(work: dict[str, Any]) -> str:
     key, fields, authorships = _init_entry(
         _str(work.get("title")), work.get("authorships"), year, _author_display_name
     )
-    # OpenAlex's DOI is a resolver URL, http or https — a local prefix strip
-    # would emit `doi={http://doi.org/...}`.
     doi = doinorm.normalize(_str(work.get("doi")))
 
     biblio = _dict(work.get("biblio"))
@@ -378,7 +359,6 @@ def generate_bibtex(work: dict[str, Any]) -> str:
     venue_name = _str(source.get("display_name"))
     publisher = _str(source.get("host_organization_name"))
 
-    # Shape-guarded at both levels: OpenAlex's tree carries a null or wrong-shaped element.
     school = (
         next(
             (
@@ -426,7 +406,6 @@ def generate_arxiv_bibtex(paper: dict[str, Any]) -> str:
     doi = doinorm.normalize(_str(paper.get("doi")))
 
     entry_type = "article" if journal_ref else "misc"
-    # The id may be a URL or already bare; case survives for old-style ids.
     eprint_id = arxiv.strip_version(arxiv.id_from_entry(paper))
 
     _add_escaped(fields, "journal", journal_ref)
@@ -469,9 +448,7 @@ def generate_biorxiv_bibtex(paper: dict[str, Any]) -> str:
     return _render_entry(entry_type, key, fields)
 
 
-# Crossref's `type` vocabulary. **Do not merge with `_TYPE_MAP`** — that one is
-# OpenAlex's, and a map keyed by both would answer for spellings its source never
-# emits. Re-derive: `api.crossref.org/types`.
+# Crossref's `type` vocabulary (distinct from OpenAlex's `_TYPE_MAP`).
 _CROSSREF_TYPE_MAP: dict[str, str] = {
     "journal-article": "article",
     "proceedings-article": "inproceedings",
@@ -497,11 +474,7 @@ _PAGE_RANGE_RE = re.compile(r"^(\S+?)\s*[-\u2013\u2014]\s*(\S+)$")
 
 
 def _crossref_first(value: Any) -> str:
-    """First element of a Crossref list-valued field (`title`, `container-title`), or ``""``.
-
-    Shape-guarded, not annotation-trusted: this feeds ``_escape_bibtex``, which
-    raises on the non-string an untyped ``message`` can hold.
-    """
+    """Return the first string element of a Crossref list-valued field, or ``""``."""
     if isinstance(value, str):
         return value
     strs = str_list(value)
@@ -522,9 +495,7 @@ def _pages(page: Any) -> str:
 def generate_crossref_bibtex(work: dict[str, Any], *, year: Any = None) -> str:
     """Generate a BibTeX entry from a Crossref work object (the response ``message``).
 
-    The fourth generator, for the DOIs Crossref has indexed and OpenAlex has not.
-    ``year`` is an argument rather than read here: the date walk is single-homed
-    in ``app.crossref_date``, a layer above this module.
+    ``year`` is passed by the caller (e.g. from ``crossref.work_date``).
     """
     work_type = _str(work.get("type"))
     entry_type = _CROSSREF_TYPE_MAP.get(work_type, "misc")
@@ -536,7 +507,6 @@ def generate_crossref_bibtex(work: dict[str, Any], *, year: Any = None) -> str:
 
     doi = doinorm.normalize(_str(work.get("DOI")))
     venue = _crossref_first(work.get("container-title"))
-    # Guarded once: it feeds two fields, and `_escape_bibtex` raises on a non-string.
     publisher = _str(work.get("publisher"))
 
     school = crossref.institution_name(work.get("institution")) if entry_type == "phdthesis" else ""

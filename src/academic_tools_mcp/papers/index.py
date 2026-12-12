@@ -1,16 +1,9 @@
-"""The sections cache: read it, refresh it when the markdown drifted, drop it.
+"""The sections cache: read, refresh on markdown drift, and drop.
 
-One JSON entry per paper, keyed by :func:`stems.sections_key` and checksummed
-against the markdown it describes, so a manual edit shows up on the next read.
-
-**Invariant: an entry carries all four of ``sections``, ``sections_detected``,
-``markdown_checksum`` and ``conversion_mode``**, only the last nullable. A
-missing ``sections`` or ``sections_detected`` re-parses; a wrong one reaches the
-agent as truth. New writers go through :func:`store_markdown_and_index`.
-
-The per-paper ``sections_lock`` serialises re-parses and every unlink of the
-markdown/index pair. Every unlinker holds it, so a reader that has it can trust
-a successful read for the rest of its call.
+One JSON entry per paper (keyed by :func:`stems.sections_key`, checksummed against
+the markdown). Required keys are ``sections``, ``sections_detected``,
+``markdown_checksum``, and ``conversion_mode`` (nullable), plus ``canonical_id``
+written by new entries. ``sections_lock`` serializes re-parses and unlinks.
 """
 
 import asyncio
@@ -42,12 +35,9 @@ def drop_derived(namespace: str, canonical: str) -> None:
 
 
 def recorded_conversion_mode(namespace: str, canonical: str) -> str | None:
-    """Provenance of this paper's cached markdown, or ``None`` if unrecorded.
+    """Return cached markdown provenance (``full``/``fast``/``html``/``jats``/``imported``), or ``None``.
 
-    ``"full"`` / ``"fast"`` for converter output, ``"html"`` / ``"jats"`` for a
-    provider's own markup, ``"imported"`` for a file an operator handed to
-    ``import_paper``, ``None`` for an entry predating the field or no entry at all.
-    Caller holds :func:`sections_lock`, as :func:`drop_derived` requires.
+    Caller must hold :func:`sections_lock`.
     """
     return sections_summary(namespace, sections_key(canonical))[1]
 
@@ -82,15 +72,9 @@ def sections_summary(
 def rekey_sections(
     src_namespace: str, src_stem: str, dst_namespace: str, dst_canonical: str
 ) -> bool:
-    """Carry a section index entry onto a re-filed paper's new key, verbatim.
+    """Copy a complete section index entry onto an empty destination key, preserving ``conversion_mode``.
 
-    The key changed, the bytes did not. Re-deriving would reset
-    ``conversion_mode`` to ``None``, losing the marker that keeps markdown a PDF did
-    not produce out of ``tools/pipeline``'s download cascade.
-
-    Not a third assembler: it copies a *complete* entry, only onto an empty
-    destination. Keyed by the source *stem*, which is what the caller found on
-    disk. Caller holds the destination's :func:`sections_lock`.
+    Caller must hold the destination's :func:`sections_lock`.
     """
     entry = cache.get(src_namespace, "sections", src_stem, count=False)
     if entry is None or not entry.keys() >= _ENTRY_KEYS:
@@ -112,15 +96,10 @@ _section_locks: "WeakValueDictionary[tuple[str, str], asyncio.Lock]" = WeakValue
 
 
 def sections_lock(namespace: str, canonical: str) -> asyncio.Lock:
-    """Return the async lock guarding one paper's markdown/section-index pair.
+    """Return the per-paper async lock guarding markdown and its section index.
 
-    **Invariant: one live lock per paper, for as long as anyone holds it.** A
-    caller's ``async with`` holds a reference, and so does a waiter parked inside
-    ``acquire()`` — so the entry cannot be dropped and recreated underneath
-    either, and two callers can never end up on two different Locks. Bounding
-    this map by count instead is what breaks that: between ``release()`` and a
-    queued waiter resuming, ``locked()`` reads False, so an eviction pass sees a
-    lock that is about to be entered as free.
+    Backed by ``WeakValueDictionary`` so the lock stays alive while any holder or
+    waiter references it (avoiding count-based eviction racing ``release()``).
     """
     key = (namespace, canonical)
     lock = _section_locks.get(key)
@@ -131,11 +110,7 @@ def sections_lock(namespace: str, canonical: str) -> asyncio.Lock:
 
 
 def _read_markdown(md_path: Path) -> str | None:
-    """Read cached markdown as UTF-8, or ``None`` if it isn't there or is unreadable.
-
-    No ``exists()`` ahead of it: a concurrent ``drop_derived`` fits through the
-    gap, and the answer is the same either way.
-    """
+    """Read cached markdown as UTF-8, or ``None`` if missing or unreadable."""
     try:
         return md_path.read_text(encoding="utf-8")
     except (OSError, UnicodeDecodeError):
@@ -233,19 +208,9 @@ def store_markdown_and_index(
     markdown: str,
     mode: str,
 ) -> dict[str, Any]:
-    """Write markdown to the cache and store its section index.
+    """Write markdown verbatim to the cache, index its sections, and return a conversion response.
 
-    The entry writer every other module goes through, so an entry can never be
-    built with a key missing (``reparse_sections_locked`` is the only other
-    assembler). ``mode`` is provenance: ``"full"`` / ``"fast"`` for converter
-    output, ``"html"`` / ``"jats"`` for a provider's own markup, ``"imported"``
-    for a file that never ran through one. Takes the
-    markdown verbatim — post-processing is the caller's, since what is right for
-    converter output is wrong for a file an operator wrote.
-
-    A write the cache refuses returns an error dict rather than raising: nothing
-    above this catches it, so the alternative reaches the agent as a protocol
-    error instead of the vocabulary every other failure here speaks.
+    Returns a retryable error dict instead of raising on write failures.
     """
     try:
         atomic.write_text(md_path, markdown)

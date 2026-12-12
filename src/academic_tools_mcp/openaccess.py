@@ -1,15 +1,7 @@
 """Open-access PDF download path for generic publisher DOIs and OpenAlex works.
 
-arxiv/biorxiv/acl derive a PDF URL from the identifier; a generic publisher DOI
-or DOI-less OpenAlex work ID has none, but OpenAlex often surfaces one. The gate
-is on *resolution*: the only URL this module will fetch is the one OpenAlex
-reports, never a caller-supplied one — a metadata-gated fetcher, not a general
-scraper.
-
-The gate also checks every host on the path: ``best_pdf_url`` and every
-redirect hop in ``stream_to_file`` must pass ``http.is_public_http_url``,
-rejecting non-HTTP(S) schemes and loopback, RFC 1918 private, link-local /
-cloud-metadata, or reserved addresses before a request is sent.
+Fetches only the OA PDF URL reported by OpenAlex (never caller-supplied URLs),
+with every host and redirect hop validated by ``http.is_public_http_url``.
 """
 
 from pathlib import Path
@@ -26,8 +18,6 @@ from .store import singleflight
 from .util import jsonshape, useragent
 
 NAMESPACE = "oa_download"
-
-# Agent-facing provider name; it prefixes every error this module returns.
 LABEL = "OA download"
 
 _single_flight = singleflight.SingleFlight()
@@ -35,17 +25,11 @@ _single_flight = singleflight.SingleFlight()
 _PDF_TIMEOUT_SECONDS = 60.0
 
 _NEG_ENTITY = "downloads"
-# Long enough to stop a retrying agent's churn, short against how often OA status flips.
 _NEG_TTL_SECONDS = 24 * 60 * 60
 
 
 def _get_client() -> httpx.AsyncClient:
-    """The pooled AsyncClient. Configured here or nowhere — see ``clients.get_client``.
-
-    Download-only, so ``_PDF_TIMEOUT_SECONDS`` is what gets baked in; arxiv/biorxiv
-    bake in a metadata timeout and widen it per PDF call. ``follow_redirects`` is the
-    default anyway, stated because this path's URL comes from upstream data.
-    """
+    """Return the pooled download-only AsyncClient."""
     return clients.get_client(
         NAMESPACE,
         headers=useragent.headers(),
@@ -57,9 +41,7 @@ def _get_client() -> httpx.AsyncClient:
 _throttle = Throttle(
     namespace=NAMESPACE,
     label=LABEL,
-    # Held for the whole stream, so this caps concurrent downloads, not requests.
     max_concurrent=2,
-    # Per-host: one journal's DOIs all hit one domain.
     min_gap_seconds=1.0,
     max_pending=5,
     per_host=True,
@@ -69,15 +51,10 @@ _throttle = Throttle(
 async def _resolve_and_download(
     identifier: str, dest: Path, *, force_refresh: bool
 ) -> dict[str, Any]:
-    """Resolve the OA PDF URL via OpenAlex and stream it to ``dest``.
-
-    Returns the raw result dict; ``cached_download`` owns the negative-cache decision.
-    """
+    """Resolve the OA PDF URL via OpenAlex and stream it to ``dest``."""
     work = await openalex.get_work(identifier, force_refresh=force_refresh)
     if "error" in work:
-        # Prefixed, flags untouched: the agent called download_pdf, not OpenAlex.
         relabelled = {**work, "error": f"{LABEL}: {work['error']}"}
-        # Allowlist: a non-retryable 4xx arrives unflagged, so unknown != definitive.
         if work.get("not_found") is True or work.get("retryable") is False:
             return {**relabelled, "suggestion": imports.IMPORT_SUGGESTION}
         return relabelled
@@ -100,8 +77,6 @@ async def _resolve_and_download(
         client,
         url,
         dest,
-        # Keyed pre-redirect: the slot predates the response, so a chase is paced
-        # under the first host's netloc.
         slot_factory=lambda: _throttle.slot(url),
         namespace=NAMESPACE,
         provider_label=LABEL,
@@ -109,28 +84,19 @@ async def _resolve_and_download(
         require_pdf=True,
         not_found_message=(f"Open-access PDF not found at {url} for {identifier}"),
     )
-    # Same hatch for a 404 or a non-PDF; the predicate excludes a cap abort and a 0-byte blip.
     if protocol.is_definitive_failure(result):
         return {**result, "suggestion": imports.IMPORT_SUGGESTION}
     return result
 
 
 async def download_pdf(identifier: str, *, force_refresh: bool = False) -> dict[str, Any]:
-    """Download a generic-DOI PDF via its OpenAlex open-access URL.
-
-    Streams ``openalex.best_pdf_url`` into the ``manual`` namespace, where the rest
-    of the pipeline finds it. Returns ``{path, size_bytes, cached}`` or ``{error,
-    retryable?, suggestion?}``; failures *this module* establishes are negative-cached
-    for ``_NEG_TTL_SECONDS``, while a DOI OpenAlex doesn't know rides OpenAlex's own
-    entry. Concurrent callers for one identifier share a fetch.
-    """
+    """Download a generic-DOI or OpenAlex-work PDF via its OpenAlex OA URL into ``manual``."""
     target = routing.resolve_target(identifier)
     dest = target["pdf_path"]
 
     async def _fetch() -> dict[str, Any]:
         return await _resolve_and_download(identifier, dest, force_refresh=force_refresh)
 
-    # force_refresh does two jobs: _fetch re-resolves OpenAlex, cached_download re-streams.
     return await protocol.cached_download(
         single_flight=_single_flight,
         namespace=NAMESPACE,

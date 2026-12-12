@@ -341,7 +341,7 @@ Cache keys are SHA-256 hashes of canonical identifiers. Writes are atomic (temp 
 | paperswithcode (searches) | 1d | 24h | Results reorder as papers are ingested. |
 | acl_anthology | 7d | 24h (1h for a paper missing from its collection) | Collection files change only through corrections. |
 
-**arXiv HTML renderings** that don't exist are negative-cached for 1h under an `html` entity, and **bioRxiv JATS files** under a `jats` entity; the rendering itself is not cached, only the markdown made from it.
+**arXiv HTML renderings** that don't exist are negative-cached for 1h under an `html` entity, **bioRxiv JATS files** for 1h under `biorxiv`'s `jats` entity, and **Europe PMC JATS files** for 24h under `pmc`'s `jats` entity; the markup itself is not cached, only the markdown made from it.
 
 **PDF downloads** negative-cache definitive failures too, under a `downloads` entity in each provider's namespace: arxiv / biorxiv 1h (they render PDFs lazily, so a just-announced paper's PDF can 404 for minutes), acl_anthology and the open-access path 24h (static files — a 404 means a wrong ID or a closed-access paper). The PDF itself never expires.
 
@@ -365,25 +365,28 @@ uv run pytest -q --cov=academic_tools_mcp --cov-report=term-missing --cov-fail-u
 ## Architecture
 
 ```
-server.py            thin entry: re-exports mcp + tools, registers the
-  │                  optional debug tool
+server.py            thin entry: imports tools to register @mcp.tool handlers,
+  │                  gates DISABLED_TOOL_GROUPS and the optional debug tool
   │
   ├── app.py           FastMCP instance, lifespan, shared Annotated param types
-  ├── manual.py        local-file import + identifier dispatch
+  ├── routing.py       identifier dispatch + cache-target resolution
+  ├── imports.py       local PDF/markdown import + cache-stem migrations
+  ├── openaccess.py    gated open-access PDF fetch for generic DOIs
   ├── corpus.py        BM25 over cached markdown (SQLite FTS5)
   ├── bibtex.py        BibTeX generation
   ├── fast_extract.py  bundled pymupdf text extractor (a `python -m` target)
   │
   ├── tools/         35 @mcp.tool functions (+ papers://cached resource), split by job
-  │                    paper.py       metadata / authors / abstract / bibtex
-  │                    formatting.py  provider metadata + author payload formatters
-  │                    pipeline.py    download → convert → sections → section / markdown / list
-  │                    graph.py       references and citations
-  │                    search.py      arXiv / OpenAlex / Crossref / Wikipedia /
-  │                                   local corpus
-  │                    catalog.py     Papers with Code: code, tasks, leaderboards
+  │                    paper.py          metadata / authors / abstract / bibtex / versions / updates
+  │                    formatting.py     provider metadata + author payload formatters
+  │                    pipeline.py       download → convert → sections → section / markdown / list
+  │                    graph.py          references and citations
+  │                    search.py         arXiv / OpenAlex / Crossref / local corpus
+  │                    wikipedia.py      Wikipedia search + summary
+  │                    paperswithcode.py Papers with Code: code, tasks, leaderboards
   │
-  ├── providers/     nine API clients + pure parsing companions
+  ├── providers/     nine API clients + shared fetch/parse companions
+  │                    fetch.py          shared cached JSON / markup / batch helpers
   │                    openalex.py       arxiv.py        biorxiv.py    crossref.py
   │                    openalex_parse.py arxiv_parse.py                crossref_parse.py
   │                    opencitations.py  wikipedia.py    acl.py        paperswithcode.py
@@ -395,13 +398,12 @@ server.py            thin entry: re-exports mcp + tools, registers the
   │                    index.py     the section index + its lock
   │                    convert.py   converter subprocess + gate
   │                    latexml.py   arXiv LaTeXML HTML → markdown
-  │                    jats.py      bioRxiv JATS XML → markdown
+  │                    jats.py      bioRxiv + Europe PMC JATS XML → markdown
   │
   ├── download/      getting PDF bytes onto disk
-  │                    streaming.py   streaming download + byte cap
+  │                    streaming.py   streaming download + byte cap + cached PDF helper
   │                    protocol.py    cached-download single-flight protocol
   │                    artifact.py    PDF artifact path + header checks
-  │                    openaccess.py  gated open-access fetch for generic DOIs
   │
   ├── net/           the outbound network edge
   │                    http.py      retry honouring Retry-After, structured errors

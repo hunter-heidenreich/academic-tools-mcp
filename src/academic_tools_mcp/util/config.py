@@ -1,24 +1,11 @@
-"""Environment configuration, loaded from ``.env`` plus the real environment.
+"""Environment configuration, loaded from ``.env`` without overriding exported env vars.
 
-Resolution has to work from an installed wheel, not just a source checkout —
-the package ships an ``academic-tools-mcp`` console script, and ``.env.example``
-tells operators to set ``CACHE_DIR`` for exactly that case. Any single
-project-relative rule points inside the virtualenv once the package lives in
-``site-packages``, silently disabling every env var there; hence a candidate
-list rather than one path.
+``ACADEMIC_TOOLS_ENV_FILE`` is authoritative when set (no fallback). Otherwise, the
+first existing candidate wins:
 
-``ACADEMIC_TOOLS_ENV_FILE`` is authoritative: set, it is the *only* candidate,
-so a typo'd path means "no ``.env``" rather than a silent fallback to a
-different operator's config. Otherwise the first candidate that exists wins:
-
-1. :func:`project_root` ``/.env`` — the source checkout's own config, ahead of
-   whatever directory the server happens to be started from.
-2. ``$PWD/.env`` — running the server from a directory holding its config.
-3. ``$XDG_CONFIG_HOME`` (or ``~/.config``) ``/academic-tools-mcp/.env`` — the
-   conventional home for an installed tool's configuration.
-
-Real environment variables always win: ``load_dotenv`` runs without
-``override``, so an exported value applies whatever any file says.
+1. :func:`project_root` ``/.env``
+2. ``$PWD/.env``
+3. ``$XDG_CONFIG_HOME`` (or ``~/.config``) ``/academic-tools-mcp/.env``
 """
 
 import math
@@ -31,13 +18,7 @@ from dotenv import load_dotenv
 
 
 def get(key: str) -> str | None:
-    """Get a config value from the environment.
-
-    Surrounding whitespace is stripped and an empty result reads as unset: a
-    blank or whitespace-only ``CROSSREF_MAILTO=`` behaves exactly like omitting
-    the line. Interior whitespace survives — converter templates and paths are
-    full of it.
-    """
+    """Return a stripped environment variable value, or ``None`` if unset or blank."""
     return (os.environ.get(key) or "").strip() or None
 
 
@@ -46,13 +27,7 @@ _TRUE_VALUES = frozenset({"1", "true", "yes", "on"})
 
 
 def flag(key: str) -> bool:
-    """Whether a boolean config key is enabled.
-
-    The single home for env-var truthiness: anything outside ``_TRUE_VALUES``
-    is off, case-insensitively — including the unset, empty and whitespace-only
-    that ``get`` folds together — so two call sites can't disagree about ``YES``.
-    Read at call time, so a caller re-checking per request needs no restart.
-    """
+    """Return whether ``key`` is set to a truthy value (``1``, ``true``, ``yes``, ``on``)."""
     return (get(key) or "").lower() in _TRUE_VALUES
 
 
@@ -69,23 +44,11 @@ def number(
     cast: Callable[[str], _Number],
     on_nonpositive: Literal["default", "disable"],
 ) -> _Number | None:
-    """Resolve a numeric setting an operator can turn off.
+    """Resolve a numeric setting that can be disabled via ``_DISABLE_VALUES``.
 
-    Returns the parsed value, ``None`` when disabled, or
-    ``default`` when the value is absent or unusable. ``_DISABLE_VALUES`` is
-    the only vocabulary that disables outright.
-
-    ``on_nonpositive`` decides what a parsed ``<= 0`` means, and the two
-    callers genuinely differ: a negative ``MAX_PDF_BYTES`` is a typo that must
-    not silently drop the disk guard (``"default"``), while a non-positive
-    timeout is a second disable idiom (``"disable"``). Passing it explicitly
-    keeps that a deliberate choice rather than a copy that drifted.
-
-    A non-finite float falls back to the default: ``nan`` compares false
-    against every bound, so honouring it hands the caller a limit nothing can
-    satisfy. Guarded by ``isinstance``, not by calling ``math.isfinite`` on
-    whatever ``cast`` returned — an ``int`` is finite by construction, and one
-    too large for a float raises ``OverflowError`` inside ``math.isfinite``.
+    Returns the parsed positive value, ``None`` when disabled, or ``default`` when
+    unset, unparseable, or non-finite. ``on_nonpositive`` controls whether parsed
+    values ``<= 0`` fall back to ``default`` or disable (``None``).
     """
     raw = get(key)
     if raw is None:
@@ -105,14 +68,7 @@ def number(
 
 
 def project_root() -> Path:
-    """The directory holding ``src/``, found by name rather than by counting.
-
-    One home, because the two callers sit at different depths: this module's
-    source-checkout ``.env`` candidate and ``store.cache``'s default ``.cache/``.
-    ``parents[n]`` encodes where the *caller* sits, so moving either module a
-    directory down silently relocates what it resolves — a ``.env`` that stops
-    being read, a ``.cache/`` that orphans every artifact already in it.
-    """
+    """Locate the directory holding ``src/`` by package name (depth-independent)."""
     package = __name__.split(".", 1)[0]
     here = Path(__file__).resolve()
     for parent in here.parents:

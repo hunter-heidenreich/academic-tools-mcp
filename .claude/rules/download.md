@@ -8,7 +8,7 @@ paths:
 
 ## artifact.py
 
-- **`manual.import_local_pdf` and `tools/pipeline.convert_paper` both gate on
+- **`imports.import_local_pdf` and `tools/pipeline.convert_paper` both gate on
   `is_usable_pdf`**, which is the only reason `papers.convert_pdf`'s bare
   `.exists()` is safe. Don't add a second ungated path.
 
@@ -46,7 +46,7 @@ not widen *resolution* to a search, and keep `require_pdf=True` — this is the 
 caller that passes it, because it is the only path whose URL can be a publisher
 landing page.
 
-**`manual.IMPORT_SUGGESTION` attaches to known-definitive failures only**, at every
+**`imports.IMPORT_SUGGESTION` attaches to known-definitive failures only**, at every
 attachment site — a denylist would catch a `MAX_PDF_BYTES` abort and a 0-byte 200
 as well.
 

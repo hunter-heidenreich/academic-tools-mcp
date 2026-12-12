@@ -1,8 +1,4 @@
-"""Papers with Code tools: code, catalog, evaluations, tasks, leaderboards, search.
-
-Dedicated tools rather than a new ``_source``: none of this data has a counterpart in
-the unified paper tools.
-"""
+"""Papers with Code tools: code, catalog, evaluations, tasks, leaderboards, search."""
 
 from typing import Annotated, Any
 
@@ -56,11 +52,7 @@ _NOT_CATALOGUED_SUGGESTION = (
 
 
 def _suggest(result: dict[str, Any], *, not_found: str) -> dict[str, Any]:
-    """Attach the suggestion matching the error's verdict.
-
-    A 429 and a local lockout get the same advice: the allowance is per IP, so any call
-    before ``retry_after_seconds`` lands in the same cooldown.
-    """
+    """Attach a recovery suggestion matching the error's verdict."""
     if result.get("not_found") is True:
         return enrich_error(result, not_found)
     if result.get("retryable") is True and "retry_after_seconds" in result:
@@ -77,12 +69,7 @@ def _suggest(result: dict[str, Any], *, not_found: str) -> dict[str, Any]:
 async def _resolve_to_arxiv_id(
     identifier: str, *, force_refresh: bool
 ) -> tuple[str | None, dict[str, Any] | None]:
-    """Resolve *identifier* to an arXiv ID when OpenAlex records one.
-
-    Returns ``(arxiv_id, None)`` when *identifier* is already an arXiv ID or
-    resolves to one through OpenAlex, ``(None, error)`` on an upstream lookup
-    failure, or ``(None, None)`` when no arXiv ID is known.
-    """
+    """Resolve *identifier* to an arXiv ID (directly or via OpenAlex), returning ``(arxiv_id, error)``."""
     if arxiv.is_arxiv_id(identifier):
         return identifier, None
     routed, trade_err = await resolve_paper_identifier(identifier, force_refresh=force_refresh)
@@ -225,7 +212,6 @@ def _page_envelope(result: dict[str, Any], page: int, page_size: int) -> dict[st
     return {
         "page": page,
         "page_size": page_size,
-        # Always an int, as on every tool that reports one.
         "total_results": result.get("total_results") or 0,
         "has_more": result.get("next_page") is not None,
     }
@@ -277,17 +263,11 @@ async def get_pwc_task(
     ],
     force_refresh: FORCE_REFRESH = False,
 ) -> dict[str, Any]:
-    """A research task from the Papers with Code taxonomy.
+    """Get a research task from the Papers with Code taxonomy.
 
     Returns ``{task_id, name, slug, description, keywords, parent_id, area_id, level,
-    paper_count, benchmark_count, evaluation_count, research_trends}``. ``parent_id``
-    is another task's ID and can be passed back to this tool. ``research_trends`` is
-    editorial, with no fixed entry shape.
-
-    Errors: ``{error, suggestion}``, plus ``not_found: true`` for an unknown task or
-    ``retryable: true`` (with ``retry_after_seconds`` when rate-limited).
-
-    A paper's task slugs come from get_paper_catalog.
+    paper_count, benchmark_count, evaluation_count, research_trends}``. Task slugs
+    come from ``get_paper_catalog``; ``parent_id`` can be passed back to this tool.
     """
     result = await paperswithcode.get_task(task, force_refresh=force_refresh)
     if "error" in result:

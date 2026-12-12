@@ -40,19 +40,10 @@ def lower_with_map(text: str, *, fold: bool = False) -> tuple[str, list[int]]:
 
 
 def _transform_with_map(text: str, *, fold_marks: bool, lower: bool) -> tuple[str, list[int]]:
-    """Transform ``text``, plus each output char's index in the ORIGINAL string.
+    """Transform ``text`` and build an index map (length ``len(transformed) + 1``) back to original offsets.
 
-    ``index_map`` has length ``len(transformed) + 1``; its ``len(text)`` sentinel
-    lets a match ending at the end of ``transformed`` reach the end of ``text``.
-
-    The string is always the *whole-string* transform, because ``str.lower()`` is
-    context-sensitive at a word-final Greek sigma and per-character lowercasing
-    would emit a string the tokeniser never produces, losing the match. Only the
-    map is per ORIGINAL character, which absorbs the length changes: a folded
-    combining mark contributes no entry, "ﬁ" two entries at one index, 'İ'
-    lowercases to two chars. The halves stay in step because per-character and
-    whole-string transforms always agree in *length*, pinned by property test
-    rather than asserted here.
+    Uses the whole-string transform for ``str.lower()`` context sensitivity (e.g. final
+    Greek sigma) while mapping per original character to handle ligature/case expansions.
     """
     if text.isascii():
         return (text.lower() if lower else text), list(range(len(text) + 1))
@@ -79,13 +70,7 @@ def _transform_with_map(text: str, *, fold_marks: bool, lower: bool) -> tuple[st
 
 
 def original_span(index_map: list[int], start: int, end: int) -> tuple[int, int]:
-    """Original ``[lo, hi)`` covering the transformed span ``[start, end)``.
-
-    Two lookups are not enough: a span ending inside a character's expansion (the
-    "f" of a folded "ﬁ") gives both ends one index and slices to nothing, hence
-    the widening. ``index_map[end]`` still wins when larger — it swallows trailing
-    combining marks, so "cafe" against a decomposed "café" keeps its accent.
-    """
+    """Map transformed span ``[start, end)`` back to original ``[lo, hi)`` (widening partial expansions)."""
     lo = index_map[start]
     if end <= start:
         return lo, lo

@@ -1,10 +1,4 @@
-"""Central identifier routing: map any identifier to its cache target or metadata source.
-
-Every provider claims its own identifier shapes (arXiv, ACL Anthology, bioRxiv/medRxiv).
-Anything no provider claims falls back to the ``manual`` cache namespace.
-``resolve_target`` is pure and synchronous; ``resolve_metadata_source`` derives from it
-so storage and metadata routing cannot disagree.
-"""
+"""Central identifier routing: map any identifier to its cache target or metadata source."""
 
 from collections.abc import Callable
 from pathlib import Path
@@ -14,8 +8,7 @@ from .providers import acl, arxiv, biorxiv, openalex
 from .store import stems
 from .util import doinorm
 
-# On-disk cache namespace for identifiers no provider claims. Kept as "manual"
-# so existing `.cache/manual/` trees stay valid across module renames.
+# On-disk fallback namespace for unclaimed identifiers (kept as "manual" for cache compatibility).
 NAMESPACE = "manual"
 
 MetadataSource = Literal["arxiv", "biorxiv", "acl_anthology", "openalex"]
@@ -47,11 +40,7 @@ _ROUTES = (
 
 
 def resolve_target(identifier: str) -> Target:
-    """Detect the target provider from *identifier* and return routing info.
-
-    Anything no provider claims falls back to ``manual``, keyed by
-    ``doinorm.canonical`` of it — so a label is case-folded too.
-    """
+    """Resolve *identifier* to its provider namespace, canonical key, and PDF path (fallback: ``manual``)."""
     normalized = doinorm.normalize(identifier)
 
     for route in _ROUTES:
@@ -79,12 +68,7 @@ _METADATA_SOURCE_BY_NAMESPACE: dict[str, MetadataSource] = {
 
 
 def resolve_metadata(identifier: str) -> tuple[MetadataSource, str] | tuple[None, None]:
-    """Detect ``(metadata_source, canonical_id)`` for *identifier*, or ``(None, None)``.
-
-    Derived from :func:`resolve_target`, not a second pass over the shapes, so
-    storage and metadata routing cannot disagree; only the ``manual`` fallback
-    re-tests its key.
-    """
+    """Derive ``(metadata_source, canonical_id)`` for *identifier* via :func:`resolve_target`, or ``(None, None)``."""
     target = resolve_target(identifier)
 
     if source := _METADATA_SOURCE_BY_NAMESPACE.get(target["namespace"]):

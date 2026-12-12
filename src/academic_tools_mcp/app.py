@@ -65,7 +65,7 @@ mcp = FastMCP(
         "OpenCitations, ACL Anthology, Wikipedia, Papers with Code.\n\n"
         "get_paper_metadata / _authors / _abstract / _bibtex take an arXiv ID, "
         "an ACL Anthology ID (P16-1160, 2023.acl-long.1) or URL, any DOI, a "
-        "PMID or an OpenAlex work ID and route to the right provider; each "
+        "PMID, a PMCID, or an OpenAlex work ID and route to the right provider; each "
         "response tags `_source`. "
         "A DOI the Anthology hosts answers from it. Both work everywhere a DOI does, "
         "including the graph tools — so an OpenCitations row with no `doi` is still "
@@ -86,8 +86,8 @@ mcp = FastMCP(
         "convert_paper(mode="
         "'fast') is a seconds-long degraded fallback: plain text, no tables, "
         "equations, or headings. A real download drops cached markdown + "
-        "sections; markdown from import_paper, arXiv HTML or bioRxiv JATS survives "
-        "unless "
+        "sections; markdown from import_paper, arXiv HTML, bioRxiv JATS, or "
+        "Europe PMC JATS survives unless "
         "force_refresh=True. find_in_paper returns section + char_offset per "
         "hit, to chain into get_paper_section.\n\n"
         "get_paper_updates checks a DOI for retraction and correction notices "
@@ -114,7 +114,7 @@ mcp = FastMCP(
         "searches article text, not papers: use it to situate a concept, method "
         "or person, and read its `did_you_mean` before concluding a topic is "
         "absent.\n\n"
-        "Papers with Code (arXiv IDs, or DOIs / PMIDs / OpenAlex work IDs resolved "
+        "Papers with Code (arXiv IDs, or DOIs / PMIDs / PMCIDs / OpenAlex work IDs resolved "
         "to arXiv via OpenAlex): get_paper_code for repositories and HF "
         "artifacts, get_paper_catalog for tasks, methods and best leaderboard ranks, "
         "get_paper_evaluations for every reported result, get_pwc_task and "
@@ -207,15 +207,10 @@ def enrich_error(result: dict[str, Any], suggestion: str) -> dict[str, Any]:
 async def resolve_paper_identifier(
     identifier: str, *, force_refresh: bool = False
 ) -> tuple[str, dict[str, Any] | None]:
-    """Trade an identifier for the one its paper is stored under.
+    """Trade an identifier for its canonical storage key (PMID/PMCID/work ID → DOI → Anthology ID).
 
-    PMID or OpenAlex work ID → DOI → Anthology ID.
-
-    Returns ``(identifier, None)`` or ``(identifier, error)``. **The one place an
-    identifier changes identity**, so no paper gets a second cache key. Graph tools
-    use the two non-DOI trades directly: they stay DOI-keyed.
-
-    Not in ``routing.resolve_target``, which is pure and synchronous.
+    Returns ``(identifier, None)`` or ``(identifier, error)``. Graph tools use the
+    three non-DOI trades directly via :func:`resolve_doi_identifier`.
     """
     identifier, trade_error = await _trade_non_doi(identifier, force_refresh=force_refresh)
     if trade_error is not None:
@@ -316,11 +311,9 @@ async def prebatch_openalex_trades(identifiers: list[str], *, force_refresh: boo
 async def _trade_non_doi(
     identifier: str, *, force_refresh: bool
 ) -> tuple[str, dict[str, Any] | None]:
-    """The PMID, PMCID, and OpenAlex-work-ID trades, in one order every caller shares.
+    """Trade a PMID, PMCID, or OpenAlex work ID to its DOI (or work ID) via OpenAlex.
 
-    The shapes are disjoint: a PMID or PMCID is traded once (to its DOI or
-    OpenAlex work ID) and never re-traded as a work ID. Resolvers are looked up
-    on ``openalex`` at call time so monkeypatches in tests intercept them.
+    Resolvers are looked up on ``openalex`` at call time so test monkeypatches apply.
     """
     for trade in _NON_DOI_TRADES:
         if trade.predicate(identifier):
@@ -385,13 +378,7 @@ async def _resolve_openalex_trade(
 
 
 def reject_non_doi(doi: str, *, subject: str) -> dict[str, Any] | None:
-    """Error dict when ``doi`` is not DOI-shaped, else ``None``.
-
-    Without this an arXiv ID buys a 404 round-trip and negative-caches it under an
-    identifier that could never have resolved. ``subject`` names the refusing tool,
-    which are DOI-only for different reasons. ``doinorm.looks_like_doi`` is the
-    metadata dispatcher's predicate too.
-    """
+    """Return a not-found error dict when ``doi`` is not DOI-shaped, else ``None``."""
     if doinorm.looks_like_doi(doi):
         return None
     return {
@@ -408,13 +395,10 @@ def reject_non_doi(doi: str, *, subject: str) -> dict[str, Any] | None:
 async def resolve_doi_identifier(
     doi: str, *, subject: str, force_refresh: bool = False, allow_work_id: bool = False
 ) -> tuple[str, dict[str, Any] | None]:
-    """Canonical DOI for a DOI-only tool, or the error that ends the call.
+    """Resolve a DOI, PMID, PMCID, OpenAlex work ID, or Anthology ID to a canonical DOI.
 
-    The one entry every such tool takes, so the non-DOI trades and the rejection keep
-    one order across all of them — resolving first is what makes the ``pmid`` and
-    ``openalex`` ids the graph tools hand out on every OpenCitations row ones they also
-    take. An Anthology ID trades for the DOI on its record. When ``allow_work_id`` is
-    true, a DOI-less OpenAlex work ID passes through as its canonical work ID.
+    When ``allow_work_id`` is true, a DOI-less OpenAlex work ID passes through as its
+    canonical work ID. Returns ``(resolved, None)`` or ``(identifier, error)``.
     """
     doi, trade_error = await _trade_non_doi(doi, force_refresh=force_refresh)
     if trade_error is not None:
@@ -469,12 +453,7 @@ async def _anthology_doi(
 async def _repair_import(
     refile: Callable[[str, str], int], raw_identifier: str, resolved: str
 ) -> None:
-    """Re-file an import orphaned under *raw_identifier* onto *resolved*'s stem.
-
-    Inline, not on a thread: the stems are computable, so a miss is a few
-    ``stat`` calls and a hit is a ``rename``/``link``, never a copy. Holds the
-    *destination*'s lock — the one every markdown writer takes.
-    """
+    """Re-file an import orphaned under *raw_identifier* onto *resolved*'s stem under its lock."""
     dest = routing.resolve_target(resolved)
     async with papers.sections_lock(dest["namespace"], dest["canonical"]):
         refile(raw_identifier, resolved)
@@ -483,14 +462,9 @@ async def _repair_import(
 async def read_markdown(
     identifier: str, scan: Callable[[str], _T]
 ) -> tuple[routing.Target, _T] | dict[str, Any]:
-    """Resolve *identifier*, read its cached markdown, apply ``scan``.
+    """Resolve *identifier*, read its cached UTF-8 markdown off-loop, and apply ``scan``.
 
-    Returns ``(target, scan(markdown))``, else :func:`not_converted_error`. One
-    home for the reads outside ``papers.sections_lock`` (``get_paper_section``,
-    ``get_paper_markdown``, ``find_in_paper``), so their guards can't drift: off
-    the event loop, explicit UTF-8, ``OSError`` and ``UnicodeDecodeError``
-    degraded — a cascade can unlink mid-read, and a hand-edited file can fail
-    UTF-8 decoding.
+    Returns ``(target, scan(markdown))``, or :func:`not_converted_error` if missing or unreadable.
     """
     resolved = await resolve_paper_target(identifier)
     if isinstance(resolved, dict):
@@ -511,24 +485,13 @@ async def read_markdown(
 
 
 def page_bounds(page: int, page_size: int) -> tuple[int, int]:
-    """Half-open slice bounds for a 1-based ``page``.
-
-    One home for the arithmetic ``graph._page`` and ``get_paper_authors`` share;
-    both then report ``has_more`` as ``end < total``. Envelope keys stay per-tool.
-    """
+    """Return half-open slice bounds ``(start, end)`` for a 1-based ``page``."""
     start = (page - 1) * page_size
     return start, start + page_size
 
 
 def openalex_arxiv_id(work: dict[str, Any]) -> str | None:
-    """The work's versionless arXiv ID, or ``None``.
-
-    OpenAlex records an arXiv preprint in ``ids.arxiv`` when indexed, or in a
-    location's landing page, PDF URL, or DataCite ``10.48550/arXiv.*`` DOI when
-    merged under the published work. Normalized to the bare versionless form
-    (preserving old-style archive case like ``math.GT/0309136``) that every
-    arXiv-keyed tool accepts.
-    """
+    """Extract a versionless arXiv ID from an OpenAlex work's IDs, DOI, or locations, or ``None``."""
     locations = (
         as_dict(work.get("primary_location")),
         as_dict(work.get("best_oa_location")),

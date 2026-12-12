@@ -22,7 +22,6 @@ from ..providers import arxiv, crossref, openalex
 from ..util.jsonshape import as_dict, dict_list, non_empty_str, unwrap_first
 from .formatting import format_openalex_work_triage, institution_names
 
-# Publication-year bounds: reject negatives, zero, or pasted IDs before costing a 400.
 SEARCH_YEAR_MIN = 1000
 SEARCH_YEAR_MAX = 2100
 
@@ -46,11 +45,7 @@ def _crossref_first_author(authors: list[dict[str, Any]]) -> str | None:
 
 
 def _published_year(paper: dict[str, Any]) -> int | None:
-    """Leading year of an arXiv entry's ``published`` timestamp.
-
-    ``isdecimal``, not ``isdigit``: the latter admits superscripts ``int()`` rejects.
-    Same trap as ``arxiv.search_papers``.
-    """
+    """Extract the leading 4-digit year from an arXiv entry's ``published`` timestamp, or ``None``."""
     published = paper.get("published")
     if not isinstance(published, str) or len(published) < 4:
         return None
@@ -64,7 +59,6 @@ def _arxiv_search_suggestion(result: dict[str, Any]) -> str:
             "Narrow the query instead of paging further — add a cat: prefix or a "
             "submittedDate range, or sort by 'submitted' and split by date."
         )
-    # A malformed query is `retryable: False`; a wait cannot help.
     if result.get("retryable") is False:
         return (
             "Rewrite the query — arXiv rejected this one. Check the field "
@@ -84,7 +78,6 @@ def _year_field(description: str) -> Any:
 def _search_envelope(response: dict[str, Any], results: list[dict[str, Any]]) -> dict[str, Any]:
     """Uniform ``{total_results, result_count, results}`` search triage envelope."""
     return {
-        # An int on every search tool that reports it, so agents can branch on it.
         "total_results": response.get("total_results") or 0,
         "result_count": len(results),
         "results": results,
@@ -171,7 +164,6 @@ async def search_crossref_by_title(
 
     results = []
     for item in response.get("items", []):
-        # Rows arrive untyped; count the list the name was picked from.
         authors = dict_list(item.get("author"))
         results.append(
             {
@@ -313,8 +305,6 @@ async def search_authors(
         {
             "openalex_id": author.get("id"),
             "name": author.get("display_name"),
-            # Verbatim: OpenAlex returns the full https://orcid.org/... URL,
-            # the one spelling get_author resolves.
             "orcid": author.get("orcid"),
             "last_known_institution": _last_known_institution(author),
             "works_count": author.get("works_count"),
@@ -441,7 +431,6 @@ async def find_in_paper(
     target, (hits, truncated) = read
     return {
         "query": query,
-        # Canonical, so every spelling of one paper correlates to one value.
         "paper_identifier": target["canonical"],
         "result_count": len(hits),
         "truncated": truncated,
@@ -449,7 +438,6 @@ async def find_in_paper(
     }
 
 
-# One explanation per reason; never assert one cause for all of them.
 _UNINDEXABLE_REASONS: dict[str, str] = {
     corpus.NO_INDEXABLE_TOKENS: (
         "contain no letters or digits in any script (punctuation- or "
@@ -458,7 +446,6 @@ _UNINDEXABLE_REASONS: dict[str, str] = {
     corpus.UNREADABLE: ("could not be read from the cache — re-import them with import_paper"),
 }
 
-# How many to name; `unindexable_count` carries the true total.
 _UNINDEXABLE_SAMPLE = 10
 
 
@@ -522,7 +509,6 @@ async def search_cached_papers(
     Pure keyword match (no synonyms); reports any unindexable files separately.
     """
 
-    # One hop off the loop, one walk: `search` refreshes the index `unindexable` reads.
     def _search_and_diagnose() -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
         hits = corpus.search(
             query,
@@ -536,8 +522,6 @@ async def search_cached_papers(
     try:
         results, skipped = await asyncio.to_thread(_search_and_diagnose)
     except (sqlite3.Error, OSError) as exc:
-        # Derived state, so retryable — but never "no paper mentions this".
-        # `_connect` rebuilds a corrupt file; this is a lock or an unreachable cache dir.
         return {
             "error": f"The local search index could not be read: {exc}",
             "retryable": True,

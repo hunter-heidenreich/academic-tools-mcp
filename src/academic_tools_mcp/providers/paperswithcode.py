@@ -31,7 +31,6 @@ from . import arxiv, fetch
 
 NAMESPACE = "paperswithcode"
 
-# Agent-facing provider name; every site that names us reads it.
 LABEL = "Papers with Code"
 _BASE_URL = "https://paperswithcode.co/api/v1"
 
@@ -99,22 +98,15 @@ _SLUG_SEPARATOR_RE = re.compile(r"[^a-z0-9]+")
 
 
 def canonical_slug(value: str) -> str:
-    """Fold a task or benchmark name, slug or numeric ID to upstream's slug form. Idempotent.
-
-    Upstream slugs lowercase the name and hyphenate each non-alphanumeric run, so
-    ``WMT 2014 English->German (newstest2014)`` → ``wmt-2014-english-german-newstest2014``.
-    Diacritics fold to their base letter first (``Métodos`` → ``metodos``), as slugifiers
-    do, rather than splitting the word. Slugs and numeric IDs pass through unchanged.
-    """
+    """Fold a task or benchmark name, slug, or numeric ID to upstream's lowercase hyphenated slug."""
     return _SLUG_SEPARATOR_RE.sub("-", textnorm.fold(value).lower()).strip("-")
 
 
 # ---------------------------------------------------------------------------
 # Response parsing
 #
-# Only the top-level shape can make a body a (retryable) parse error. Every nested read
-# degrades to None or [] instead of raising: AttributeError/TypeError would escape
-# both _PARSE_ERRORS and HTTPX_ERRORS.
+# Only top-level shape errors fail the parse; nested reads degrade to None or []
+# so malformed fields never raise past ``http.JSON_PARSE_ERRORS`` / ``HTTPX_ERRORS``.
 # ---------------------------------------------------------------------------
 
 
@@ -167,11 +159,7 @@ def _named_slugs(value: Any) -> list[dict[str, Any]]:
 
 
 def _paper_of(data: Any) -> dict[str, Any] | None:
-    """The normalized record for a paper, or ``None`` for a wrong-shape body.
-
-    ``id`` and ``title`` are required: a 200 without them would cache an empty record
-    for the full TTL.
-    """
+    """Parse a paper record (requiring ``id`` and ``title``), or ``None`` for a wrong shape."""
     parsed = _id_and_name(data, field="title")
     if parsed is None:
         return None
@@ -552,12 +540,10 @@ async def get_leaderboard(
     is_open: bool | None = None,
     force_refresh: bool = False,
 ) -> dict[str, Any]:
-    """One page of a benchmark's leaderboard, best rank first.
+    """Fetch one page of a benchmark's leaderboard, best rank first.
 
-    Returns ``{benchmark, total_results, next_page, evaluations}``. A cold cache or
-    ``force_refresh`` costs two requests (benchmark to numeric ID, then the page) —
-    nothing else touches the ``datasets`` cache entry, so ``force_refresh`` must
-    reload the benchmark record too or a negative-cached miss stays stranded.
+    Returns ``{benchmark, total_results, next_page, evaluations}``. Threads
+    ``force_refresh`` to ``get_benchmark`` so a negative-cached benchmark miss can recover.
     """
     dataset = await get_benchmark(benchmark, force_refresh=force_refresh)
     if "error" in dataset:

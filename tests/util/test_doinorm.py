@@ -181,7 +181,7 @@ class TestIdempotence:
 # `openalex`, `crossref` and `opencitations` each expose a *public*
 # canonicalizer that is pure delegation to `doinorm.canonical` — the indirection
 # exists so the tool layer imports a provider symbol, not `dois` directly
-# (`tools/paper.py` and `manual._ROUTES` both do). What matters is that they
+# (`tools/paper.py` and `routing._ROUTES` both do). What matters is that they
 # *delegate*; re-deriving `dois`'s behaviour once per provider says nothing
 # extra and rots into three copies of the same expectations.
 #

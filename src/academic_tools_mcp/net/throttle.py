@@ -1,31 +1,14 @@
 """Shared per-provider HTTP throttle.
 
-The single home for outbound pacing, as ``store/singleflight.py``,
-``net/http.py`` and ``store/cache.py`` are for theirs. Each provider holds one
-configured ``Throttle`` and exposes thin ``_throttled_get`` / ``_request_slot``
-wrappers over it: the *mechanism* is shared, the policy is passed at
-construction.
+Each provider configures a ``Throttle`` instance; ``slot`` gates requests in order:
 
-Gating order (see ``slot``):
-
-1. **Quota** — a spent budget raises ``QuotaExhaustedError``; waiting cannot help.
-   A ``metered=False`` caller skips it; the other three still bind.
-2. **Burst cap** — ``pending >= max_pending`` raises ``LocalBackpressureError``
-   before any sem/lock acquisition, so a fan-out fails fast instead of
-   silently queueing.
+1. **Quota** — spent budget raises ``QuotaExhaustedError`` (skipped when ``metered=False``).
+2. **Burst cap** — ``pending >= max_pending`` raises ``LocalBackpressureError`` immediately.
 3. **Concurrency cap** — ``asyncio.Semaphore(max_concurrent)``.
-4. **Inter-start gap** — a lock held only to compute and reserve this caller's
-   start, pacing *slot* starts (not durations) by ``min_gap_seconds``; the sleep
-   and the GET happen outside it. Slots, not requests: ``http.get_with_retry`` may
-   issue several attempts inside one slot and re-stamps nothing, so a concurrent
-   caller is not paced against a retry.
+4. **Inter-start gap** — reserves start times under a lock, pacing slot starts by ``min_gap_seconds``.
 
-A provider with a stricter limit for one class of request (crossref and Papers with
-Code search, openalex's credit-metered ``search=``) puts a ``SubGap`` in front of the
-slot; it answers to the same quota and ``max_pending``.
-
-``slot`` is an async context manager, so a streaming PDF download holds it for
-the whole stream and its open connection counts against the concurrency cap.
+Use ``SubGap`` ahead of ``Throttle`` for stricter per-class pacing (e.g. search endpoints).
+``slot`` is an async context manager so streaming downloads hold their concurrency slot.
 """
 
 import asyncio
@@ -80,12 +63,7 @@ class Throttle:
         return urlsplit(url).netloc.lower() if self.per_host else _GLOBAL_KEY
 
     def _prune(self, now: float) -> None:
-        """Bound the last-start map. Called under ``_lock``.
-
-        Invariant: a swept entry could not have paced a caller at ``now``, so
-        ``now`` must be the real clock, never a reserved (future) start. Past the
-        cap with nothing expired, dropping the oldest costs one early request.
-        """
+        """Bound ``_last_start`` under ``_lock``. ``now`` must be the real clock, not a reserved start."""
         if len(self._last_start) <= _MAX_TRACKED_HOSTS:
             return
         cutoff = now - self.min_gap_seconds
@@ -108,12 +86,7 @@ class Throttle:
         self._lock = asyncio.Lock()
 
     def widen(self, *, max_concurrent: int, min_gap_seconds: float) -> None:
-        """Loosen this policy in place, for a tier upstream has *confirmed* it granted.
-
-        The only direction available: ``_sem`` is built once and cannot shed permits,
-        though ``release`` past its initial value adds them. A narrower argument, or a
-        repeat, is a no-op.
-        """
+        """Loosen concurrency/gap limits in place (narrower or equal values are a no-op)."""
         max_concurrent = max(1, max_concurrent)
         if max_concurrent > self.max_concurrent:
             for _ in range(max_concurrent - self.max_concurrent):
@@ -122,11 +95,7 @@ class Throttle:
         self.min_gap_seconds = min(self.min_gap_seconds, max(0.0, min_gap_seconds))
 
     def admit_quota(self, *, metered: bool = True) -> None:
-        """Refuse a caller whose provider's advertised budget is spent.
-
-        The half of ``admit`` safe to re-run on a caller already counted in ``pending``.
-        ``metered=False`` exempts a call class its provider prices at nothing.
-        """
+        """Refuse if the provider's quota is spent (safe to re-run once counted in ``pending``)."""
         if metered and (refusal := stats.quota_refusal(self.namespace)) is not None:
             stats.incr(self.namespace, "quota_refusals")
             raise http.QuotaExhaustedError(self.label, *refusal)
@@ -134,13 +103,7 @@ class Throttle:
     def admit(
         self, *, queued_ahead: int = 0, gap_seconds: float | None = None, metered: bool = True
     ) -> None:
-        """Refuse a caller locally: a spent quota first, then a full queue.
-
-        The entry gate, and the one place that order lives: waiting cannot help a spent
-        budget, so it is worth refusing on first. ``queued_ahead`` counts callers waiting
-        in front of this throttle (a ``SubGap``'s queue), so they share its ``max_pending``;
-        ``gap_seconds`` is the gap they wait on.
-        """
+        """Check quota first, then the ``max_pending`` burst cap (including ``queued_ahead``)."""
         self.admit_quota(metered=metered)
         pending = self.pending + queued_ahead
         if pending >= self.max_pending:
@@ -156,19 +119,10 @@ class Throttle:
     async def slot(
         self, url: str, *, count_request: bool = True, metered: bool = True
     ) -> AsyncGenerator[None]:
-        """Acquire the rate-limit slot for the lifetime of the with-block.
+        """Acquire a rate-limit slot for the lifetime of the block.
 
-        Raises ``LocalBackpressureError`` past ``max_pending`` *admitted* callers
-        — in-flight plus queued, not queue depth — so a fan-out gets fast feedback
-        instead of stacking behind the gap.
-
-        The quota is re-checked once a permit is won, since a sibling can spend the
-        budget while this caller waits. Only the quota: ``pending`` already counts us, so
-        re-running the queue gate would refuse the caller it just admitted.
-
-        ``count_request`` records one ``http_calls``, right for a streaming download
-        (one slot, one request); ``get`` passes ``False`` so ``get_with_retry``
-        counts the attempts it makes. ``metered`` reaches both quota checks.
+        Re-checks quota (not ``pending``, which already counts us) after winning the
+        semaphore. ``count_request=False`` lets ``get_with_retry`` count individual attempts.
         """
         self.admit(metered=metered)
         self.pending += 1
@@ -232,10 +186,7 @@ class SubGap:
 
     @property
     def namespace(self) -> str:
-        """The parent throttle's namespace: a gap's traffic is its provider's.
-
-        Present so the discovery scan can treat a gap and a throttle alike.
-        """
+        """Parent throttle's namespace (so discovery treats ``SubGap`` and ``Throttle`` alike)."""
         return self.throttle.namespace
 
     def reset(self) -> None:
@@ -245,13 +196,7 @@ class SubGap:
         self._lock = asyncio.Lock()
 
     def widen(self, *, min_gap_seconds: float) -> None:
-        """Loosen this gap in place, for a tier upstream has *confirmed* it granted.
-
-        The counterpart to ``Throttle.widen``, so a provider promoting itself moves both
-        of its gates the same way rather than assigning into this one. A narrower
-        argument, or a repeat, is a no-op. Read per ``wait``, so it takes effect on the
-        next caller; the one already sleeping keeps the gap it was admitted under.
-        """
+        """Loosen this gap in place (narrower or equal values are a no-op)."""
         self.min_gap_seconds = min(self.min_gap_seconds, max(0.0, min_gap_seconds))
 
     async def wait(self) -> None:

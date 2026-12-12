@@ -62,8 +62,6 @@ def _unknown_identifier_error(identifier: str) -> dict[str, Any]:
     }
 
 
-# Must stay total over ``MetadataSource``: subscripted on the error path, where a
-# KeyError would surface late.
 _METADATA_HINT_BY_SOURCE: dict[routing.MetadataSource, str] = {
     "arxiv": "Check the arXiv ID format (e.g. 2301.00001) or use search_arxiv.",
     "biorxiv": "Check the DOI format (10.1101/...) or use search_crossref_by_title.",
@@ -104,17 +102,10 @@ async def _fetch_resolved(
 async def _fetch_source(
     identifier: str, *, force_refresh: bool = False
 ) -> tuple[routing.MetadataSource | None, str | None, dict[str, Any]]:
-    """Resolve an identifier and fetch its raw provider object.
+    """Trade *identifier*, route to its provider, and return ``(source, canonical_id, obj)``.
 
-    Returns ``(source, canonical_id, obj)`` — ``(None, None, unknown-identifier error)``
-    when no provider claims it. ``obj`` keeps the provider's *un-enriched* error so a
-    caller can branch on a provider flag first: get_paper_metadata reads ``not_found``
-    for the Crossref fallback.
-
-    All four paper tools reach a provider through here, so the PMID trade at the
-    top is uniform across them, as are the arXiv/bioRxiv → OpenAlex fallbacks: a
-    hit returns ``source == "openalex"``, its work marked ``arxiv_unavailable`` or
-    ``biorxiv_unavailable``.
+    Returns ``(None, None, error)`` on resolution failure; provider errors are kept
+    un-enriched so callers can inspect flags like ``not_found`` before enriching.
     """
     routed, pmid_error = await resolve_paper_identifier(identifier, force_refresh=force_refresh)
     if pmid_error is not None:
@@ -166,8 +157,6 @@ async def _follow_published(
             preprint_key=preprint_key,
             preprint=preprint_val,
         )
-    # Not indexed yet: fall back to the preprint — the agent asked for the best
-    # version, not a failure.
     result = {**format_metadata_by_source(source, obj, canonical_id), "followed_published": False}
     if work.get("retryable") is True:
         result["published_lookup_retryable"] = True
@@ -182,15 +171,9 @@ async def _crossref_fallback(
     fallback_crossref: bool,
     force_refresh: bool,
 ) -> tuple[dict[str, Any] | None, bool]:
-    """The Crossref work to answer with, and whether the attempt failed transiently.
+    """Fall back to Crossref on an opt-in OpenAlex 404 for a DOI.
 
-    ``(work, False)`` on a hit, ``(None, retryable)`` otherwise. One home for the
-    whole precondition — opt-in flag, definitive 404, OpenAlex-routed only — so
-    the four paper tools cannot disagree about when Crossref is consulted.
-
-    ``source`` is load-bearing: arXiv and bioRxiv flag their own misses
-    ``not_found`` too, and Crossref indexes ``10.1101`` DOIs. Keyed off
-    ``canonical_id``, a PMID having already been traded for its DOI.
+    Returns ``(work, False)`` on a hit, or ``(None, retryable)`` otherwise.
     """
     if not (
         fallback_crossref
@@ -203,8 +186,6 @@ async def _crossref_fallback(
     cr = await crossref.get_work(canonical_id, force_refresh=force_refresh)
     if "error" not in cr:
         return cr, False
-    # The agent asked for the fallback; a transient failure there is a different
-    # verdict from OpenAlex's definitive miss, and silence reads as neither.
     return None, cr.get("retryable") is True
 
 
@@ -328,7 +309,7 @@ async def get_paper_metadata(
     """
     source, canonical_id, obj = await _fetch_source(identifier, force_refresh=force_refresh)
     if source is None:
-        return obj  # unknown-identifier error
+        return obj
 
     if (
         follow_published
@@ -416,17 +397,7 @@ async def get_paper_versions(
 
 
 class _BatchPlan(NamedTuple):
-    """One provider's batch leg of get_papers_metadata, and the slots waiting on it.
-
-    ``source`` is a dispatch tag, not a formatter: the leg formats through
-    ``format_metadata_by_source``, the helper the singleton leg and
-    ``get_paper_metadata`` already share, so a field added there cannot reach some
-    paths and miss the batched ones.
-
-    ``fetch`` and ``pending`` are bound per call — the first so a patched provider
-    module is seen and ``force_refresh`` is captured, the second because a list at
-    module scope would carry slots between calls.
-    """
+    """Per-provider batch fetch leg and pending ``(slot, routed_id, input)`` tuples."""
 
     source: routing.MetadataSource
     fetch: Callable[[list[str]], Awaitable[dict[str, dict[str, Any]]]]
@@ -473,8 +444,6 @@ async def get_papers_metadata(
         ),
         _BatchPlan(
             "arxiv",
-            # One id_list call per chunk: singletons queue behind arXiv's single
-            # connection and a fan-out past its burst cap is refused.
             lambda ids: arxiv.get_papers_batch(ids, force_refresh=force_refresh),
             arxiv.canonical_arxiv_id,
             lambda routed: f"No paper found for arXiv ID: {routed}",
@@ -489,7 +458,7 @@ async def get_papers_metadata(
         obj: dict[str, Any],
         ident: str,
     ) -> dict[str, Any]:
-        # dict(): batch entries aren't deep-copied and two spellings of one id share the one entry.
+        # Copy before enriching: duplicate inputs share the same batch dict.
         if "error" in obj:
             return {"_input": ident, **enrich_error(dict(obj), _METADATA_HINT_BY_SOURCE[source])}
         formatted = _flag_fallback(format_metadata_by_source(source, obj, canonical), obj)
@@ -522,8 +491,7 @@ async def get_papers_metadata(
                 ident, force_refresh=force_refresh and ident not in prebatched_idents
             )
 
-    # First and concurrently: routing is by shape, and a PMID has none until it is
-    # traded. `_input` stays the caller's spelling.
+    # Resolve first so non-DOI IDs (PMID/PMCID/work ID) trade before shape-based routing.
     resolved = await asyncio.gather(*(_resolve_one(ident) for ident in identifiers))
 
     for i, (ident, (routed, pmid_error)) in enumerate(zip(identifiers, resolved, strict=True)):
@@ -553,7 +521,6 @@ async def get_papers_metadata(
         for slot, routed, ident in plan.pending:
             canonical = plan.canonical(routed)
             obj = batch.get(canonical)
-            # The batch getters are total, so `is None` means a test stub.
             entry = obj if obj is not None else {"error": plan.missing(routed)}
             if plan.source == "arxiv" and "error" in entry and _is_upstream_transient(entry):
                 fallback_slots.append((slot, canonical, ident, entry))
@@ -580,7 +547,6 @@ async def get_papers_metadata(
 
     await asyncio.gather(*singleton_tasks, *(_run_batch(plan) for plan in plans))
 
-    # Defensive: a slot still None is a bug — surface it, don't crash the caller.
     return {
         "count": n,
         "papers": [
@@ -767,8 +733,6 @@ async def get_paper_updates(doi: DOI, force_refresh: FORCE_REFRESH = False) -> d
 
     updates = []
     for update in crossref.updates(work):
-        # `crossref.work_date` walks a work, so the notice's date-parts ride in under a
-        # key it knows rather than growing a second walker.
         year, date = crossref.work_date({"issued": update.pop("updated")})
         updates.append({**update, "year": year, "date": date})
 

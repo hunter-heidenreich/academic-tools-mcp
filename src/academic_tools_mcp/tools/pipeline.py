@@ -33,8 +33,6 @@ from ..download import artifact
 from ..providers import acl, arxiv, biorxiv, openalex, pmc
 from ..util import doinorm
 
-# The harness's per-result cap: get_paper_section and get_paper_markdown declare
-# it as `anthropic/maxResultSizeChars` and SECTION_MAX_CHARS caps requests at it.
 SECTION_HARNESS_CAP = 200000
 
 SECTION_OFFSET = Annotated[
@@ -64,8 +62,6 @@ _INTERNAL_PATH_KEYS = ("path", "markdown_path")
 # Conversion modes whose markdown a new PDF did not produce, so a download keeps it.
 _NOT_FROM_PDF = frozenset({"imported", "html", "jats"})
 
-# Heartbeat interval for MCP progress notifications during long-running downloads
-# and PDF conversions so clients do not hit idle tool-call timeouts.
 _PROGRESS_HEARTBEAT_SECONDS = 15.0
 
 
@@ -112,13 +108,10 @@ def _markup_source(
     force_refresh: bool,
     has_usable_pdf: bool = False,
 ) -> tuple[Callable[[], Awaitable[dict[str, Any]]], papers.MarkupMode, str] | None:
-    """The provider markup to try before the PDF — fetch, provenance, name — or ``None``.
+    """Return ``(fetch_markup, mode, label)`` to try before PDF conversion, or ``None``.
 
-    Getters are looked up at call time, so a patched provider applies.
-    For generic DOIs / OpenAlex work IDs (``manual`` namespace), Europe PMC JATS
-    is tried when no usable PDF is cached locally — giving open-access PMC papers
-    a seconds-fast full-text path without overriding an already-downloaded or
-    manually imported PDF.
+    Tries arXiv HTML, bioRxiv JATS, or (for unclaimed DOIs/work IDs with no cached
+    PDF) Europe PMC JATS. Providers are looked up at call time so test patches apply.
     """
     if namespace == arxiv.NAMESPACE:
         return (
@@ -156,15 +149,10 @@ def _strip_internal_paths(result: dict[str, Any]) -> dict[str, Any]:
 async def _download_pdf_by_provider(
     identifier: str, *, force_refresh: bool = False, allow_oa_url: bool = False
 ) -> dict[str, Any]:
-    """Dispatch to the provider claiming this identifier, then cascade.
+    """Resolve *identifier*, download its PDF via the matching provider, and invalidate stale markdown.
 
-    Fresh bytes (``cached is False``) invalidate the markdown and section index they
-    replaced, so
-    the next ``convert_paper`` re-runs. Markdown that did not come from those
-    bytes — ``"imported"``, ``"html"`` or ``"jats"`` — is exempt unless ``force_refresh``.
-
-    A PMID is traded for its DOI before routing, so storage and metadata agree
-    on which paper it names.
+    Fresh downloads drop derived markdown/sections unless the markdown is non-PDF
+    (``imported``, ``html``, ``jats``) and ``force_refresh`` is false.
     """
     resolved = await resolve_paper_target(identifier, force_refresh=force_refresh)
     if isinstance(resolved, dict):
@@ -179,7 +167,6 @@ async def _download_pdf_by_provider(
     elif ns == biorxiv.NAMESPACE:
         result = await biorxiv.download_pdf(identifier, force_refresh=force_refresh)
     elif allow_oa_url:
-        # Only the URL OpenAlex reports, never an arbitrary one. Lands in `manual`.
         result = await openaccess.download_pdf(identifier, force_refresh=force_refresh)
     else:
         return {
@@ -196,7 +183,6 @@ async def _download_pdf_by_provider(
         }
 
     if "error" in result:
-        # net/http supplies a retry verdict, never advice — the tool layer adds it.
         return enrich_error(
             result,
             "Wait and retry — the provider is temporarily unavailable."
@@ -247,11 +233,7 @@ async def download_pdf(
 
 
 def _convert_suggestion(result: dict[str, Any], mode: str) -> str:
-    """Recovery advice for a conversion failure, chosen per cause.
-
-    One message for all of them contradicts the ``error`` it rides beside, so
-    the residual asserts no cause and defers to it.
-    """
+    """Return cause-specific recovery advice for a PDF conversion failure."""
     if result.get("busy"):
         return (
             "Another PDF is converting. Wait and retry, read sections of papers "
@@ -311,8 +293,7 @@ async def convert_paper(
     mode is serialized server-wide (concurrent calls return ``busy: True``);
     ``mode="fast"`` is degraded plain text without the lock.
     """
-    # No force_refresh: it means "re-convert", and a PMID's DOI does not go stale
-    # with the markdown. Unlike download_pdf and import_paper, which do thread it.
+    # Do not thread force_refresh into ID resolution: it means "re-convert", not "re-resolve ID".
     resolved = await resolve_paper_target(identifier)
     if isinstance(resolved, dict):
         return resolved
@@ -341,7 +322,6 @@ async def convert_paper(
             return _finish_convert(converted)
         markup_error = converted
 
-    # Not merely absent: a 0-byte or non-%PDF- leftover is a miss too.
     if not has_pdf:
         if markup_error is not None:
             return _strip_internal_paths(
@@ -379,8 +359,7 @@ async def get_paper_sections(
     conversion_mode, sections}``. Optional right after ``convert_paper``, which
     already returns ``sections`` and ``total_approx_tokens``.
     """
-    # No force_refresh: threading it here would put a PMID trade on the network and
-    # break this tool's "no network" promise, which is the whole point of the flag.
+    # Do not thread force_refresh: this tool is strictly local (no network ID refresh).
     resolved = await resolve_paper_target(identifier)
     if isinstance(resolved, dict):
         return resolved
@@ -391,8 +370,6 @@ async def get_paper_sections(
     if sections_data is None:
         return not_converted_error(identifier)
 
-    # Subscripted: reparse_sections_locked re-parses an entry missing either key.
-    # Only `conversion_mode` may be null; only per-row keys are defaulted.
     sections_list = sections_data["sections"]
     detected = sections_data["sections_detected"]
     response: dict[str, Any] = {
@@ -499,7 +476,6 @@ async def import_paper(
     for freeform labels). Markdown imports skip ``convert_paper`` and are
     indexed immediately.
     """
-    # Cheapest rejection first, before any routing work.
     ext = Path(file_path).suffix.lower()
     if ext != ".pdf" and ext not in _MARKDOWN_EXTS:
         return {
@@ -511,21 +487,16 @@ async def import_paper(
             ),
         }
 
-    # After the extension check, so a bad suffix costs no request; before
-    # resolve_target, or this writes under a key every reader trades away.
     resolved = await resolve_paper_target(identifier, force_refresh=force_refresh)
     if isinstance(resolved, dict):
         return resolved
     identifier, target = resolved
 
-    # Synchronous and unbounded in size, so off the event loop; under
-    # sections_lock, which every writer of the markdown/section-index pair takes.
     importer = imports.import_local_pdf if ext == ".pdf" else imports.import_markdown
     async with papers.sections_lock(target["namespace"], target["canonical"]):
         result = _strip_internal_paths(
             await asyncio.to_thread(importer, file_path, identifier, force_refresh=force_refresh)
         )
-    # Slimmed on the cached hit too; get_paper_sections owns the full index.
     if ext != ".pdf" and "sections" in result:
         result["section_count"] = len(result.pop("sections"))
     return result

@@ -84,10 +84,10 @@ converter and its subprocess machinery.
 ## One job per unit
 
 - **One paper tool per job, not per provider.** The four unified tools dispatch
-  internally via `manual.resolve_metadata_source()`. Don't branch on provider
+  internally via `routing.resolve_metadata()`. Don't branch on provider
   *inside* a tool, and don't add a fifth `get_<provider>_metadata` — extend the
   dispatcher.
-- **Keep a trust boundary in its own small module**, as `download/openaccess.py`
+- **Keep a trust boundary in its own small module**, as `openaccess.py`
   does. **Widen a boundary by adding a module, never by adding a parameter.**
 - **Server tools return slices, not whole objects.** An agent never receives a raw
   provider response.

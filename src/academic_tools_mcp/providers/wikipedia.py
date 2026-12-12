@@ -23,7 +23,6 @@ from . import fetch
 
 NAMESPACE = "wikipedia"
 
-# Agent-facing provider name; every site that names us reads it.
 LABEL = "Wikipedia"
 
 # One endpoint serves every ``action=``, so the name states the host rather than the
@@ -98,26 +97,12 @@ def _snippet_text(raw: Any) -> str:
 
 
 def _article_url(title: str) -> str:
-    """The desktop article URL for a hit, which ``list=search`` rows don't carry.
-
-    Through ``canonical_title`` so a hit's link and the key ``get_summary`` later
-    computes for it are one spelling; ``safe=""`` for the reason the summary path
-    uses it — a slash in "AC/DC" is part of the title, not a separator.
-    """
+    """Build the desktop article URL from a title (encoding slashes as part of the title)."""
     return f"{_ARTICLE_URL}/{quote(canonical_title(title), safe='')}"
 
 
 def _rejection_of(data: Any) -> str | None:
-    """MediaWiki's ``error`` detail when the body is a refused request, else ``None``.
-
-    The trap this exists for: a refusal arrives as **HTTP 200** carrying ``error`` and
-    no ``query``, so ``raise_for_status`` never sees it and ``_search_of`` would call it
-    a garbled body — selling a request that cannot succeed as worth retrying. arXiv's
-    ``api/errors`` entry, same shape.
-
-    ``""`` for a refusal naming neither code nor info; ``None`` is the discriminator,
-    so callers test ``is None``.
-    """
+    """Extract MediaWiki's HTTP-200 ``error`` detail, or ``None`` if not a refusal."""
     if not isinstance(data, dict):
         return None
     error = data.get("error")
@@ -128,14 +113,7 @@ def _rejection_of(data: Any) -> str | None:
 
 
 def _search_of(data: Any) -> dict[str, Any] | None:
-    """The slice of a ``list=search`` body ``search`` returns, or ``None`` for a wrong shape.
-
-    ``Any``: an untyped body reaches ``.get`` here and ``.replace`` inside
-    ``canonical_title``, and ``AttributeError`` is in neither ``_PARSE_ERRORS`` nor
-    ``HTTPX_ERRORS`` — so an unguarded body escapes the provider entirely. A wrong shape
-    is never an empty result set: a zero-hit query is a well-formed body whose ``search``
-    is empty, and is not an error.
-    """
+    """Parse a MediaWiki ``list=search`` response, or return ``None`` for a wrong shape."""
     if not isinstance(data, dict):
         return None
     query = data.get("query")
@@ -173,16 +151,10 @@ def _search_of(data: Any) -> dict[str, Any] | None:
 
 
 async def search(query: str, limit: int = 5) -> dict[str, Any]:
-    """Full-text search of English Wikipedia — article text, not just titles.
+    """Full-text search of English Wikipedia.
 
-    Returns ``{"results": [{"title", "url", "snippet"}, ...], "total_results",
-    "did_you_mean"}``. ``total_results`` is MediaWiki's own match count and
-    ``did_you_mean`` the spelling it would have searched instead, which is how a typo
-    presents: zero hits plus a suggestion. A request MediaWiki refuses is ``{"error",
-    "retryable": False}``; transport, HTTP and wrong-shape failures are retryable.
-
-    Not cached, and warms nothing: a hit is a title and a snippet, and written to
-    ``summaries`` it would poison ``get_summary``'s key.
+    Returns ``{"results", "total_results", "did_you_mean"}`` or an error dict.
+    Not cached and never warms ``summaries`` (hits carry snippets, not full summaries).
     """
     capped = min(max(limit, 1), MAX_SEARCH_LIMIT)
 
@@ -271,14 +243,10 @@ def _summary_of(data: Any) -> dict[str, Any] | None:
 
 
 async def get_summary(title: str, *, force_refresh: bool = False) -> dict[str, Any]:
-    """Fetch a page summary from the Wikipedia REST API.
+    """Fetch a cached page summary from the Wikipedia REST API.
 
     Returns ``{title, canonical_title, description, extract, url, permalink, revision,
-    timestamp, type, pageid, wikibase_item}`` — ``canonical_title`` is what a redirect
-    resolved to, ``permalink`` the ``oldid`` URL a note can cite, and ``wikibase_item``
-    the Wikidata QID that joins an article to the ORCID and ROR the other entity tools
-    take. A 404 is a negative-cached ``not_found``; transport and wrong-shape failures
-    are retryable.
+    timestamp, type, pageid, wikibase_item}`` or an error dict.
     """
     canonical = canonical_title(title)
     # safe="": a slash in a title like "AC/DC" is part of the title, not a separator.
