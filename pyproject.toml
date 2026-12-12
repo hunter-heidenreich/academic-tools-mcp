@@ -117,6 +117,6 @@ no_implicit_reexport = false
 ignore_missing_imports = true
 
 [[tool.mypy.overrides]]
-module = "academic_tools_mcp.fast_extract"
+module = ["academic_tools_mcp.fast_extract", "academic_tools_mcp.papers.pdf_inspect"]
 # pymupdf (optional `[fast]` extra) ships untyped `Document`/`open` definitions.
 disallow_untyped_calls = false

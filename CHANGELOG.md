@@ -15,6 +15,15 @@ grouped by milestone rather than per commit.
 
 ## [Unreleased]
 
+### Added
+
+- **Local PDF inspection tools (`get_paper_links`, `get_paper_page_text`, `render_paper_page`).**
+  Added `papers/pdf_inspect.py` and three read-only local pipeline tools over cached PDFs:
+  `get_paper_links` extracts deduplicated `/URI` link annotations + page-1 plain-text URLs
+  (filtering DOI/arXiv citation links by default), `get_paper_page_text` returns
+  layout-preserved text for a page slice (max 10 pages, with `pdftotext -layout` fallback),
+  and `render_paper_page` returns a PNG image for visual table/figure verification.
+
 ## [2026.12.12] — 2026-12-12
 
 ### Added
