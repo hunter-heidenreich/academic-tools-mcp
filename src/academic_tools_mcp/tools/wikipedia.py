@@ -11,6 +11,7 @@ from ..app import (
     mcp,
 )
 from ..providers import wikipedia
+from .formatting import search_envelope
 
 
 def _wikipedia_search_suggestion(result: dict[str, Any]) -> str:
@@ -47,10 +48,8 @@ async def search_wikipedia(
     results = response.get("results", [])
     return {
         "query": query,
-        "total_results": response.get("total_results") or 0,
-        "result_count": len(results),
         "did_you_mean": response.get("did_you_mean"),
-        "results": results,
+        **search_envelope(response, results),
     }
 
 

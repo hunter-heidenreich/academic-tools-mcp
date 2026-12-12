@@ -21,16 +21,23 @@ from ..app import (
 )
 from ..providers import arxiv, crossref, neurips, openalex, openreview, pmlr
 from ..util.jsonshape import as_dict, dict_list, non_empty_str, str_list, unwrap_first
-from .formatting import format_openalex_work_triage, institution_names
+from .formatting import format_openalex_work_triage, institution_names, search_envelope
 
 SEARCH_YEAR_MIN = 1000
 SEARCH_YEAR_MAX = 2100
 
 
-def _first_author_name(paper: dict[str, Any]) -> str | None:
-    """The first arXiv author's name, or None when the entry lists none."""
+def _author_summary(names: list[str]) -> dict[str, Any]:
+    """Return ``{first_author, author_count}`` for a list of author names."""
+    return {"first_author": names[0] if names else None, "author_count": len(names)}
+
+
+def _arxiv_author_summary(paper: dict[str, Any]) -> dict[str, Any]:
     authors = dict_list(paper.get("authors"))
-    return authors[0].get("name") if authors else None
+    return {
+        "first_author": authors[0].get("name") if authors else None,
+        "author_count": len(authors),
+    }
 
 
 def _crossref_first_author(authors: list[dict[str, Any]]) -> str | None:
@@ -74,15 +81,6 @@ def _max_results_field(cap: int) -> Any:
 
 def _year_field(description: str) -> Any:
     return Field(description=description, ge=SEARCH_YEAR_MIN, le=SEARCH_YEAR_MAX)
-
-
-def _search_envelope(response: dict[str, Any], results: list[dict[str, Any]]) -> dict[str, Any]:
-    """Uniform ``{total_results, result_count, results}`` search triage envelope."""
-    return {
-        "total_results": response.get("total_results") or 0,
-        "result_count": len(results),
-        "results": results,
-    }
 
 
 @mcp.tool(annotations=READ_ONLY_NETWORK_ANNOTATIONS)
@@ -131,13 +129,12 @@ async def search_arxiv(
         {
             "arxiv_id": arxiv.id_from_entry(p),
             "title": p.get("title"),
-            "first_author": _first_author_name(p),
-            "author_count": len(dict_list(p.get("authors"))),
+            **_arxiv_author_summary(p),
             "published_year": _published_year(p),
         }
         for p in dict_list(result.get("entries"))
     ]
-    return _search_envelope(result, results)
+    return search_envelope(result, results)
 
 
 @mcp.tool(annotations=READ_ONLY_NETWORK_ANNOTATIONS)
@@ -176,7 +173,7 @@ async def search_crossref_by_title(
             }
         )
 
-    return _search_envelope(response, results)
+    return search_envelope(response, results)
 
 
 @mcp.tool(annotations=READ_ONLY_NETWORK_ANNOTATIONS)
@@ -253,12 +250,10 @@ async def search_openreview(
         is_dblp = bool(note.get("is_dblp"))
         if is_dblp and not include_dblp:
             continue
-        authors = str_list(note.get("authors"))
         row: dict[str, Any] = {
             "openreview_id": note.get("openreview_id"),
             "title": note.get("title"),
-            "first_author": authors[0] if authors else None,
-            "author_count": len(authors),
+            **_author_summary(str_list(note.get("authors"))),
             "venue": note.get("venue"),
             "venueid": note.get("venueid"),
             "year": note.get("year"),
@@ -270,7 +265,7 @@ async def search_openreview(
             row["bibtex"] = note.get("bibtex")
         results.append(row)
 
-    return {**_search_envelope(response, results), "api_version": api_version}
+    return {**search_envelope(response, results), "api_version": api_version}
 
 
 @mcp.tool(annotations=READ_ONLY_NETWORK_ANNOTATIONS)
@@ -333,20 +328,17 @@ async def search_pmlr(
             "Pass `volume` explicitly (e.g. 'v235') or check the matching_volumes list.",
         )
 
-    results = []
-    for item in dict_list(response.get("papers")):
-        authors = str_list(item.get("authors"))
-        results.append(
-            {
-                "pmlr_id": item.get("pmlr_id"),
-                "title": item.get("title"),
-                "first_author": authors[0] if authors else None,
-                "author_count": len(authors),
-                "url": item.get("url"),
-                "pdf_url": item.get("pdf_url"),
-            }
-        )
-    return {"volume": response.get("volume"), **_search_envelope(response, results)}
+    results = [
+        {
+            "pmlr_id": item.get("pmlr_id"),
+            "title": item.get("title"),
+            **_author_summary(str_list(item.get("authors"))),
+            "url": item.get("url"),
+            "pdf_url": item.get("pdf_url"),
+        }
+        for item in dict_list(response.get("papers"))
+    ]
+    return {"volume": response.get("volume"), **search_envelope(response, results)}
 
 
 @mcp.tool(annotations=READ_ONLY_NETWORK_ANNOTATIONS)
@@ -389,19 +381,16 @@ async def search_neurips(
             "Verify the NeurIPS conference year (1987–present) or retry if proceedings.neurips.cc is temporarily unavailable.",
         )
 
-    results = []
-    for item in dict_list(response.get("papers")):
-        authors = str_list(item.get("authors"))
-        results.append(
-            {
-                "neurips_id": item.get("neurips_id"),
-                "title": item.get("title"),
-                "first_author": authors[0] if authors else None,
-                "author_count": len(authors),
-                "url": item.get("url"),
-            }
-        )
-    return {"year": response.get("year"), **_search_envelope(response, results)}
+    results = [
+        {
+            "neurips_id": item.get("neurips_id"),
+            "title": item.get("title"),
+            **_author_summary(str_list(item.get("authors"))),
+            "url": item.get("url"),
+        }
+        for item in dict_list(response.get("papers"))
+    ]
+    return {"year": response.get("year"), **search_envelope(response, results)}
 
 
 @mcp.tool(annotations=READ_ONLY_NETWORK_ANNOTATIONS)
@@ -491,7 +480,7 @@ async def search_openalex(
         )
 
     results = [format_openalex_work_triage(work) for work in response.get("items", [])]
-    return _search_envelope(response, results)
+    return search_envelope(response, results)
 
 
 def _last_known_institution(author: dict[str, Any]) -> str | None:
@@ -540,7 +529,7 @@ async def search_authors(
         for author in response.get("items", [])
     ]
 
-    return _search_envelope(response, results)
+    return search_envelope(response, results)
 
 
 @mcp.tool(annotations=READ_ONLY_NETWORK_ANNOTATIONS)
@@ -584,7 +573,7 @@ async def autocomplete_openalex(
         for item in response.get("items", [])
     ]
 
-    return _search_envelope(response, results)
+    return search_envelope(response, results)
 
 
 @mcp.tool(annotations=READ_ONLY_LOCAL_ANNOTATIONS)

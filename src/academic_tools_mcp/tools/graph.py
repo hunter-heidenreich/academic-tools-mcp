@@ -15,6 +15,7 @@ from ..app import (
     enrich_error,
     mcp,
     page_bounds,
+    page_meta,
     resolve_doi_identifier,
 )
 from ..providers import crossref, openalex, opencitations
@@ -134,9 +135,7 @@ def _page_envelope(
         "_source": source,
         "doi": doi,
         "total": total,
-        "page": page,
-        "page_size": page_size,
-        "has_more": has_more,
+        **page_meta(page, page_size, total, has_more=has_more),
         key: entries,
     }
 

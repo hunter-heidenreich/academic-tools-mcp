@@ -4,7 +4,7 @@ from collections.abc import Callable
 from typing import Any, Literal
 
 from .. import routing
-from ..app import openalex_arxiv_id
+from ..app import openalex_arxiv_id, page_meta
 from ..providers import arxiv, crossref, openalex
 from ..util import doinorm
 from ..util.jsonshape import as_dict, as_int, dict_list, non_empty_str, str_list, unwrap_first
@@ -146,24 +146,12 @@ def format_biorxiv_metadata(paper: dict[str, Any], canonical_id: str | None) -> 
     }
 
 
-def format_acl_metadata(paper: dict[str, Any], canonical_id: str | None) -> dict[str, Any]:
-    """Shape an ACL Anthology record into the ``get_paper_metadata`` response envelope."""
-    return {"_source": "acl_anthology", "_canonical_id": canonical_id, **_pick(paper, _ACL_KEYS)}
-
-
-def format_openreview_metadata(note: dict[str, Any], canonical_id: str | None) -> dict[str, Any]:
-    """Shape an OpenReview note into the ``get_paper_metadata`` response envelope."""
-    return {"_source": "openreview", "_canonical_id": canonical_id, **_pick(note, _OPENREVIEW_KEYS)}
-
-
-def format_pmlr_metadata(paper: dict[str, Any], canonical_id: str | None) -> dict[str, Any]:
-    """Shape a PMLR record into the ``get_paper_metadata`` response envelope."""
-    return {"_source": "pmlr", "_canonical_id": canonical_id, **_pick(paper, _PMLR_KEYS)}
-
-
-def format_neurips_metadata(paper: dict[str, Any], canonical_id: str | None) -> dict[str, Any]:
-    """Shape a NeurIPS record into the ``get_paper_metadata`` response envelope."""
-    return {"_source": "neurips", "_canonical_id": canonical_id, **_pick(paper, _NEURIPS_KEYS)}
+_SIMPLE_METADATA_KEYS: dict[PaperSource, tuple[str, ...]] = {
+    "acl_anthology": _ACL_KEYS,
+    "openreview": _OPENREVIEW_KEYS,
+    "pmlr": _PMLR_KEYS,
+    "neurips": _NEURIPS_KEYS,
+}
 
 
 _UNIFIED_METADATA_NULLS: dict[str, None] = {
@@ -242,10 +230,6 @@ def format_crossref_metadata(work: dict[str, Any], canonical_id: str | None) -> 
 _METADATA_FORMATTERS: dict[PaperSource, Callable[[dict[str, Any], str | None], dict[str, Any]]] = {
     "arxiv": format_arxiv_metadata,
     "biorxiv": format_biorxiv_metadata,
-    "acl_anthology": format_acl_metadata,
-    "openreview": format_openreview_metadata,
-    "pmlr": format_pmlr_metadata,
-    "neurips": format_neurips_metadata,
     "openalex": format_openalex_metadata,
     "crossref": format_crossref_metadata,
 }
@@ -255,7 +239,18 @@ def format_metadata_by_source(
     source: PaperSource, obj: dict[str, Any], canonical_id: str | None
 ) -> dict[str, Any]:
     """Dispatch a raw provider object to its per-source formatter."""
+    if keys := _SIMPLE_METADATA_KEYS.get(source):
+        return {"_source": source, "_canonical_id": canonical_id, **_pick(obj, keys)}
     return _METADATA_FORMATTERS.get(source, format_openalex_metadata)(obj, canonical_id)
+
+
+def search_envelope(response: dict[str, Any], results: list[dict[str, Any]]) -> dict[str, Any]:
+    """Uniform ``{total_results, result_count, results}`` search triage envelope."""
+    return {
+        "total_results": response.get("total_results") or 0,
+        "result_count": len(results),
+        "results": results,
+    }
 
 
 def institution_names(items: Any, key: str) -> list[str]:
@@ -348,9 +343,9 @@ def authors_envelope(
     return {
         "_source": source,
         "_canonical_id": canonical_id,
-        "page": page,
-        "page_size": page_size,
-        "has_more": end < page_slice["author_count"],
+        **page_meta(
+            page, page_size, page_slice["author_count"], has_more=end < page_slice["author_count"]
+        ),
         **page_slice,
     }
 

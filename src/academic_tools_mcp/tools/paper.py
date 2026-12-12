@@ -95,6 +95,17 @@ _BIBTEX_GENERATORS: dict[PaperSource, Callable[[dict[str, Any]], str]] = {
 }
 
 
+_SOURCE_FETCHERS: dict[routing.MetadataSource, tuple[Any, str]] = {
+    "arxiv": (arxiv, "get_paper"),
+    "biorxiv": (biorxiv, "get_paper"),
+    "acl_anthology": (acl, "get_paper"),
+    "openreview": (openreview, "get_note"),
+    "pmlr": (pmlr, "get_paper"),
+    "neurips": (neurips, "get_paper"),
+    "openalex": (openalex, "get_work"),
+}
+
+
 async def _fetch_resolved(
     source: routing.MetadataSource,
     canonical_id: str,
@@ -103,22 +114,12 @@ async def _fetch_resolved(
     force_refresh: bool,
 ) -> tuple[routing.MetadataSource, str, dict[str, Any]]:
     """Fetch a raw provider object for an already-routed ``(source, canonical_id)``."""
+    mod, attr = _SOURCE_FETCHERS[source]
+    obj = await getattr(mod, attr)(routed, force_refresh=force_refresh)
     if source in ("arxiv", "biorxiv"):
-        fetcher = arxiv.get_paper if source == "arxiv" else biorxiv.get_paper
-        obj = await fetcher(routed, force_refresh=force_refresh)
         source, obj = await _openalex_outage_fallback(
             source, canonical_id, obj, force_refresh=force_refresh
         )
-    elif source == "acl_anthology":
-        obj = await acl.get_paper(routed, force_refresh=force_refresh)
-    elif source == "openreview":
-        obj = await openreview.get_note(routed, force_refresh=force_refresh)
-    elif source == "pmlr":
-        obj = await pmlr.get_paper(routed, force_refresh=force_refresh)
-    elif source == "neurips":
-        obj = await neurips.get_paper(routed, force_refresh=force_refresh)
-    else:
-        obj = await openalex.get_work(routed, force_refresh=force_refresh)
     return source, canonical_id, obj
 
 
@@ -495,6 +496,20 @@ class _BatchPlan(NamedTuple):
     pending: list[tuple[int, str, str]]  # (slot, routed id, caller's input)
 
 
+def _format_batch_slot(
+    source: routing.MetadataSource,
+    canonical: str | None,
+    obj: dict[str, Any],
+    ident: str,
+) -> dict[str, Any]:
+    """Shape one batch metadata slot, copying errors before enriching."""
+    if "error" in obj:
+        return {"_input": ident, **enrich_error(dict(obj), _METADATA_HINT_BY_SOURCE[source])}
+    formatted = _flag_fallback(format_metadata_by_source(source, obj, canonical), obj)
+    formatted["_input"] = ident
+    return formatted
+
+
 @mcp.tool(annotations=READ_ONLY_NETWORK_ANNOTATIONS)
 async def get_papers_metadata(
     identifiers: Annotated[
@@ -540,35 +555,16 @@ async def get_papers_metadata(
         ),
     )
     by_source = {plan.source: plan for plan in plans}
-
-    def _format_slot(
-        source: routing.MetadataSource,
-        canonical: str | None,
-        obj: dict[str, Any],
-        ident: str,
-    ) -> dict[str, Any]:
-        # Copy before enriching: duplicate inputs share the same batch dict.
-        if "error" in obj:
-            return {"_input": ident, **enrich_error(dict(obj), _METADATA_HINT_BY_SOURCE[source])}
-        formatted = _flag_fallback(format_metadata_by_source(source, obj, canonical), obj)
-        formatted["_input"] = ident
-        return formatted
-
     singleton_sem = asyncio.Semaphore(2)
 
-    async def _singleton_one(
+    async def _fill_slot(
         slot: int,
-        source: routing.MetadataSource,
-        canonical: str,
-        routed: str,
         ident: str,
+        fetch: Callable[[], Awaitable[tuple[routing.MetadataSource, str, dict[str, Any]]]],
     ) -> None:
         async with singleton_sem:
-            sub_refresh = force_refresh and not openalex.is_work_id(routed)
-            final_source, final_canonical, obj = await _fetch_resolved(
-                source, canonical, routed, force_refresh=sub_refresh
-            )
-        results[slot] = _format_slot(final_source, final_canonical, obj, ident)
+            final_source, final_canonical, obj = await fetch()
+        results[slot] = _format_batch_slot(final_source, final_canonical, obj, ident)
 
     prebatched_idents = await prebatch_openalex_trades(identifiers, force_refresh=force_refresh)
 
@@ -595,12 +591,18 @@ async def get_papers_metadata(
         )
         if plan is not None:
             plan.pending.append((i, routed, ident))
-        elif (
-            source in ("biorxiv", "acl_anthology", "openreview", "pmlr", "neurips", "openalex")
-            and canonical is not None
-        ):
+        elif source is not None and canonical is not None:
+            sub_refresh = force_refresh and not openalex.is_work_id(routed)
             singleton_tasks.append(
-                asyncio.create_task(_singleton_one(i, source, canonical, routed, ident))
+                asyncio.create_task(
+                    _fill_slot(
+                        i,
+                        ident,
+                        lambda s=source, c=canonical, r=routed, fr=sub_refresh: _fetch_resolved(  # type: ignore[misc]
+                            s, c, r, force_refresh=fr
+                        ),
+                    )
+                )
             )
         else:
             results[i] = {"_input": ident, **_unknown_identifier_error(ident)}
@@ -617,22 +619,25 @@ async def get_papers_metadata(
             if plan.source == "arxiv" and "error" in entry and _is_upstream_transient(entry):
                 fallback_slots.append((slot, canonical, ident, entry))
                 continue
-            results[slot] = _format_slot(plan.source, canonical, entry, ident)
+            results[slot] = _format_batch_slot(plan.source, canonical, entry, ident)
 
         if fallback_slots:
 
-            async def _fallback_one(
-                slot: int, canonical: str, ident: str, err: dict[str, Any]
-            ) -> None:
-                async with singleton_sem:
-                    final_source, entry = await _openalex_outage_fallback(
-                        "arxiv", canonical, err, force_refresh=force_refresh
-                    )
-                results[slot] = _format_slot(final_source, canonical, entry, ident)
+            async def _run_fallback(
+                canonical: str, err: dict[str, Any]
+            ) -> tuple[routing.MetadataSource, str, dict[str, Any]]:
+                final_source, entry = await _openalex_outage_fallback(
+                    "arxiv", canonical, err, force_refresh=force_refresh
+                )
+                return final_source, canonical, entry
 
             await asyncio.gather(
                 *(
-                    _fallback_one(slot, canonical, ident, err)
+                    _fill_slot(
+                        slot,
+                        ident,
+                        lambda c=canonical, e=err: _run_fallback(c, e),  # type: ignore[misc]
+                    )
                     for slot, canonical, ident, err in fallback_slots
                 )
             )
@@ -714,10 +719,10 @@ async def get_paper_abstract(
             title = obj.get("title")
             if source == "arxiv":
                 abstract = obj.get("summary")
-            elif source in ("biorxiv", "acl_anthology", "openreview", "pmlr", "neurips"):
-                abstract = obj.get("abstract")
-            else:
+            elif source == "openalex":
                 abstract = openalex.reconstruct_abstract(obj.get("abstract_inverted_index")) or None
+            else:
+                abstract = obj.get("abstract")
         return {
             "_source": source,
             "_canonical_id": canonical_id,

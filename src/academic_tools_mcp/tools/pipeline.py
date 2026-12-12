@@ -27,6 +27,7 @@ from ..app import (
     mcp,
     not_converted_error,
     page_bounds,
+    page_meta,
     read_markdown,
     resolve_paper_target,
 )
@@ -148,6 +149,11 @@ def _strip_internal_paths(result: dict[str, Any]) -> dict[str, Any]:
     return {k: v for k, v in result.items() if k not in _INTERNAL_PATH_KEYS}
 
 
+_PDF_PROVIDERS: dict[str, Any] = {
+    p.NAMESPACE: p for p in (arxiv, acl, biorxiv, openreview, pmlr, neurips)
+}
+
+
 async def _download_pdf_by_provider(
     identifier: str, *, force_refresh: bool = False, allow_oa_url: bool = False
 ) -> dict[str, Any]:
@@ -162,18 +168,10 @@ async def _download_pdf_by_provider(
     identifier, target = resolved
     ns = target["namespace"]
 
-    if ns == arxiv.NAMESPACE:
-        result = await arxiv.download_pdf(identifier, force_refresh=force_refresh)
-    elif ns == acl.NAMESPACE:
-        result = await acl.download_pdf(identifier, force_refresh=force_refresh)
-    elif ns == biorxiv.NAMESPACE:
-        result = await biorxiv.download_pdf(identifier, force_refresh=force_refresh)
-    elif ns == openreview.NAMESPACE:
-        result = await openreview.download_pdf(identifier, force_refresh=force_refresh)
-    elif ns == pmlr.NAMESPACE:
-        result = await pmlr.download_pdf(identifier, force_refresh=force_refresh)
-    elif ns == neurips.NAMESPACE:
-        result = await neurips.download_pdf(identifier, force_refresh=force_refresh)
+    if (provider := _PDF_PROVIDERS.get(ns)) is not None:
+        result: dict[str, Any] = await provider.download_pdf(
+            identifier, force_refresh=force_refresh
+        )
     elif allow_oa_url:
         result = await openaccess.download_pdf(identifier, force_refresh=force_refresh)
     else:
@@ -182,7 +180,8 @@ async def _download_pdf_by_provider(
                 f"Cannot auto-download PDF for identifier: {identifier!r}. "
                 "Direct download is only supported for arXiv IDs, "
                 "bioRxiv/medRxiv DOIs (10.1101/...), ACL Anthology papers, "
-                "and OpenReview IDs (openreview:<id>)."
+                "OpenReview IDs (openreview:<id>), PMLR IDs (pmlr:v<N>/<slug>), "
+                "and NeurIPS IDs (neurips:<year>/<hash>)."
             ),
             "suggestion": (
                 "For a generic publisher DOI or OpenAlex work ID, retry with "
@@ -553,15 +552,19 @@ async def list_cached_papers(
     start, end = page_bounds(page, page_size)
     return {
         **inventory,
-        "page": page,
-        "page_size": page_size,
-        "has_more": end < len(all_papers),
+        **page_meta(page, page_size, len(all_papers)),
         "papers": all_papers[start:end],
     }
 
 
-async def _resolve_cached_pdf(identifier: str) -> tuple[routing.Target, Path] | dict[str, Any]:
-    """Resolve *identifier* to its cached PDF path, or return a structured error dict."""
+async def _run_pdf_inspect(
+    identifier: str,
+    fn: Callable[..., Any],
+    *,
+    error_suggestion: str,
+    **kwargs: Any,
+) -> tuple[routing.Target, Any] | dict[str, Any]:
+    """Resolve a cached PDF, run ``fn`` off-thread, and enrich any returned error dict."""
     resolved = await resolve_paper_target(identifier)
     if isinstance(resolved, dict):
         return resolved
@@ -569,7 +572,10 @@ async def _resolve_cached_pdf(identifier: str) -> tuple[routing.Target, Path] | 
     pdf_path = target["pdf_path"]
     if not artifact.is_usable_pdf(pdf_path):
         return _pdf_not_cached_error(identifier)
-    return target, pdf_path
+    result = await asyncio.to_thread(fn, pdf_path, **kwargs)
+    if isinstance(result, dict) and "error" in result:
+        return enrich_error(result, error_suggestion)
+    return target, result
 
 
 @mcp.tool(annotations=READ_ONLY_LOCAL_ANNOTATIONS)
@@ -598,19 +604,16 @@ async def get_paper_links(
     conversion drops hyperlinks or title-page URLs. Requires ``download_pdf`` or
     ``import_paper`` first (and the optional ``[fast]`` ``pymupdf`` extra).
     """
-    resolved = await _resolve_cached_pdf(identifier)
-    if isinstance(resolved, dict):
-        return resolved
-    target, pdf_path = resolved
-
-    result = await asyncio.to_thread(
+    outcome = await _run_pdf_inspect(
+        identifier,
         pdf_inspect.extract_pdf_links,
-        pdf_path,
+        error_suggestion="Re-download or re-import the PDF if it is corrupt.",
         include_citations=include_citations,
         include_page1_text_urls=include_page1_text_urls,
     )
-    if "error" in result:
-        return enrich_error(result, "Re-download or re-import the PDF if it is corrupt.")
+    if isinstance(outcome, dict):
+        return outcome
+    target, result = outcome
     return {"paper_identifier": target["canonical"], **result}
 
 
@@ -629,10 +632,7 @@ async def get_paper_page_text(
             ge=1,
         ),
     ] = None,
-    max_chars: Annotated[
-        int,
-        Field(description="Max characters to return.", ge=1, le=SECTION_HARNESS_CAP),
-    ] = 32000,
+    max_chars: SECTION_MAX_CHARS = 32000,
 ) -> dict[str, Any]:
     """Extract layout-preserved raw text for a PDF page slice (local, no network).
 
@@ -640,20 +640,17 @@ async def get_paper_page_text(
     truncated, text}``. Preserves title-page affiliations, footnotes, and raw
     appendix text that HTML/markdown conversions can drop. Requires a cached PDF.
     """
-    resolved = await _resolve_cached_pdf(identifier)
-    if isinstance(resolved, dict):
-        return resolved
-    target, pdf_path = resolved
-
-    result = await asyncio.to_thread(
+    outcome = await _run_pdf_inspect(
+        identifier,
         pdf_inspect.extract_pdf_pages_text,
-        pdf_path,
+        error_suggestion="Check start_page/end_page bounds against the PDF page count.",
         start_page=start_page,
         end_page=end_page,
         max_chars=max_chars,
     )
-    if "error" in result:
-        return enrich_error(result, "Check start_page/end_page bounds against the PDF page count.")
+    if isinstance(outcome, dict):
+        return outcome
+    target, result = outcome
     return {"paper_identifier": target["canonical"], **result}
 
 
@@ -679,14 +676,16 @@ async def render_paper_page(
     ``page`` is out of bounds). Use to verify table bolding/underlines, figures,
     and bar-chart data labels that text layers cannot represent.
     """
-    resolved = await _resolve_cached_pdf(identifier)
-    if isinstance(resolved, dict):
-        return resolved
-    _target, pdf_path = resolved
-
-    rendered = await asyncio.to_thread(pdf_inspect.render_pdf_page, pdf_path, page=page, dpi=dpi)
-    if isinstance(rendered, dict):
-        return enrich_error(rendered, "Check the page number against the PDF page count.")
+    outcome = await _run_pdf_inspect(
+        identifier,
+        pdf_inspect.render_pdf_page,
+        error_suggestion="Check the page number against the PDF page count.",
+        page=page,
+        dpi=dpi,
+    )
+    if isinstance(outcome, dict):
+        return outcome
+    _target, rendered = outcome
     png_bytes, _page_count, _width, _height = rendered
     return Image(data=png_bytes, format="png")
 
