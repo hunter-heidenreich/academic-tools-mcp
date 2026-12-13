@@ -2,7 +2,7 @@
 
 import asyncio
 import sqlite3
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from typing import Annotated, Any
 
 from pydantic import Field
@@ -31,6 +31,39 @@ SEARCH_YEAR_MAX = 2100
 def _author_summary(names: Sequence[str | None]) -> dict[str, Any]:
     """Return ``{first_author, author_count}`` for a sequence of author names."""
     return {"first_author": names[0] if names else None, "author_count": len(names)}
+
+
+def _finish_search(
+    response: dict[str, Any],
+    *,
+    items_key: str,
+    row_fn: Callable[[dict[str, Any]], dict[str, Any] | None],
+    error_suggestion: str | Callable[[dict[str, Any]], str],
+    extra: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Enrich errors or map ``response[items_key]`` rows into the standard search envelope."""
+    if "error" in response:
+        suggestion = error_suggestion(response) if callable(error_suggestion) else error_suggestion
+        return enrich_error(response, suggestion)
+    results = [
+        row for item in dict_list(response.get(items_key)) if (row := row_fn(item)) is not None
+    ]
+    envelope = search_envelope(response, results)
+    return {**extra, **envelope} if extra else envelope
+
+
+def _proceedings_row(
+    item: dict[str, Any], id_key: str, *, include_pdf: bool = False
+) -> dict[str, Any]:
+    row: dict[str, Any] = {
+        id_key: item.get(id_key),
+        "title": item.get("title"),
+        **_author_summary(str_list(item.get("authors"))),
+        "url": item.get("url"),
+    }
+    if include_pdf:
+        row["pdf_url"] = item.get("pdf_url")
+    return row
 
 
 def _crossref_first_author(authors: list[dict[str, Any]]) -> str | None:
@@ -115,19 +148,17 @@ async def search_arxiv(
     result = await arxiv.search_papers(
         query, max_results=max_results, start=start, sort_by=sort_by, sort_order=sort_order
     )
-    if "error" in result:
-        return enrich_error(result, _arxiv_search_suggestion(result))
-
-    results = [
-        {
+    return _finish_search(
+        result,
+        items_key="entries",
+        error_suggestion=_arxiv_search_suggestion,
+        row_fn=lambda p: {
             "arxiv_id": arxiv.id_from_entry(p),
             "title": p.get("title"),
             **_author_summary([a.get("name") for a in dict_list(p.get("authors"))]),
             "published_year": _published_year(p),
-        }
-        for p in dict_list(result.get("entries"))
-    ]
-    return search_envelope(result, results)
+        },
+    )
 
 
 @mcp.tool(annotations=READ_ONLY_NETWORK_ANNOTATIONS)
@@ -148,25 +179,23 @@ async def search_crossref_by_title(
     cache (making follow-up ``get_paper_references(doi, source="crossref")`` free).
     """
     response = await crossref.search_works(title, year=year, rows=max_results)
-    if "error" in response:
-        return enrich_error(
-            response, "Try a more specific title or use search_arxiv if it's a preprint."
-        )
 
-    results = []
-    for item in response.get("items", []):
+    def _row(item: dict[str, Any]) -> dict[str, Any]:
         authors = dict_list(item.get("author"))
-        results.append(
-            {
-                "doi": item.get("DOI"),
-                "title": unwrap_first(item.get("title")),
-                "first_author": _crossref_first_author(authors),
-                "author_count": len(authors),
-                "year": crossref.work_date(item)[0],
-            }
-        )
+        return {
+            "doi": item.get("DOI"),
+            "title": unwrap_first(item.get("title")),
+            "first_author": _crossref_first_author(authors),
+            "author_count": len(authors),
+            "year": crossref.work_date(item)[0],
+        }
 
-    return search_envelope(response, results)
+    return _finish_search(
+        response,
+        items_key="items",
+        error_suggestion="Try a more specific title or use search_arxiv if it's a preprint.",
+        row_fn=_row,
+    )
 
 
 @mcp.tool(annotations=READ_ONLY_NETWORK_ANNOTATIONS)
@@ -231,18 +260,11 @@ async def search_openreview(
         offset=start,
         force_refresh=force_refresh,
     )
-    if "error" in response:
-        return enrich_error(
-            response,
-            "Retry if OpenReview is temporarily unavailable or rate-limited, narrow "
-            "with field='title', or switch api_version ('v1' for pre-2024 venues).",
-        )
 
-    results: list[dict[str, Any]] = []
-    for note in dict_list(response.get("notes")):
+    def _row(note: dict[str, Any]) -> dict[str, Any] | None:
         is_dblp = bool(note.get("is_dblp"))
         if is_dblp and not include_dblp:
-            continue
+            return None
         row: dict[str, Any] = {
             "openreview_id": note.get("openreview_id"),
             "title": note.get("title"),
@@ -256,9 +278,18 @@ async def search_openreview(
         }
         if include_bibtex:
             row["bibtex"] = note.get("bibtex")
-        results.append(row)
+        return row
 
-    return {**search_envelope(response, results), "api_version": api_version}
+    return _finish_search(
+        response,
+        items_key="notes",
+        error_suggestion=(
+            "Retry if OpenReview is temporarily unavailable or rate-limited, narrow "
+            "with field='title', or switch api_version ('v1' for pre-2024 venues)."
+        ),
+        row_fn=_row,
+        extra={"api_version": api_version},
+    )
 
 
 @mcp.tool(annotations=READ_ONLY_NETWORK_ANNOTATIONS)
@@ -315,23 +346,13 @@ async def search_pmlr(
         limit=max_results,
         force_refresh=force_refresh,
     )
-    if "error" in response:
-        return enrich_error(
-            response,
-            "Pass `volume` explicitly (e.g. 'v235') or check the matching_volumes list.",
-        )
-
-    results = [
-        {
-            "pmlr_id": item.get("pmlr_id"),
-            "title": item.get("title"),
-            **_author_summary(str_list(item.get("authors"))),
-            "url": item.get("url"),
-            "pdf_url": item.get("pdf_url"),
-        }
-        for item in dict_list(response.get("papers"))
-    ]
-    return {"volume": response.get("volume"), **search_envelope(response, results)}
+    return _finish_search(
+        response,
+        items_key="papers",
+        error_suggestion="Pass `volume` explicitly (e.g. 'v235') or check the matching_volumes list.",
+        row_fn=lambda item: _proceedings_row(item, "pmlr_id", include_pdf=True),
+        extra={"volume": response.get("volume")},
+    )
 
 
 @mcp.tool(annotations=READ_ONLY_NETWORK_ANNOTATIONS)
@@ -368,22 +389,16 @@ async def search_neurips(
         limit=max_results,
         force_refresh=force_refresh,
     )
-    if "error" in response:
-        return enrich_error(
-            response,
-            "Verify the NeurIPS conference year (1987–present) or retry if proceedings.neurips.cc is temporarily unavailable.",
-        )
-
-    results = [
-        {
-            "neurips_id": item.get("neurips_id"),
-            "title": item.get("title"),
-            **_author_summary(str_list(item.get("authors"))),
-            "url": item.get("url"),
-        }
-        for item in dict_list(response.get("papers"))
-    ]
-    return {"year": response.get("year"), **search_envelope(response, results)}
+    return _finish_search(
+        response,
+        items_key="papers",
+        error_suggestion=(
+            "Verify the NeurIPS conference year (1987–present) or retry if "
+            "proceedings.neurips.cc is temporarily unavailable."
+        ),
+        row_fn=lambda item: _proceedings_row(item, "neurips_id"),
+        extra={"year": response.get("year")},
+    )
 
 
 @mcp.tool(annotations=READ_ONLY_NETWORK_ANNOTATIONS)
@@ -465,15 +480,15 @@ async def search_openalex(
         page=page,
         rows=max_results,
     )
-    if "error" in response:
-        return enrich_error(
-            response,
+    return _finish_search(
+        response,
+        items_key="items",
+        error_suggestion=(
             "Retry if OpenAlex is temporarily unavailable, or broaden the query — "
-            "it matches words, not a field syntax.",
-        )
-
-    results = [format_openalex_work_triage(work) for work in response.get("items", [])]
-    return search_envelope(response, results)
+            "it matches words, not a field syntax."
+        ),
+        row_fn=format_openalex_work_triage,
+    )
 
 
 def _last_known_institution(author: dict[str, Any]) -> str | None:
@@ -502,15 +517,14 @@ async def search_authors(
     ``get_author(openalex_id)``.
     """
     response = await openalex.search_authors(query, rows=max_results)
-    if "error" in response:
-        return enrich_error(
-            response,
+    return _finish_search(
+        response,
+        items_key="items",
+        error_suggestion=(
             "Retry if OpenAlex is temporarily unavailable, or try a different "
-            "spelling — this matches names, not affiliations or topics.",
-        )
-
-    results = [
-        {
+            "spelling — this matches names, not affiliations or topics."
+        ),
+        row_fn=lambda author: {
             "openalex_id": author.get("id"),
             "name": author.get("display_name"),
             "orcid": author.get("orcid"),
@@ -518,11 +532,8 @@ async def search_authors(
             "works_count": author.get("works_count"),
             "cited_by_count": author.get("cited_by_count"),
             "h_index": as_dict(author.get("summary_stats")).get("h_index"),
-        }
-        for author in response.get("items", [])
-    ]
-
-    return search_envelope(response, results)
+        },
+    )
 
 
 @mcp.tool(annotations=READ_ONLY_NETWORK_ANNOTATIONS)
@@ -546,15 +557,14 @@ async def autocomplete_openalex(
     is called; chain into ``get_paper_metadata``, ``get_author``, or ``get_institution``.
     """
     response = await openalex.autocomplete(query, entity_type=entity_type)
-    if "error" in response:
-        return enrich_error(
-            response,
+    return _finish_search(
+        response,
+        items_key="items",
+        error_suggestion=(
             "Retry if OpenAlex is temporarily unavailable, or shorten the query — "
-            "this matches a name from its start, not words anywhere in a record.",
-        )
-
-    results = [
-        {
+            "this matches a name from its start, not words anywhere in a record."
+        ),
+        row_fn=lambda item: {
             "openalex_id": item.get("id"),
             "name": item.get("display_name"),
             "hint": item.get("hint"),
@@ -562,11 +572,8 @@ async def autocomplete_openalex(
             "external_id": item.get("external_id"),
             "works_count": item.get("works_count"),
             "cited_by_count": item.get("cited_by_count"),
-        }
-        for item in response.get("items", [])
-    ]
-
-    return search_envelope(response, results)
+        },
+    )
 
 
 @mcp.tool(annotations=READ_ONLY_LOCAL_ANNOTATIONS)

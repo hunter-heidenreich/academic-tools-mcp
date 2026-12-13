@@ -16,6 +16,7 @@ from ..app import (
 )
 from ..providers import arxiv, openalex, paperswithcode
 from ..util import doinorm
+from ..util.jsonshape import omit, pick
 
 ARXIV_ID = Annotated[
     str,
@@ -113,10 +114,6 @@ def _repository_rank(repo: dict[str, Any]) -> tuple[bool, bool, int]:
     return (not repo.get("is_official"), stars is None, -(stars or 0))
 
 
-def _pick(data: dict[str, Any], keys: tuple[str, ...]) -> dict[str, Any]:
-    return {k: data[k] for k in keys}
-
-
 def _paper_header(canonical: str) -> dict[str, str]:
     return {"arxiv_id": canonical, "pwc_url": paperswithcode.PAPER_PAGE_URL.format(canonical)}
 
@@ -178,7 +175,7 @@ async def get_paper_code(
     ranked = sorted(repositories, key=_repository_rank)[:max_repositories]
     return {
         **_paper_header(canonical),
-        **_pick(paper, _CODE_KEYS),
+        **pick(paper, _CODE_KEYS),
         "repository_count": total,
         "repositories": ranked,
         "repositories_truncated": len(ranked) < max(total, len(repositories)),
@@ -204,7 +201,7 @@ async def get_paper_catalog(
         return paper
     return {
         **_paper_header(canonical),
-        **_pick(paper, _CATALOG_KEYS),
+        **pick(paper, _CATALOG_KEYS),
         "hf_authors": [author for author in paper["authors"] if author["hf_username"]],
     }
 
@@ -218,10 +215,6 @@ def _page_envelope(result: dict[str, Any], page: int, page_size: int) -> dict[st
 
 _PAPER_ROW_KEYS = ("paper_title", "paper_arxiv_id")
 _BENCHMARK_ROW_KEYS = ("benchmark", "benchmark_slug")
-
-
-def _without(row: dict[str, Any], keys: tuple[str, ...]) -> dict[str, Any]:
-    return {k: v for k, v in row.items() if k not in keys}
 
 
 @mcp.tool(annotations=READ_ONLY_NETWORK_ANNOTATIONS)
@@ -247,7 +240,7 @@ async def get_paper_evaluations(
     return {
         "arxiv_id": canonical,
         **_page_envelope(result, page, page_size),
-        "evaluations": [_without(row, _PAPER_ROW_KEYS) for row in result["evaluations"]],
+        "evaluations": [omit(row, _PAPER_ROW_KEYS) for row in result["evaluations"]],
     }
 
 
@@ -315,7 +308,7 @@ async def get_benchmark_leaderboard(
     return {
         "benchmark": result["benchmark"],
         **_page_envelope(result, page, page_size),
-        "evaluations": [_without(row, _BENCHMARK_ROW_KEYS) for row in result["evaluations"]],
+        "evaluations": [omit(row, _BENCHMARK_ROW_KEYS) for row in result["evaluations"]],
     }
 
 

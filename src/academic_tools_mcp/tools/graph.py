@@ -19,7 +19,7 @@ from ..app import (
     resolve_doi_identifier,
 )
 from ..providers import crossref, openalex, opencitations
-from ..util.jsonshape import as_int, dict_list
+from ..util.jsonshape import as_int, dict_list, pick
 from .formatting import format_openalex_work_triage
 
 _SUBJECT = "Reference and citation graphs"
@@ -40,7 +40,7 @@ _FORWARDED_ERROR_KEYS = (
 
 def _source_error(result: dict[str, Any]) -> dict[str, Any]:
     """Copy structured error signals from a provider error for embedding in a multi-source response."""
-    return {k: result[k] for k in _FORWARDED_ERROR_KEYS if k in result}
+    return pick(result, _FORWARDED_ERROR_KEYS)
 
 
 async def _oc_count(
@@ -119,27 +119,6 @@ async def get_paper_references_count(
     return {"doi": doi, "sources": sources}
 
 
-def _page_envelope(
-    entries: list[Any],
-    *,
-    source: str,
-    key: str,
-    doi: str,
-    page: int,
-    page_size: int,
-    total: int,
-    has_more: bool | None = None,
-) -> dict[str, Any]:
-    """Uniform paginated-list envelope shared by all graph tools."""
-    return {
-        "_source": source,
-        "doi": doi,
-        "total": total,
-        **page_meta(page, page_size, total, has_more=has_more),
-        key: entries,
-    }
-
-
 def _page(
     entries: list[Any],
     *,
@@ -148,20 +127,23 @@ def _page(
     doi: str,
     page: int,
     page_size: int,
+    total: int | None = None,
+    has_more: bool | None = None,
     transform: Callable[[Any], Any] | None = None,
 ) -> dict[str, Any]:
-    """Slice ``entries`` into the paginated-list response shape every graph tool returns."""
-    start, end = page_bounds(page, page_size)
-    sliced = entries[start:end]
-    return _page_envelope(
-        [transform(item) for item in sliced] if transform is not None else sliced,
-        source=source,
-        key=key,
-        doi=doi,
-        page=page,
-        page_size=page_size,
-        total=len(entries),
-    )
+    """Build the uniform paginated-list envelope, slicing ``entries`` when ``total`` is omitted."""
+    if total is None:
+        total = len(entries)
+        start, end = page_bounds(page, page_size)
+        entries = entries[start:end]
+    rows = [transform(item) for item in entries] if transform is not None else entries
+    return {
+        "_source": source,
+        "doi": doi,
+        "total": total,
+        **page_meta(page, page_size, total, has_more=has_more),
+        key: rows,
+    }
 
 
 def _crossref_refs_page(
@@ -316,20 +298,14 @@ async def get_paper_citations_count(
 
 
 async def _openalex_citations_page(
-    identifier: str,
+    resolved: str,
     *,
     page: int,
     page_size: int,
     sort: openalex.CitationSort,
     force_refresh: bool,
 ) -> dict[str, Any]:
-    """Resolve *identifier* to an OpenAlex work ID and page its citing works."""
-    resolved, bad = await resolve_doi_identifier(
-        identifier, subject=_SUBJECT, force_refresh=force_refresh, allow_work_id=True
-    )
-    if bad is not None:
-        return bad
-
+    """Resolve *resolved* to an OpenAlex work ID and page its citing works."""
     if openalex.is_work_id(resolved):
         work_id = resolved
         echoed_id = openalex.canonical_work_id(resolved)
@@ -360,7 +336,7 @@ async def _openalex_citations_page(
     items = [format_openalex_work_triage(w) for w in response.get("items", [])]
     total = response.get("total_results") or 0
     _, end = page_bounds(page, page_size)
-    return _page_envelope(
+    return _page(
         items,
         source="openalex",
         key="citations",
@@ -403,14 +379,15 @@ async def get_paper_citations(
     warms the works cache, supports DOI-less ``W...`` IDs, and works on landmark
     papers where OpenCitations 504s. Call ``get_paper_citations_count`` first.
     """
+    doi, bad = await resolve_doi_identifier(
+        doi, subject=_SUBJECT, force_refresh=force_refresh, allow_work_id=(source == "openalex")
+    )
+    if bad is not None:
+        return bad
     if source == "openalex":
         return await _openalex_citations_page(
             doi, page=page, page_size=page_size, sort=sort, force_refresh=force_refresh
         )
-
-    doi, bad = await resolve_doi_identifier(doi, subject=_SUBJECT, force_refresh=force_refresh)
-    if bad is not None:
-        return bad
 
     data = await opencitations.get_citations(doi, force_refresh=force_refresh)
     if "error" in data:
