@@ -104,22 +104,18 @@ def log_request(provider: str, url: str, wait_seconds: float) -> None:
 _THROTTLE_MODULE = f"{_PACKAGE_PREFIX}net.throttle"
 
 
-def _is_pacer(value: object) -> bool:
-    """Whether ``value`` is a ``Throttle`` or ``SubGap`` (via ``sys.modules``, no import)."""
-    module = sys.modules.get(_THROTTLE_MODULE)
-    if module is None:
-        return False
-    return isinstance(value, (module.Throttle, module.SubGap))
-
-
 def pacers() -> Iterator["Throttle | SubGap"]:
     """Yield unique ``Throttle`` and ``SubGap`` instances from already-imported package modules."""
+    throttle_mod = sys.modules.get(_THROTTLE_MODULE)
+    if throttle_mod is None:
+        return
+    pacer_types = (throttle_mod.Throttle, throttle_mod.SubGap)
     seen: set[int] = set()
     for name, module in list(sys.modules.items()):
         if not name.startswith(_PACKAGE_PREFIX) or module is None:
             continue
         for value in list(vars(module).values()):
-            if not _is_pacer(value) or id(value) in seen:
+            if not isinstance(value, pacer_types) or id(value) in seen:
                 continue
             seen.add(id(value))
             yield value

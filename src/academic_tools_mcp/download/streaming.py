@@ -44,14 +44,9 @@ async def _require_public_url(request: httpx.Request) -> None:
     Installed as an ``httpx`` request event hook so every redirect hop is checked
     before the transport opens a connection to the redirect target.
     """
-    if request.url.scheme not in ("http", "https"):
-        raise httpx.UnsupportedProtocol(
-            f"Request URL has an unsupported protocol '{request.url.scheme}://'.",
-            request=request,
-        )
     url = str(request.url)
     if not http.is_public_http_url(url):
-        raise httpx.InvalidURL(f"Disallowed non-public host in URL: {url}")
+        raise httpx.InvalidURL(f"Disallowed non-public host or scheme in URL: {url}")
 
 
 def resolve_max_pdf_bytes() -> int | None:

@@ -185,10 +185,11 @@ def put_negative(
     identifier: str,
     data: dict[str, Any],
     *,
-    ttl_seconds: float = _DEFAULT_NEG_TTL_SECONDS,
+    ttl_seconds: float | None = None,
 ) -> bool:
     """Store a negative result with a TTL (reserves ``_expires_at``). Returns whether it landed."""
-    entry = {**data, "_expires_at": time.time() + ttl_seconds}
+    ttl = _DEFAULT_NEG_TTL_SECONDS if ttl_seconds is None else ttl_seconds
+    entry = {**data, "_expires_at": time.time() + ttl}
     return _write_entry(namespace, _neg_path(namespace, entity, identifier), entry)
 
 
@@ -284,12 +285,10 @@ def partition_batch(
     *,
     positive_ttl: float,
     force_refresh: bool = False,
-    validate: Callable[[dict[str, Any]], bool] | None = None,
 ) -> tuple[dict[str, dict[str, Any]], list[str]]:
     """Split ``canonicals`` into cached hits (positive or negative) and misses.
 
     Under ``force_refresh``, every key is invalidated and returned as a miss.
-    When ``validate`` is supplied, a positive entry failing it is treated as a miss.
     """
     resolved: dict[str, dict[str, Any]] = {}
     misses: list[str] = []
@@ -299,7 +298,7 @@ def partition_batch(
             misses.append(key)
             continue
         cached = get(namespace, entity, key, max_age_seconds=positive_ttl)
-        if cached is not None and (validate is None or validate(cached)):
+        if cached is not None:
             resolved[key] = cached
             continue
         neg = get_negative(namespace, entity, key)
