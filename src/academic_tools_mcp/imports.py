@@ -37,6 +37,24 @@ def _slash_candidates(stem: str) -> tuple[str, str, str]:
     )
 
 
+def _refile_artifact(
+    src_ns: str,
+    src_path: Path,
+    dst_ns: str,
+    dst_path: Path,
+    dst_canonical: str,
+    outcome: _RefileOutcome,
+    *,
+    carry_sections: bool = False,
+) -> bool:
+    """Place ``src_path`` onto ``dst_path`` and carry its sections index when ``carry_sections``."""
+    if not _place(src_path, dst_path, outcome):
+        return False
+    if carry_sections:
+        _carry_sections(src_ns, src_path.stem, dst_ns, dst_canonical, outcome)
+    return True
+
+
 def _migrate_stems(
     source_namespaces: tuple[str, ...],
     dest_namespace: str,
@@ -57,11 +75,15 @@ def _migrate_stems(
                 dst_stem = stems.safe_stem(recovered)
                 if source_ns == dest_namespace and dst_stem == path.stem:
                     continue
-                if not _place(path, target_dir / (dst_stem + path.suffix), outcome):
-                    continue
-                refiled += 1
-                if entity == "markdown":
-                    _carry_sections(source_ns, path.stem, dest_namespace, recovered, outcome)
+                refiled += _refile_artifact(
+                    source_ns,
+                    path,
+                    dest_namespace,
+                    target_dir / (dst_stem + path.suffix),
+                    recovered,
+                    outcome,
+                    carry_sections=(entity == "markdown"),
+                )
     return refiled
 
 
@@ -190,12 +212,14 @@ def _refile_onto(sources: list[tuple[Target, _RefileOutcome]], dest: Target) -> 
     for src, outcome in sources:
         src_markdown = stems.markdown_path(src["namespace"], src["canonical"])
         refiled += _place(src["pdf_path"], dest["pdf_path"], outcome)
-
-        if not _place(src_markdown, dest_markdown, outcome):
-            continue
-        refiled += 1
-        _carry_sections(
-            src["namespace"], src_markdown.stem, dest["namespace"], dest["canonical"], outcome
+        refiled += _refile_artifact(
+            src["namespace"],
+            src_markdown,
+            dest["namespace"],
+            dest_markdown,
+            dest["canonical"],
+            outcome,
+            carry_sections=True,
         )
     return refiled
 
@@ -235,24 +259,6 @@ def _prepare_import(file_path: str, identifier: str) -> tuple[Path, Target] | di
     if not source.is_file():
         return {"error": f"Not a file: {file_path}"}
     return source, resolve_target(identifier)
-
-
-def _markdown_import_response(
-    namespace: str,
-    canonical: str,
-    md_path: Path,
-    sections: list[dict[str, Any]],
-    *,
-    cached: bool,
-) -> dict[str, Any]:
-    """Shape the response for both fresh and cached markdown imports."""
-    return {
-        "identifier": canonical,
-        "namespace": namespace,
-        "markdown_path": str(md_path),
-        "sections": sections,
-        "cached": cached,
-    }
 
 
 def import_local_pdf(
@@ -343,40 +349,38 @@ def import_markdown(
     canonical = target["canonical"]
     md_path = stems.markdown_path(namespace, canonical)
 
-    if not force_refresh and md_path.exists():
-        return _cached_markdown(md_path, namespace, canonical, identifier)
+    cached = not force_refresh and md_path.exists()
+    if cached:
+        # Re-parse cached markdown rather than reading the index, which could disagree.
+        markdown = _read_utf8(
+            md_path,
+            subject=f"Cached markdown for {identifier!r} is not valid UTF-8",
+            decode_hint=" — the cache entry is corrupt. Re-import with force_refresh=True.",
+            read_prefix=f"Could not read cached markdown for {identifier!r}",
+        )
+        if isinstance(markdown, dict):
+            return markdown
+        sections = papers.parse_sections(markdown)
+    else:
+        markdown = _read_utf8(
+            source,
+            subject=f"Could not decode {file_path} as UTF-8",
+            decode_hint=". Re-save the file as UTF-8 and retry.",
+            read_prefix=f"Could not read file {file_path}",
+        )
+        if isinstance(markdown, dict):
+            return markdown
+        stored = papers.store_markdown_and_index(
+            namespace, canonical, md_path, markdown, "imported"
+        )
+        if "error" in stored:
+            return stored
+        sections = stored["sections"]
 
-    markdown = _read_utf8(
-        source,
-        subject=f"Could not decode {file_path} as UTF-8",
-        decode_hint=". Re-save the file as UTF-8 and retry.",
-        read_prefix=f"Could not read file {file_path}",
-    )
-    if isinstance(markdown, dict):
-        return markdown
-
-    stored = papers.store_markdown_and_index(namespace, canonical, md_path, markdown, "imported")
-    if "error" in stored:
-        return stored
-
-    return _markdown_import_response(
-        namespace, canonical, md_path, stored["sections"], cached=False
-    )
-
-
-def _cached_markdown(
-    md_path: Path, namespace: str, canonical: str, identifier: str
-) -> dict[str, Any]:
-    """Serve cached markdown, re-parsing rather than reading the index, which could disagree."""
-    markdown = _read_utf8(
-        md_path,
-        subject=f"Cached markdown for {identifier!r} is not valid UTF-8",
-        decode_hint=" — the cache entry is corrupt. Re-import with force_refresh=True.",
-        read_prefix=f"Could not read cached markdown for {identifier!r}",
-    )
-    if isinstance(markdown, dict):
-        return markdown
-
-    return _markdown_import_response(
-        namespace, canonical, md_path, papers.parse_sections(markdown), cached=True
-    )
+    return {
+        "identifier": canonical,
+        "namespace": namespace,
+        "markdown_path": str(md_path),
+        "sections": sections,
+        "cached": cached,
+    }

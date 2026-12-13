@@ -6,6 +6,7 @@ the winners, for a title, a snippet and the section an agent chains into
 """
 
 import contextlib
+import os
 import re
 import sqlite3
 import threading
@@ -93,16 +94,19 @@ def _extract_snippet(
 
 
 # A DOI suffix may contain "_", so only a slash a known prefix introduces is decidable.
-_BIORXIV_STEM_PREFIX = biorxiv.DOI_PREFIX.replace("/", "_")
-
-# manual holds generic publisher DOIs as well as freeform labels.
-_MANUAL_DOI_STEM_RE = re.compile(rf"^({doinorm.REGISTRANT_PATTERN})_")
-
-_ARXIV_OLDSTYLE_STEM_RE = re.compile(
-    rf"^({arxiv.OLD_ARCHIVE_PATTERN})_({arxiv.OLD_NUMBER_PATTERN})$"
-)
-_PMLR_STEM_RE = re.compile(r"^(v\d+)_(.+)$")
-_NEURIPS_STEM_RE = re.compile(r"^(\d{4})_([0-9a-f]{8,64})$")
+_SLASH_RULES: dict[str, tuple[re.Pattern[str], str]] = {
+    arxiv.NAMESPACE: (
+        re.compile(rf"^({arxiv.OLD_ARCHIVE_PATTERN})_({arxiv.OLD_NUMBER_PATTERN})$"),
+        r"\1/\2",
+    ),
+    pmlr.NAMESPACE: (re.compile(r"^(v\d+)_(.+)$"), r"\1/\2"),
+    neurips.NAMESPACE: (re.compile(r"^(\d{4})_([0-9a-f]{8,64})$"), r"\1/\2"),
+    routing.NAMESPACE: (re.compile(rf"^({doinorm.REGISTRANT_PATTERN})_"), r"\1/"),
+    biorxiv.NAMESPACE: (
+        re.compile(rf"^{re.escape(biorxiv.DOI_PREFIX.replace('/', '_'))}"),
+        biorxiv.DOI_PREFIX,
+    ),
+}
 
 
 def _filename_to_canonical(namespace: str, stem: str) -> str:
@@ -117,24 +121,71 @@ def _resolve_canonical_id(namespace: str, stem: str) -> str:
 
 def _restore_slashes(namespace: str, stem: str) -> str:
     """Undo ``safe_stem``'s ``"/" -> "_"`` mapping, as far as it is decidable."""
-    if namespace == arxiv.NAMESPACE:
-        return _ARXIV_OLDSTYLE_STEM_RE.sub(r"\1/\2", stem, count=1)
-    if namespace == pmlr.NAMESPACE:
-        return _PMLR_STEM_RE.sub(r"\1/\2", stem, count=1)
-    if namespace == neurips.NAMESPACE:
-        return _NEURIPS_STEM_RE.sub(r"\1/\2", stem, count=1)
-    if namespace == routing.NAMESPACE:
-        return _MANUAL_DOI_STEM_RE.sub(r"\1/", stem, count=1)
-    if namespace == biorxiv.NAMESPACE and stem.startswith(_BIORXIV_STEM_PREFIX):
-        return biorxiv.DOI_PREFIX + stem[len(_BIORXIV_STEM_PREFIX) :]
-    return stem
+    rule = _SLASH_RULES.get(namespace)
+    return rule[0].sub(rule[1], stem, count=1) if rule is not None else stem
 
 
-def _scan_markdown() -> list[stems.ScannedFile]:
+class _ScannedFile(NamedTuple):
+    """One regular artifact file under ``CACHE_ROOT/<ns>/<entity>/``."""
+
+    namespace: str
+    stem: str
+    path: str
+    mtime_ns: int
+    size: int
+
+
+def _iter_namespace_dirs(*, skip_internal: bool = False) -> list[os.DirEntry[str]]:
+    """Namespace directories under ``CACHE_ROOT``, or ``[]`` if absent/unreadable."""
+    try:
+        with os.scandir(cache.CACHE_ROOT) as entries:
+            return [
+                e
+                for e in entries
+                if e.is_dir() and (not skip_internal or not e.name.startswith("__"))
+            ]
+    except OSError:
+        return []
+
+
+def _scan_artifacts(
+    namespace: str,
+    ns_path: Path,
+    entity: str,
+    suffix: str,
+) -> list[_ScannedFile]:
+    """Scan ``ns_path / entity`` for regular files ending with ``suffix``, carrying ``stat``."""
+    out: list[_ScannedFile] = []
+    try:
+        with os.scandir(ns_path / entity) as entries:
+            for entry in entries:
+                if not entry.name.endswith(suffix):
+                    continue
+                try:
+                    st = entry.stat()
+                except OSError:
+                    continue
+                if not entry.is_file():
+                    continue
+                out.append(
+                    _ScannedFile(
+                        namespace,
+                        entry.name.removesuffix(suffix),
+                        entry.path,
+                        st.st_mtime_ns,
+                        st.st_size,
+                    )
+                )
+    except OSError:
+        return []
+    return out
+
+
+def _scan_markdown() -> list[_ScannedFile]:
     """Scan all cached markdown files on disk (must stay unfiltered for ``_prune_missing``)."""
-    out: list[stems.ScannedFile] = []
-    for ns_entry in stems.iter_namespace_dirs():
-        out.extend(stems.scan_artifacts(ns_entry.name, Path(ns_entry.path), "markdown", ".md"))
+    out: list[_ScannedFile] = []
+    for ns_entry in _iter_namespace_dirs():
+        out.extend(_scan_artifacts(ns_entry.name, Path(ns_entry.path), "markdown", ".md"))
     return out
 
 
@@ -156,8 +207,6 @@ UNINDEXABLE_REASONS = frozenset({NO_INDEXABLE_TOKENS, UNREADABLE})
 _ALNUM_RE = re.compile(r"[^\W_]")
 
 _INDEX_LOCK = threading.Lock()
-# Only touched under _INDEX_LOCK, so it needs no lock of its own.
-_LEGACY_SWEPT: set[Path] = set()
 
 
 class _IndexedFile(NamedTuple):
@@ -174,7 +223,7 @@ def _index_path() -> Path:
 
 
 def _legacy_index_path() -> Path:
-    """Path to the pre-FTS5 JSON index, which ``_sweep_legacy_index`` removes."""
+    """Path to the pre-FTS5 JSON index removed when creating a new index."""
     return cache.CACHE_ROOT / _INDEX_DIRNAME / "index.json"
 
 
@@ -264,20 +313,8 @@ def _ensure_schema(con: sqlite3.Connection) -> None:
         for stmt in _SCHEMA:
             con.execute(stmt)
         _set_meta(con, "schema_version", _SCHEMA_VERSION)
-
-
-def _sweep_legacy_index() -> None:
-    """Best-effort, once-per-root removal of the legacy pre-FTS5 JSON index."""
-    root = cache.CACHE_ROOT
-    if root in _LEGACY_SWEPT:
-        return
-    _LEGACY_SWEPT.add(root)
-    legacy = _legacy_index_path()
-    try:
-        if legacy.is_file():
-            legacy.unlink()
-    except OSError:
-        pass
+    with contextlib.suppress(OSError):
+        _legacy_index_path().unlink()
 
 
 def _delete_postings(con: sqlite3.Connection, rowid: int) -> None:
@@ -298,11 +335,6 @@ def _index_document(con: sqlite3.Connection, rowid: int, text: str) -> None:
 _CHURN_KEY = "stat_churn"
 
 
-def _churn(con: sqlite3.Connection) -> int:
-    """Documents replaced or removed since the statistics were last reset."""
-    return _meta_int(con, _CHURN_KEY, default=0) or 0
-
-
 def _set_churn(con: sqlite3.Connection, value: int) -> None:
     _set_meta(con, _CHURN_KEY, value)
 
@@ -314,7 +346,7 @@ def _reset_postings(con: sqlite3.Connection) -> None:
 
 
 def _reindex_file(
-    con: sqlite3.Connection, found: stems.ScannedFile, existing: _IndexedFile | None
+    con: sqlite3.Connection, found: _ScannedFile, existing: _IndexedFile | None
 ) -> int:
     """Update one file's ``files`` row and postings inside the caller's transaction; returns churn (0 or 1)."""
     reason: str | None
@@ -369,35 +401,33 @@ def _prune_missing(
 
 def _refresh_index(*, force_refresh: bool = False) -> None:
     """Re-index changed or unreadable files and drop rows whose files are gone (serialized by ``_INDEX_LOCK``)."""
-    with _INDEX_LOCK:
-        _sweep_legacy_index()
-        with contextlib.closing(_connect()) as con:
-            known = {
-                (row["ns"], row["stem"]): _IndexedFile(row["rowid"], row["mtime_ns"], row["size"])
-                for row in con.execute("SELECT rowid, ns, stem, mtime_ns, size FROM files")
-            }
-            seen: set[tuple[str, str]] = set()
-            recorded_churn = _churn(con) if known else 0
-            reset = force_refresh or (bool(known) and recorded_churn >= len(known))
+    with _INDEX_LOCK, contextlib.closing(_connect()) as con:
+        known = {
+            (row["ns"], row["stem"]): _IndexedFile(row["rowid"], row["mtime_ns"], row["size"])
+            for row in con.execute("SELECT rowid, ns, stem, mtime_ns, size FROM files")
+        }
+        seen: set[tuple[str, str]] = set()
+        recorded_churn = (_meta_int(con, _CHURN_KEY, default=0) or 0) if known else 0
+        reset = force_refresh or (bool(known) and recorded_churn >= len(known))
 
-            with con:
-                if reset:
-                    _reset_postings(con)
-                churn = 0
-                for found in _scan_markdown():
-                    key = (found.namespace, found.stem)
-                    seen.add(key)
-                    existing = known.get(key)
-                    if reset or not (
-                        existing is not None
-                        and existing.mtime_ns == found.mtime_ns
-                        and existing.size == found.size
-                    ):
-                        churn += _reindex_file(con, found, existing)
-                churn += _prune_missing(con, known, seen)
-                # Skip the write when nothing changed so warm searches stay read-only.
-                if reset or churn:
-                    _set_churn(con, 0 if reset else recorded_churn + churn)
+        with con:
+            if reset:
+                _reset_postings(con)
+            churn = 0
+            for found in _scan_markdown():
+                key = (found.namespace, found.stem)
+                seen.add(key)
+                existing = known.get(key)
+                if reset or not (
+                    existing is not None
+                    and existing.mtime_ns == found.mtime_ns
+                    and existing.size == found.size
+                ):
+                    churn += _reindex_file(con, found, existing)
+            churn += _prune_missing(con, known, seen)
+            # Skip the write when nothing changed so warm searches stay read-only.
+            if reset or churn:
+                _set_churn(con, 0 if reset else recorded_churn + churn)
 
 
 # Whitespace and NUL only: a punctuated word reaches FTS5 as a phrase; unicode61 splits on NUL.
@@ -554,13 +584,13 @@ def list_cached(
     converted_count = 0
     pdf_only_count = 0
 
-    for ns_entry in stems.iter_namespace_dirs(skip_internal=True):
+    for ns_entry in _iter_namespace_dirs(skip_internal=True):
         ns = ns_entry.name
         if namespace is not None and ns != namespace:
             continue
         ns_path = Path(ns_entry.path)
-        pdfs = {f.stem: f.size for f in stems.scan_artifacts(ns, ns_path, "pdfs", ".pdf")}
-        mds = {f.stem: f.size for f in stems.scan_artifacts(ns, ns_path, "markdown", ".md")}
+        pdfs = {f.stem: f.size for f in _scan_artifacts(ns, ns_path, "pdfs", ".pdf")}
+        mds = {f.stem: f.size for f in _scan_artifacts(ns, ns_path, "markdown", ".md")}
         for stem in sorted(pdfs.keys() | mds.keys()):
             has_pdf = stem in pdfs
             has_md = stem in mds
