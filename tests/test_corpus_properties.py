@@ -24,7 +24,7 @@ from hypothesis import assume, given, settings, strategies as st
 from academic_tools_mcp import corpus, routing
 from academic_tools_mcp.store import cache, stems
 from academic_tools_mcp.util import textnorm
-from tests.util.test_doinorm_properties import dois
+from tests.helpers.strategies import dois
 
 # ---------------------------------------------------------------------------
 # Identifier strategies, one per shape the router can assign a namespace to

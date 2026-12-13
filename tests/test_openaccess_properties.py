@@ -18,7 +18,7 @@ from hypothesis import given, settings, strategies as st
 from academic_tools_mcp import openaccess, routing
 from academic_tools_mcp.providers import openalex
 from tests.helpers.download_fakes import install_stream, mock_stream_response, passthrough_slot
-from tests.util.test_doinorm_properties import generic_dois
+from tests.helpers.strategies import generic_dois
 
 _SPELLINGS = ("{doi}", "  {doi}  ", "doi:{doi}", "DOI:{doi}", "https://doi.org/{doi}")
 

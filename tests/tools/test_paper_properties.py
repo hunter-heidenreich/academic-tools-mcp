@@ -28,10 +28,9 @@ from hypothesis import given, settings, strategies as st
 from academic_tools_mcp.providers import arxiv, biorxiv, openalex
 from academic_tools_mcp.tools import formatting, paper
 from academic_tools_mcp.util import doinorm
-from tests.helpers.strategies import json_values
+from tests.helpers.strategies import generic_dois, json_values
 from tests.providers.test_arxiv_properties import bare_arxiv_ids
 from tests.providers.test_biorxiv_properties import biorxiv_dois
-from tests.util.test_doinorm_properties import generic_dois
 
 # For the properties that drive several tool calls per example; the domain is
 # small enough that fewer examples still cover it.

@@ -180,9 +180,8 @@ def _isolate_cache_root(monkeypatch: pytest.MonkeyPatch, tmp_path: Any) -> None:
     A safety net, not a convenience: 12 of the test modules never patched
     ``cache.CACHE_ROOT`` themselves, so a single missed monkeypatch wrote
     into the operator's real ``.cache/`` (which reaches tens of GB on a
-    working install). Tests that need a different layout still override this
-    — a later ``monkeypatch.setattr`` in the test body wins, and the many
-    that set it to this same ``tmp_path`` are now simply redundant.
+    working install). Tests that need a different layout can still override
+    this via ``monkeypatch.setattr`` in the test body.
 
     ``corpus`` reads ``cache.CACHE_ROOT`` at call time rather than
     caching it, so patching the one attribute covers the search index too.
@@ -244,20 +243,19 @@ def _block_real_network(request: pytest.FixtureRequest, monkeypatch: pytest.Monk
         host = address[0]
         return host in ("127.0.0.1", "::1", "localhost", "")
 
-    def guarded_connect(self: Any, address: Any) -> Any:
+    def _assert_local(address: Any) -> None:
         if not _is_local(address):
             raise RuntimeError(
                 f"Blocked real network connection to {address!r} during tests. "
                 "Mock the provider's httpx client instead of reaching upstream."
             )
+
+    def guarded_connect(self: Any, address: Any) -> Any:
+        _assert_local(address)
         return real_connect(self, address)
 
     def guarded_create_connection(address: Any, *args: Any, **kwargs: Any) -> Any:
-        if not _is_local(address):
-            raise RuntimeError(
-                f"Blocked real network connection to {address!r} during tests. "
-                "Mock the provider's httpx client instead of reaching upstream."
-            )
+        _assert_local(address)
         return real_create(address, *args, **kwargs)
 
     monkeypatch.setattr(socket.socket, "connect", guarded_connect)

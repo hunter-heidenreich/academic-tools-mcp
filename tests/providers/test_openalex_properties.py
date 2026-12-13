@@ -22,8 +22,13 @@ from academic_tools_mcp.providers import openalex
 from academic_tools_mcp.store import cache
 from academic_tools_mcp.util import doinorm
 from tests.helpers.json_transport import BAD_JSON as _BAD_JSON, stub_json_responses
-from tests.helpers.strategies import PATH_HOSTILE_CHARS, RESOLVER_PREFIXES, bare_dois, json_values
-from tests.util.test_doinorm_properties import generic_dois
+from tests.helpers.strategies import (
+    PATH_HOSTILE_CHARS,
+    RESOLVER_PREFIXES,
+    bare_dois,
+    generic_dois,
+    json_values,
+)
 
 from .test_openalex import _work_response
 
