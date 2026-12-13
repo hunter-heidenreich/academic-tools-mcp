@@ -7,6 +7,7 @@ paper pages cache for 30 days (1 HTTP hit per volume for any number of searches)
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from typing import Any
 
 import httpx
@@ -17,17 +18,17 @@ from ..store import singleflight
 from ..util import useragent
 from . import fetch, proceedings
 from .pmlr_parse import (
-    BASE_URL as BASE_URL,
-    PAPER_URL as PAPER_URL,
+    BASE_URL,
+    PAPER_URL,
     VENUE_ALIASES,
     canonical_key as canonical_key,
-    default_pdf_url as default_pdf_url,
-    extract_pmlr_id as extract_pmlr_id,
+    default_pdf_url,
+    extract_pmlr_id,
     is_pmlr_id as is_pmlr_id,
     normalize_volume,
     parse_paper_page as parse_paper_page,
-    parse_volume_catalog as parse_volume_catalog,
-    parse_volume_papers as parse_volume_papers,
+    parse_volume_catalog,
+    parse_volume_papers,
 )
 
 NAMESPACE = "pmlr"
@@ -62,6 +63,34 @@ async def _throttled_get(url: str, **kwargs: Any) -> httpx.Response:
     return await _throttle.get(_get_client(), url, **kwargs)
 
 
+async def _cached_page(
+    url: str,
+    *,
+    entity: str,
+    canonical: str,
+    positive_ttl: float,
+    parse: Callable[[str], dict[str, Any] | None],
+    not_found_error: str,
+    sf_key: tuple[str, str],
+    url_guard: Callable[[], bool] | None = None,
+    force_refresh: bool = False,
+) -> dict[str, Any]:
+    return await fetch.cached_text_get(
+        single_flight=_single_flight,
+        namespace=NAMESPACE,
+        label=LABEL,
+        entity=entity,
+        canonical=canonical,
+        positive_ttl=positive_ttl,
+        url_guard=url_guard,
+        fetch_response=lambda: _throttled_get(url),
+        parse=parse,
+        not_found_error=not_found_error,
+        force_refresh=force_refresh,
+        sf_key=sf_key,
+    )
+
+
 async def get_paper(identifier: str, *, force_refresh: bool = False) -> dict[str, Any]:
     """Fetch and parse one PMLR paper page by ``pmlr:v<N>/<slug>`` or URL."""
     canonical = extract_pmlr_id(identifier)
@@ -69,15 +98,12 @@ async def get_paper(identifier: str, *, force_refresh: bool = False) -> dict[str
         return http.not_found(f"{LABEL}: invalid identifier: {identifier!r}")
 
     url = PAPER_URL.format(canonical)
-    return await fetch.cached_text_get(
-        single_flight=_single_flight,
-        namespace=NAMESPACE,
-        label=LABEL,
+    return await _cached_page(
+        url,
         entity="papers",
         canonical=canonical,
         positive_ttl=_PAPER_TTL_SECONDS,
         url_guard=lambda: http.addresses_a_record(url),
-        fetch_response=lambda: _throttled_get(url),
         parse=lambda text: parse_paper_page(text, canonical),
         not_found_error=f"{LABEL}: paper not found: {canonical}",
         force_refresh=force_refresh,
@@ -87,14 +113,11 @@ async def get_paper(identifier: str, *, force_refresh: bool = False) -> dict[str
 
 async def list_volumes(*, force_refresh: bool = False) -> dict[str, Any]:
     """Fetch and cache the PMLR volume catalog from ``proceedings.mlr.press/``."""
-    return await fetch.cached_text_get(
-        single_flight=_single_flight,
-        namespace=NAMESPACE,
-        label=LABEL,
+    return await _cached_page(
+        f"{BASE_URL}/",
         entity="catalog",
         canonical="volumes",
         positive_ttl=_CATALOG_TTL_SECONDS,
-        fetch_response=lambda: _throttled_get(f"{BASE_URL}/"),
         parse=lambda text: {"volumes": vols} if (vols := parse_volume_catalog(text)) else None,
         not_found_error=f"{LABEL}: volume catalog not found",
         force_refresh=force_refresh,
@@ -104,15 +127,11 @@ async def list_volumes(*, force_refresh: bool = False) -> dict[str, Any]:
 
 async def _get_volume_papers(volume: str, *, force_refresh: bool = False) -> dict[str, Any]:
     """Fetch and cache all paper entries for a single PMLR volume (e.g. ``'v235'``)."""
-    url = f"{BASE_URL}/{volume}/"
-    return await fetch.cached_text_get(
-        single_flight=_single_flight,
-        namespace=NAMESPACE,
-        label=LABEL,
+    return await _cached_page(
+        f"{BASE_URL}/{volume}/",
         entity="volumes",
         canonical=volume,
         positive_ttl=_VOLUME_TTL_SECONDS,
-        fetch_response=lambda: _throttled_get(url),
         parse=lambda text: (
             {"volume": volume, "papers": items} if (items := parse_volume_papers(text)) else None
         ),

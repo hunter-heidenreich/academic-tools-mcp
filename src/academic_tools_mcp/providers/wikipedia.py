@@ -201,14 +201,6 @@ async def search(query: str, limit: int = 5) -> dict[str, Any]:
 # ---------------------------------------------------------------------------
 
 
-def _revision_of(data: Any) -> int | None:
-    """A summary's ``revision`` as a number, or ``None``.
-
-    The REST summary sends it as a string (``"1366944922"``), beside an integer ``pageid``.
-    """
-    return coerce_int(data.get("revision")) if isinstance(data, dict) else None
-
-
 def _permalink(canonical: str, revision: int | None) -> str:
     """The ``oldid`` URL naming the revision read, or ``""`` when either half is missing."""
     if not canonical or revision is None:
@@ -225,7 +217,7 @@ def _summary_of(data: Any) -> dict[str, Any] | None:
     if stripped_str(title) is None or stripped_str(page_type) is None:
         return None
     canonical = as_str(as_dict(data.get("titles")).get("canonical"))
-    revision = _revision_of(data)
+    revision = coerce_int(data.get("revision"))
     return {
         "title": title,
         "canonical_title": canonical,

@@ -46,8 +46,30 @@ def page_range(metas: dict[str, list[str]]) -> str | None:
 
 def parse_host_url(text: str, hosts: frozenset[str]) -> SplitResult | None:
     """Parse ``text`` (adding ``https://`` if scheme-less) if its host is in ``hosts``."""
+    if "." not in text:
+        return None
     parts = urlsplit(text if "://" in text else f"https://{text}")
     return parts if (parts.hostname or "").lower() in hosts else None
+
+
+def extract_prefixed_or_url_id(
+    identifier: str,
+    *,
+    prefix_re: re.Pattern[str],
+    hosts: frozenset[str],
+    path_re: re.Pattern[str],
+    format_match: Callable[[re.Match[str]], str],
+) -> str | None:
+    """Extract a canonical ID from either a prefixed form or a known-host URL path."""
+    text = identifier.strip()
+    if not text:
+        return None
+    if match := prefix_re.match(text):
+        return format_match(match)
+    parts = parse_host_url(text, hosts)
+    if parts is not None and (match := path_re.match(parts.path)):
+        return format_match(match)
+    return None
 
 
 def extract_stripped(pattern: re.Pattern[str], page_html: str) -> str | None:

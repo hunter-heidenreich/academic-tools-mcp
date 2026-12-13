@@ -272,7 +272,8 @@ def work_pmcid(work: dict[str, Any]) -> str | None:
 
 def _extract_batch_pmcid(work: dict[str, Any]) -> str | None:
     """The canonical bare PMCID from an OpenAlex work's ``ids.pmcid``, or None."""
-    return _extract_id(as_dict(work.get("ids")).get("pmcid"), canonical_pmcid, _PMCID_RE)
+    pmcid = work_pmcid(work)
+    return pmcid.lower() if pmcid is not None else None
 
 
 def reconstruct_abstract(inverted_index: Any) -> str:
