@@ -10,6 +10,10 @@ from __future__ import annotations
 import re
 import shutil
 import subprocess
+import sys
+import threading
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
@@ -26,6 +30,20 @@ _TRAILING_PUNCT = ".,;:!?)>]}'\"`"
 
 _CITATION_HOSTS = frozenset({"doi.org", "dx.doi.org", "www.doi.org"})
 _ARXIV_HOSTS = frozenset({"arxiv.org", "www.arxiv.org", "export.arxiv.org"})
+
+_PYMUPDF_LOCK = threading.Lock()
+
+
+def _silence_pymupdf_stdout(pymupdf_mod: Any) -> None:
+    """Keep MuPDF diagnostics off stdout (the MCP JSON-RPC wire)."""
+    tools = getattr(pymupdf_mod, "TOOLS", None)
+    if tools is not None:
+        tools.mupdf_display_errors(False)
+        tools.mupdf_display_warnings(False)
+    if hasattr(pymupdf_mod, "set_messages"):
+        pymupdf_mod.set_messages(stream=sys.stderr)
+    if hasattr(pymupdf_mod, "set_log"):
+        pymupdf_mod.set_log(stream=sys.stderr)
 
 
 def _missing_pymupdf_error() -> dict[str, Any]:
@@ -45,17 +63,30 @@ def _is_citation_url(url: str) -> bool:
     return host in _ARXIV_HOSTS and parts.path.startswith(("/abs/", "/pdf/"))
 
 
-def _open_pdf(pdf_path: Path) -> tuple[Any, dict[str, Any] | None]:
-    """Import ``pymupdf`` and open ``pdf_path``, returning ``(doc, None)`` or ``(None, err)``."""
+@contextmanager
+def _open_pdf_locked(pdf_path: Path) -> Iterator[tuple[Any, dict[str, Any] | None]]:
+    """Open ``pdf_path`` under ``_PYMUPDF_LOCK`` with MuPDF stdout silenced."""
     try:
         import pymupdf
     except ImportError:
-        return None, _missing_pymupdf_error()
+        yield None, _missing_pymupdf_error()
+        return
 
-    try:
-        return pymupdf.open(pdf_path), None
-    except Exception as exc:  # noqa: BLE001 — pymupdf raises custom RuntimeError/FileDataError
-        return None, {"error": f"Could not open PDF: {exc}", "retryable": False}
+    with _PYMUPDF_LOCK:
+        _silence_pymupdf_stdout(pymupdf)
+        tools = getattr(pymupdf, "TOOLS", None)
+        try:
+            try:
+                doc = pymupdf.open(pdf_path)
+            except Exception as exc:  # noqa: BLE001 — pymupdf raises custom RuntimeError/FileDataError
+                yield None, {"error": f"Could not open PDF: {exc}", "retryable": False}
+                return
+
+            with doc:
+                yield doc, None
+        finally:
+            if tools is not None and hasattr(tools, "reset_mupdf_warnings"):
+                tools.reset_mupdf_warnings()
 
 
 def _page_text_response(
@@ -86,10 +117,6 @@ def extract_pdf_links(
     include_page1_text_urls: bool = True,
 ) -> dict[str, Any]:
     """Extract deduplicated HTTP(S) ``/URI`` link annotations (plus optional page-1 text URLs)."""
-    doc, err = _open_pdf(pdf_path)
-    if err is not None:
-        return err
-
     links: list[dict[str, Any]] = []
     seen_urls: set[str] = set()
     filtered_citation_count = 0
@@ -104,7 +131,10 @@ def extract_pdf_links(
             return
         links.append({"url": url, "page": page, "source": source, "anchor": anchor})
 
-    with doc:
+    with _open_pdf_locked(pdf_path) as (doc, err):
+        if err is not None:
+            return err
+
         page_count = len(doc)
         for page_index in range(page_count):
             page = doc[page_index]
@@ -186,32 +216,31 @@ def extract_pdf_pages_text(
             "retryable": False,
         }
 
-    doc, err = _open_pdf(pdf_path)
-    if err is not None:
-        if "not installed" in err.get("error", ""):
-            return _pdftotext_pages(pdf_path, start_page, target_end, max_chars)
-        return err
+    with _open_pdf_locked(pdf_path) as (doc, err):
+        if err is not None:
+            if "not installed" not in err.get("error", ""):
+                return err
+        else:
+            page_count = len(doc)
+            if start_page > page_count:
+                return {
+                    "error": f"start_page ({start_page}) exceeds PDF page count ({page_count}).",
+                    "retryable": False,
+                }
+            actual_end = min(target_end, page_count)
+            chunks = [
+                f"--- Page {p} ---\n{doc[p - 1].get_text('text', sort=True).strip()}"
+                for p in range(start_page, actual_end + 1)
+            ]
+            return _page_text_response(
+                "\n\n".join(chunks),
+                page_count=page_count,
+                start_page=start_page,
+                end_page=actual_end,
+                max_chars=max_chars,
+            )
 
-    with doc:
-        page_count = len(doc)
-        if start_page > page_count:
-            return {
-                "error": f"start_page ({start_page}) exceeds PDF page count ({page_count}).",
-                "retryable": False,
-            }
-        actual_end = min(target_end, page_count)
-        chunks = [
-            f"--- Page {p} ---\n{doc[p - 1].get_text('text', sort=True).strip()}"
-            for p in range(start_page, actual_end + 1)
-        ]
-
-    return _page_text_response(
-        "\n\n".join(chunks),
-        page_count=page_count,
-        start_page=start_page,
-        end_page=actual_end,
-        max_chars=max_chars,
-    )
+    return _pdftotext_pages(pdf_path, start_page, target_end, max_chars)
 
 
 def render_pdf_page(
@@ -229,11 +258,10 @@ def render_pdf_page(
             "retryable": False,
         }
 
-    doc, err = _open_pdf(pdf_path)
-    if err is not None:
-        return err
+    with _open_pdf_locked(pdf_path) as (doc, err):
+        if err is not None:
+            return err
 
-    with doc:
         page_count = len(doc)
         if page > page_count:
             return {

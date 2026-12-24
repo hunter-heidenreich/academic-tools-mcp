@@ -66,3 +66,10 @@ of your own and the reader cannot see the sections.
 **`blocks.py` is where both renderers escape and build tables, and its escaping
 tracks `sections._HEADING_RE`.** Widen it and `#`-leading prose reaches the agent
 backslashed; narrow it and a listing's comment line opens a section.
+
+## Local PDF inspection
+
+**All PyMuPDF calls in `pdf_inspect.py` run through `_open_pdf_locked`**, which
+holds `_PYMUPDF_LOCK`, silences/redirects MuPDF errors and warnings away from
+`sys.stdout` (the MCP JSON-RPC wire), and drains `TOOLS.reset_mupdf_warnings()` on
+exit. Never call `pymupdf.open` directly from concurrent `asyncio.to_thread` paths.

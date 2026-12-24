@@ -6,6 +6,9 @@ tool-group configuration, and FastMCP protocol round-trip checks.
 """
 
 import json
+import os
+import subprocess
+import sys
 
 import pytest
 from fastmcp import Client
@@ -13,6 +16,7 @@ from fastmcp.exceptions import ToolError
 
 from academic_tools_mcp import server
 from academic_tools_mcp.providers import arxiv
+from tests.conftest import _EMPTY_ENV_FILE
 from tests.helpers.provider_fakes import make_arxiv_paper, stub_async
 
 # ---------------------------------------------------------------------------
@@ -169,3 +173,98 @@ class TestMcpProtocolRoundTrip:
         data = json.loads(contents[0].text)
         assert data["total_papers"] == 0
         assert data["papers"] == []
+
+    def test_stdio_transport_stays_valid_json_on_mupdf_font_error(self, tmp_path) -> None:
+        pytest.importorskip("pymupdf")
+        broken_font_pdf = (
+            b"%PDF-1.4\n"
+            b"1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\n"
+            b"2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 >> endobj\n"
+            b"3 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 4 0 R >> >> /Contents 6 0 R >> endobj\n"
+            b"4 0 obj << /Type /Font /Subtype /TrueType /BaseFont /BrokenFont /FontDescriptor 5 0 R >> endobj\n"
+            b"5 0 obj << /Type /FontDescriptor /FontName /BrokenFont /Flags 32 /FontBBox [0 0 1000 1000] /ItalicAngle 0 /Ascent 800 /Descent -200 /CapHeight 700 /StemV 80 /FontFile2 7 0 R >> endobj\n"
+            b"6 0 obj << /Length 48 >> stream\nBT /F1 12 Tf 72 720 Td (Hello broken font) Tj ET\nendstream endobj\n"
+            b"7 0 obj << /Length 16 >> stream\nNOT_A_VALID_FONT\nendstream endobj\n"
+            b"trailer << /Root 1 0 R >>\n%%EOF\n"
+        )
+        pdf_path = tmp_path / "arxiv" / "pdfs" / "2408.15646.pdf"
+        pdf_path.parent.mkdir(parents=True, exist_ok=True)
+        pdf_path.write_bytes(broken_font_pdf)
+
+        child_env = {
+            k: v for k, v in os.environ.items() if k not in {"PYMUPDF_MESSAGE", "PYMUPDF_LOG"}
+        }
+        child_env.update(
+            {
+                "ACADEMIC_TOOLS_ENV_FILE": _EMPTY_ENV_FILE,
+                "CACHE_DIR": str(tmp_path),
+                "FASTMCP_SHOW_SERVER_BANNER": "false",
+            }
+        )
+
+        proc = subprocess.Popen(
+            [sys.executable, "-m", "academic_tools_mcp.server"],
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            env=child_env,
+        )
+        assert proc.stdin is not None and proc.stdout is not None
+        try:
+
+            def _send(msg: dict) -> None:
+                proc.stdin.write(json.dumps(msg) + "\n")
+                proc.stdin.flush()
+
+            _send(
+                {
+                    "jsonrpc": "2.0",
+                    "id": 1,
+                    "method": "initialize",
+                    "params": {
+                        "protocolVersion": "2024-11-05",
+                        "capabilities": {},
+                        "clientInfo": {"name": "test", "version": "0.1"},
+                    },
+                }
+            )
+            init_line = proc.stdout.readline()
+            assert json.loads(init_line)["id"] == 1
+
+            _send({"jsonrpc": "2.0", "method": "notifications/initialized"})
+            for req_id in (2, 3):
+                _send(
+                    {
+                        "jsonrpc": "2.0",
+                        "id": req_id,
+                        "method": "tools/call",
+                        "params": {
+                            "name": "get_paper_page_text",
+                            "arguments": {
+                                "identifier": "2408.15646",
+                                "start_page": 1,
+                                "end_page": 1,
+                            },
+                        },
+                    }
+                )
+
+            responses: dict[int, dict] = {}
+            while len(responses) < 2:
+                raw_line = proc.stdout.readline()
+                assert raw_line, (
+                    f"server exited early; stderr={proc.stderr.read() if proc.stderr else ''}"
+                )
+                assert "MuPDF error" not in raw_line, raw_line
+                msg = json.loads(raw_line)
+                if msg.get("id") in {2, 3}:
+                    responses[msg["id"]] = msg
+
+            for req_id in (2, 3):
+                text = responses[req_id]["result"]["content"][0]["text"]
+                assert "Hello broken font" in text
+        finally:
+            if proc.stdin and not proc.stdin.closed:
+                proc.stdin.close()
+            proc.wait(timeout=10)
