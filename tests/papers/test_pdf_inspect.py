@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import concurrent.futures
+import subprocess
+import sys
 from pathlib import Path
 
 import pymupdf
@@ -11,6 +14,21 @@ from fastmcp.utilities.types import Image
 from academic_tools_mcp import routing
 from academic_tools_mcp.papers import pdf_inspect
 from academic_tools_mcp.tools import pipeline
+
+# Minimal PDF with a corrupt TrueType /FontFile2 stream that triggers a real
+# `MuPDF error: library error: FT_New_Memory_Face(BrokenFont): unknown file format`
+# diagnostic on unsilenced PyMuPDF while still extracting text cleanly.
+_BROKEN_FONT_PDF = (
+    b"%PDF-1.4\n"
+    b"1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\n"
+    b"2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 >> endobj\n"
+    b"3 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 4 0 R >> >> /Contents 6 0 R >> endobj\n"
+    b"4 0 obj << /Type /Font /Subtype /TrueType /BaseFont /BrokenFont /FontDescriptor 5 0 R >> endobj\n"
+    b"5 0 obj << /Type /FontDescriptor /FontName /BrokenFont /Flags 32 /FontBBox [0 0 1000 1000] /ItalicAngle 0 /Ascent 800 /Descent -200 /CapHeight 700 /StemV 80 /FontFile2 7 0 R >> endobj\n"
+    b"6 0 obj << /Length 48 >> stream\nBT /F1 12 Tf 72 720 Td (Hello broken font) Tj ET\nendstream endobj\n"
+    b"7 0 obj << /Length 16 >> stream\nNOT_A_VALID_FONT\nendstream endobj\n"
+    b"trailer << /Root 1 0 R >>\n%%EOF\n"
+)
 
 
 def _build_sample_pdf(path: Path) -> Path:
@@ -194,3 +212,62 @@ class TestFallbacksAndErrors:
         monkeypatch.setattr(pdf_inspect.shutil, "which", lambda _cmd: None)
         text_err = pdf_inspect.extract_pdf_pages_text(pdf, start_page=1)
         assert "pymupdf" in text_err["error"].lower()
+
+
+class TestStdoutIsolationAndConcurrency:
+    def test_mupdf_font_error_does_not_leak_to_stdout_in_fresh_process(self, tmp_path):
+        pdf = tmp_path / "broken_font.pdf"
+        pdf.write_bytes(_BROKEN_FONT_PDF)
+
+        script = (
+            "from pathlib import Path\n"
+            "from academic_tools_mcp.papers import pdf_inspect\n"
+            f"p = Path({str(pdf)!r})\n"
+            "res = pdf_inspect.extract_pdf_pages_text(p, start_page=1, end_page=1)\n"
+            "assert 'Hello broken font' in res['text'], res\n"
+            "links = pdf_inspect.extract_pdf_links(p)\n"
+            "assert 'error' not in links, links\n"
+            "rendered = pdf_inspect.render_pdf_page(p, page=1, dpi=72)\n"
+            "assert isinstance(rendered, tuple), rendered\n"
+        )
+        proc = subprocess.run(
+            [sys.executable, "-c", script],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert proc.returncode == 0, proc.stderr
+        assert proc.stdout == ""
+
+    def test_resilences_even_if_pymupdf_display_errors_reenabled(self, tmp_path, capsys):
+        pdf = tmp_path / "broken_font.pdf"
+        pdf.write_bytes(_BROKEN_FONT_PDF)
+
+        pymupdf.TOOLS.mupdf_display_errors(True)
+        pymupdf.set_messages(stream=sys.stdout)
+
+        result = pdf_inspect.extract_pdf_pages_text(pdf, start_page=1, end_page=1)
+        assert "Hello broken font" in result["text"]
+        assert capsys.readouterr().out == ""
+        assert pymupdf.TOOLS.mupdf_warnings(reset=False) == ""
+
+    def test_concurrent_pdf_inspect_calls_emit_nothing_to_stdout(self, tmp_path, capsys):
+        pdf = tmp_path / "broken_font.pdf"
+        pdf.write_bytes(_BROKEN_FONT_PDF)
+
+        def _run(idx: int):
+            if idx % 3 == 0:
+                return pdf_inspect.extract_pdf_pages_text(pdf, start_page=1, end_page=1)
+            if idx % 3 == 1:
+                return pdf_inspect.extract_pdf_links(pdf)
+            return pdf_inspect.render_pdf_page(pdf, page=1, dpi=72)
+
+        with concurrent.futures.ThreadPoolExecutor(max_workers=6) as pool:
+            results = list(pool.map(_run, range(12)))
+
+        for res in results:
+            if isinstance(res, dict):
+                assert "error" not in res, res
+            else:
+                assert isinstance(res, tuple) and res[0].startswith(b"\x89PNG\r\n\x1a\n")
+        assert capsys.readouterr().out == ""

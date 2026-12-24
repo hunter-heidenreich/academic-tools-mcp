@@ -15,6 +15,10 @@ grouped by milestone rather than per commit.
 
 ## [Unreleased]
 
+### Fixed
+
+- **PyMuPDF stdout leak breaking MCP stdio transport.** Silenced PyMuPDF error/warning display and redirected its message/log streams to `stderr` in `papers/pdf_inspect.py`, `fast_extract.py`, and `server.py` (preventing `MuPDF error:` lines on malformed PDF fonts from corrupting MCP JSON-RPC stdout or `fast_extract` markdown), serialized concurrent `pdf_inspect` calls behind `_PYMUPDF_LOCK`, and drained `TOOLS.reset_mupdf_warnings()` after each call ([#304]).
+
 ## [2026.12.12.post1] — 2026-12-12
 
 ### Added
@@ -2729,4 +2733,5 @@ say which.
 [#278]: https://github.com/hunter-heidenreich/academic-tools-mcp/pull/278
 [#279]: https://github.com/hunter-heidenreich/academic-tools-mcp/pull/279
 [#280]: https://github.com/hunter-heidenreich/academic-tools-mcp/pull/280
+[#304]: https://github.com/hunter-heidenreich/academic-tools-mcp/pull/304
 [#71]: https://github.com/hunter-heidenreich/academic-tools-mcp/issues/71

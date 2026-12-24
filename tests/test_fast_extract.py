@@ -137,3 +137,28 @@ class TestExtraction:
         assert proc.returncode == 0
         assert "Schrödinger" in proc.stdout
         assert "café" in proc.stdout
+
+    def test_mupdf_font_error_does_not_pollute_stdout(self, tmp_path):
+        broken_font_pdf = (
+            b"%PDF-1.4\n"
+            b"1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\n"
+            b"2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 >> endobj\n"
+            b"3 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 4 0 R >> >> /Contents 6 0 R >> endobj\n"
+            b"4 0 obj << /Type /Font /Subtype /TrueType /BaseFont /BrokenFont /FontDescriptor 5 0 R >> endobj\n"
+            b"5 0 obj << /Type /FontDescriptor /FontName /BrokenFont /Flags 32 /FontBBox [0 0 1000 1000] /ItalicAngle 0 /Ascent 800 /Descent -200 /CapHeight 700 /StemV 80 /FontFile2 7 0 R >> endobj\n"
+            b"6 0 obj << /Length 48 >> stream\nBT /F1 12 Tf 72 720 Td (Hello broken font) Tj ET\nendstream endobj\n"
+            b"7 0 obj << /Length 16 >> stream\nNOT_A_VALID_FONT\nendstream endobj\n"
+            b"trailer << /Root 1 0 R >>\n%%EOF\n"
+        )
+        pdf = tmp_path / "broken_font.pdf"
+        pdf.write_bytes(broken_font_pdf)
+
+        proc = subprocess.run(
+            [sys.executable, "-m", "academic_tools_mcp.fast_extract", str(pdf)],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert proc.returncode == 0
+        assert "Hello broken font" in proc.stdout
+        assert "MuPDF error" not in proc.stdout

@@ -1,6 +1,11 @@
 """Thin MCP server entry point; importing ``tools/*`` registers all ``@mcp.tool`` handlers."""
 
+import os
 from typing import Any
+
+# PyMuPDF defaults message/log output to stdout, which would corrupt MCP JSON-RPC.
+os.environ.setdefault("PYMUPDF_MESSAGE", "fd:2")
+os.environ.setdefault("PYMUPDF_LOG", "fd:2")
 
 from .app import READ_ONLY_LOCAL_ANNOTATIONS, mcp
 from .net import stats

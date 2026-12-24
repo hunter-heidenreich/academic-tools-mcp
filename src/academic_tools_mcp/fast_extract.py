@@ -25,6 +25,17 @@ def main(argv: list[str]) -> int:
         )
         return 1
 
+    # PyMuPDF defaults its message/log streams to stdout and enables error display,
+    # which would otherwise be captured as part of the extracted document text.
+    tools = getattr(pymupdf, "TOOLS", None)
+    if tools is not None:
+        tools.mupdf_display_errors(False)
+        tools.mupdf_display_warnings(False)
+    if hasattr(pymupdf, "set_messages"):
+        pymupdf.set_messages(stream=sys.stderr)
+    if hasattr(pymupdf, "set_log"):
+        pymupdf.set_log(stream=sys.stderr)
+
     try:
         with pymupdf.open(pdf_path) as doc:
             text = "\n\n".join(page.get_text() for page in doc)
