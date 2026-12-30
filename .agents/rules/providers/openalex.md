@@ -1,4 +1,6 @@
 ---
+trigger: model_decision
+description: OpenAlex provider and parser contracts.
 paths:
   - "src/academic_tools_mcp/providers/openalex.py"
   - "src/academic_tools_mcp/providers/openalex_parse.py"

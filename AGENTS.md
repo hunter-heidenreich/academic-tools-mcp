@@ -1,4 +1,4 @@
-# CLAUDE.md
+# AGENTS.md
 
 ## What This Is
 
@@ -31,9 +31,10 @@ version `2026.5.29`), and tag the commit `vYYYY.MM.DD`.
 
 ## Where the detail lives
 
-**Design detail lives in `.claude/rules/`, each file auto-loading from its own
-`paths:` frontmatter when you read a matching file.** You never need to go looking
-for one: open the code and its rules arrive with it.
+**Design detail lives in `.agents/rules/`, each file carrying `paths:` frontmatter.** Open the matching rule when editing its module or subsystem.
+
+Hooks: `.agents/hooks.json` (`ruff-format` post-tool formatter in `.agents/hooks/adapters/agy.py`).
+Skills: `.agents/skills/`.
 
 **Where a new file goes, and what to call it, is machine-checked.**
 `tests/test_layering.py` owns the layer order in its `_LAYERS` table and asserts it

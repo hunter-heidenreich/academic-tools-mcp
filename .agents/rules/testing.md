@@ -1,4 +1,6 @@
 ---
+trigger: model_decision
+description: Testing conventions (pytest, hypothesis, ZOMBIES) for tests/.
 paths:
   - "tests/**/*.py"
 ---

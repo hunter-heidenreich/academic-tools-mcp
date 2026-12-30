@@ -1,4 +1,4 @@
-"""The `.claude/rules/` layer's structure, machine-checked.
+"""The `.agents/rules/` layer's structure, machine-checked.
 
 Those files load only when their own ``paths:`` glob matches something a
 session reads. That makes every structural defect silent: a glob orphaned by a
@@ -21,7 +21,7 @@ import yaml
 import academic_tools_mcp
 
 _ROOT = pathlib.Path(__file__).resolve().parents[1]
-_RULES_DIR = _ROOT / ".claude" / "rules"
+_RULES_DIR = _ROOT / ".agents" / "rules"
 _SRC = pathlib.Path(academic_tools_mcp.__file__).parent
 
 _RULES = sorted(p.relative_to(_RULES_DIR).as_posix() for p in _RULES_DIR.rglob("*.md"))
@@ -82,7 +82,7 @@ def test_discovery_found_the_rules_layer():
     # __file__, which is the one thing `python-design.md` forbids the package
     # from doing. Pinning a file that only exists at the root is the guard.
     assert (_ROOT / "pyproject.toml").exists(), f"{_ROOT} is not the repo root"
-    assert (_ROOT / "CLAUDE.md").exists(), f"{_ROOT} is not the repo root"
+    assert (_ROOT / "AGENTS.md").exists(), f"{_ROOT} is not the repo root"
     assert len(_RULES) > 15
     assert {"docs.md", _BLANKET, "providers/common.md"} <= set(_RULES)
     assert _PATTERNS
@@ -151,7 +151,7 @@ def test_the_ungoverned_allowlist_has_not_gone_stale():
 def test_no_rules_file_cites_another(name):
     """A pointer between rules files is only followable when both happen to load.
 
-    Matched on basenames, not on the `.claude/rules` path: the charter and the
+    Matched on basenames, not on the `.agents/rules` path: the charter and the
     blanket file both name the *directory* legitimately, and neither can state
     the prohibition without naming the thing prohibited.
     """
@@ -172,8 +172,10 @@ def test_no_source_or_test_file_cites_the_rules_layer():
     `src/` only. Every prior violation was in `tests/`.
     """
     offenders = sorted(
-        p.relative_to(_ROOT).as_posix()
+        rel
         for p in [*_SRC.rglob("*.py"), *(_ROOT / "tests").rglob("*.py")]
-        if ".claude" in p.read_text() and p.relative_to(_ROOT).as_posix() not in _MAY_NAME_THE_LAYER
+        for rel in (p.relative_to(_ROOT).as_posix(),)
+        for text in (p.read_text(),)
+        if (".agents" in text or ".claude" in text) and rel not in _MAY_NAME_THE_LAYER
     )
     assert not offenders, f"these cite the rules layer: {offenders}"

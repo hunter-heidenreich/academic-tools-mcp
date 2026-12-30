@@ -1,4 +1,6 @@
 ---
+trigger: model_decision
+description: Shared utility module contracts.
 paths:
   - "src/academic_tools_mcp/util/*.py"
 ---

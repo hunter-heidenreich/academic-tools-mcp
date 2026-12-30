@@ -1,4 +1,6 @@
 ---
+trigger: model_decision
+description: bioRxiv provider contracts.
 paths:
   - "src/academic_tools_mcp/providers/biorxiv.py"
 ---

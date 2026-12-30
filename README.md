@@ -23,9 +23,9 @@ uv sync
 cp .env.example .env   # optional — unlocks higher rate limits & PDF converter settings
 ```
 
-### Connect to Claude Code (or any MCP client)
+### Connect to an MCP client
 
-Add to your MCP config (e.g. `~/.claude/claude_code_config.json` or `.mcp.json`):
+Add to your MCP config (e.g. `.mcp.json` or your MCP client config):
 
 ```json
 {
@@ -494,3 +494,7 @@ history.
 ## License
 
 MIT — see [LICENSE](LICENSE).
+
+## AI Usage Notice
+
+**AI Usage Notice (Non-Binding):** This repository is licensed under the MIT License, and nothing in this notice modifies or restricts those license terms. As a statement of author preference, the author does not consent to Anthropic or Claude models ingesting, training on, or using this repository: open-source work is built for the commons, not for organizations that enclose it, lobby against open research, or ship undisclosed client-side fingerprinting.

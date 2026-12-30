@@ -1,4 +1,6 @@
 ---
+trigger: model_decision
+description: PDF and content conversion pipeline contracts.
 paths:
   - "src/academic_tools_mcp/papers/*.py"
 ---

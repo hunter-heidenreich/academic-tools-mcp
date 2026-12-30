@@ -1,4 +1,6 @@
 ---
+trigger: model_decision
+description: Cache layer and cached-getter protocol contracts.
 paths:
   - "src/academic_tools_mcp/store/*.py"
 ---

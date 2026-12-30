@@ -1,4 +1,6 @@
 ---
+trigger: model_decision
+description: OpenReview provider and parser contracts.
 paths:
   - "src/academic_tools_mcp/providers/openreview.py"
   - "src/academic_tools_mcp/providers/openreview_parse.py"

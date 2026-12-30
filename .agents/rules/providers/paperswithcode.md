@@ -1,4 +1,6 @@
 ---
+trigger: model_decision
+description: Papers with Code provider contracts.
 paths:
   - "src/academic_tools_mcp/providers/paperswithcode.py"
 ---
