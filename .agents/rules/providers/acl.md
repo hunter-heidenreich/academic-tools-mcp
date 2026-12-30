@@ -1,4 +1,6 @@
 ---
+trigger: model_decision
+description: ACL Anthology provider contracts.
 paths:
   - "src/academic_tools_mcp/providers/acl.py"
 ---

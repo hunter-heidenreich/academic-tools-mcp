@@ -1,12 +1,14 @@
 ---
+trigger: model_decision
+description: Conventions for writing and maintaining .agents/rules/ and AGENTS.md.
 paths:
-  - ".claude/rules/**/*.md"
-  - "CLAUDE.md"
+  - ".agents/rules/**/*.md"
+  - "AGENTS.md"
 ---
 
 # Writing the docs
 
-**The source comment is the home.** A `.claude/rules/` file states only what cannot
+**The source comment is the home.** A `.agents/rules/` file states only what cannot
 sit next to a line of code, in practice four kinds of content:
 
 1. **Rejected alternatives** — the refactor that looks right and isn't.
@@ -32,7 +34,7 @@ the change is user-facing.
   breaks if you violate it. `CHANGELOG.md` and `git log -S` are the homes for "why
   it changed".
 - **Don't cite a rules file from source, tests, or another rules file.** A
-  `.claude/rules/…` pointer is only followable when that file happens to be
+  `.agents/rules/…` pointer is only followable when that file happens to be
   loaded, and it breaks whenever the layer is reorganised. Name the invariant
   precisely enough to grep for, or restate the one sentence that matters. **One
   exception**: where a *test* is the authority for a rule rather than evidence for

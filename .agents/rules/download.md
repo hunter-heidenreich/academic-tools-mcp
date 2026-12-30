@@ -1,4 +1,6 @@
 ---
+trigger: model_decision
+description: PDF download and cached-download protocol contracts.
 paths:
   - "src/academic_tools_mcp/download/*.py"
   - "src/academic_tools_mcp/openaccess.py"

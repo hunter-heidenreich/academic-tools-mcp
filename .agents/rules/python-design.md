@@ -1,4 +1,6 @@
 ---
+trigger: model_decision
+description: Cross-cutting Python design contracts across academic_tools_mcp.
 paths:
   - "src/academic_tools_mcp/**/*.py"
 ---

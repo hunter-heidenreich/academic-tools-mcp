@@ -1,0 +1,16 @@
+{
+  "ruff-format": {
+    "PostToolUse": [
+      {
+        "matcher": "write_file|edit_file",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 ./hooks/adapters/agy.py post-tool",
+            "timeout": 15
+          }
+        ]
+      }
+    ]
+  }
+}

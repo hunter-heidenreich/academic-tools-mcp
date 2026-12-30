@@ -1,4 +1,6 @@
 ---
+trigger: model_decision
+description: Shared contract for all academic API providers.
 paths:
   - "src/academic_tools_mcp/providers/*.py"
 ---

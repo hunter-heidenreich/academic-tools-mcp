@@ -1,4 +1,6 @@
 ---
+trigger: model_decision
+description: Paper identity routing and manual import contracts.
 paths:
   - "src/academic_tools_mcp/routing.py"
   - "src/academic_tools_mcp/imports.py"

@@ -1,4 +1,6 @@
 ---
+trigger: model_decision
+description: PMLR provider and parser contracts.
 paths:
   - "src/academic_tools_mcp/providers/pmlr.py"
   - "src/academic_tools_mcp/providers/pmlr_parse.py"

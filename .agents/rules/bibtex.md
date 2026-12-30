@@ -1,4 +1,6 @@
 ---
+trigger: model_decision
+description: Design contracts for BibTeX generation in bibtex.py.
 paths:
   - "src/academic_tools_mcp/bibtex.py"
 ---

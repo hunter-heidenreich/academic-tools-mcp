@@ -1,4 +1,6 @@
 ---
+trigger: model_decision
+description: HTTP client, retry, throttling, and stats contracts.
 paths:
   - "src/academic_tools_mcp/net/*.py"
 ---

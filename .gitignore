@@ -18,12 +18,8 @@ wheels/
 htmlcov/
 coverage.xml
 
-# Claude Code (personal config local; project-shared rules + hooks tracked)
-.claude/*
-!.claude/rules/
-!.claude/settings.json
-!.claude/hooks/
-!.claude/skills/add-provider/
+# Local-only Claude config (shared agent config lives under .agents/)
+.claude/
 
 # Secrets
 .env

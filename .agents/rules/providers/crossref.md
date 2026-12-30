@@ -1,4 +1,6 @@
 ---
+trigger: model_decision
+description: Crossref provider and parser contracts.
 paths:
   - "src/academic_tools_mcp/providers/crossref.py"
   - "src/academic_tools_mcp/providers/crossref_parse.py"

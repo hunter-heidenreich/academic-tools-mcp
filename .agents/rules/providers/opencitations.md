@@ -1,4 +1,6 @@
 ---
+trigger: model_decision
+description: OpenCitations provider contracts.
 paths:
   - "src/academic_tools_mcp/providers/opencitations.py"
 ---

@@ -1,4 +1,6 @@
 ---
+trigger: model_decision
+description: Design contracts for BM25 corpus search over converted markdown.
 paths:
   - "src/academic_tools_mcp/corpus.py"
 ---

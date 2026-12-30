@@ -1,4 +1,6 @@
 ---
+trigger: model_decision
+description: arXiv provider and parser contracts.
 paths:
   - "src/academic_tools_mcp/providers/arxiv.py"
   - "src/academic_tools_mcp/providers/arxiv_parse.py"

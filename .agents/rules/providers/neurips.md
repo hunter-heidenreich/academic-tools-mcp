@@ -1,4 +1,6 @@
 ---
+trigger: model_decision
+description: NeurIPS provider and parser contracts.
 paths:
   - "src/academic_tools_mcp/providers/neurips.py"
   - "src/academic_tools_mcp/providers/neurips_parse.py"

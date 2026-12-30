@@ -1,4 +1,6 @@
 ---
+trigger: model_decision
+description: Wikipedia provider contracts.
 paths:
   - "src/academic_tools_mcp/providers/wikipedia.py"
 ---

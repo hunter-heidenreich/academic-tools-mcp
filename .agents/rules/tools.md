@@ -1,4 +1,6 @@
 ---
+trigger: model_decision
+description: FastMCP server, app, and tools layer contracts.
 paths:
   - "src/academic_tools_mcp/server.py"
   - "src/academic_tools_mcp/app.py"
